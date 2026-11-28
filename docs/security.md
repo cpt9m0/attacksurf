@@ -140,8 +140,13 @@ redacted `<redacted>` cookie attributes only, while `web.cors` (#77) issues a si
 through `ScopeGuard`; backups and `/actuator/heapdump` use `HEAD` only, `.git/config` records
 allowlisted section/core-key metadata only (no raw values, headers, or URLs),
 `/actuator/env` records source/profile names only, and `.env*` evidence stores key names
-only (never values across DB, evidence, or logs). Planned #79 checks will reuse `http_paths`
-checks will reuse `http_paths` for WordPress exposures. CT discovery's
+only (never values across DB, evidence, or logs). `web.wordpress` (#79) runs only when `#73`
+detects WordPress, reuses ADR 0033's strict `GET`-only 6-path allowlist (`ScopeGuard`, zero
+plugin path guessing or XML-RPC/login auth attempts), extracts plugin/theme `?ver=` tokens
+only from page assets already rendered in HTML, matches against the local NVD catalog (#74,
+avoiding non-commercial WPScan API terms), stores only `user_count` for REST user listing
+(never usernames/slugs/emails), and records only structural counts/levels for
+`/wp-content/debug.log` (never log contents). CT discovery's
 random-label wildcard probes use the same guarded DNS adapter and DNS budget; a wildcard marker
 (`Asset.details["wildcard"] = true`) is data for later resolution, never a finding or a claim
 that a name exists. `dns.resolve` records A/AAAA/CNAME/MX/NS/TXT/CAA/SOA in capped
@@ -263,20 +268,32 @@ When an admin clicks "Test connection" on `/settings`, a minimal structured heal
 (`{"ok": true}`) is sent with no tenant data. Never sent: credentials, API keys, raw uploads.
 Each AI feature documents its payload here as it is added:
 
-- **Triage** (#25, ADR 0029, prompt `triage/v1`), one call per asset batch of at most 20
-  findings: the asset's name and type; per finding a batch-local reference (`F1`, `F2`, ...), the
-  rule ID, title, description, scanner severity and confidence, location, and up to 5 evidence
-  items, each string capped at 2,000 characters. All of it goes inside one escaped `<scan_data>`
-  block. Never sent: database IDs, org or user data, other assets' findings.
-- **Exposure summary** (#26, ADR 0030, prompt `summary/v1`), one call per completed scan after
-  triage: the root domain, aggregate scan change stats from `Scan.stats` (new, fixed, regressed,
-  and total finding counts by severity; new and disappeared asset counts and up to 25 names), up
-  to 25 active findings observed by this scan under batch-local refs (`F1`..`F25`, with rule ID,
-  title, scanner severity, asset name, and for non-stale triages the priority, adjusted severity,
-  false-positive likelihood, and rationale capped at 300 characters), and up to 200 active assets
-  under the scan's root (`A1`..`A200`, name and type). All of it goes inside one escaped
-  `<scan_data>` block. Never sent: raw evidence, database IDs, org or user data, other roots'
-  assets, or other organizations' data.
+- **Triage** (#25, #81, ADR 0029, prompt `triage/v2`; `triage/v1` kept for stored cache keys),
+  one call per asset batch of at most 20 findings: the asset's name and type; for `url` assets
+  its optional `web_context` (host name, derived host-role hints, status code, title capped at
+  200 characters, content-type capped at 128 characters, up to 15 headers capped at
+  256 characters with `authorization`/`proxy-authorization`/`cookie`/`set-cookie` stripped and
+  volatile headers such as `date`, `etag`, and request/trace IDs excluded, up to
+  25 detected technologies, and up to 25 sibling active `other_findings` rule/title/severity/location
+  summaries on the same URL); per finding a batch-local reference (`F1`, `F2`, ...), the rule ID,
+  title, description, scanner severity and confidence, location, and up to 5 evidence items with
+  sensitive headers stripped, titles capped at 200 characters, banners/headers capped at 256
+  characters, file excerpts capped at 500 characters, and other strings capped at 2,000
+  characters. All of it goes inside one escaped `<scan_data>` block. Never sent: database IDs,
+  org or user data, other assets' or other organizations' data, or raw `.env` secret values.
+- **Exposure summary** (#26, #82, ADR 0030, prompt `summary/v2`; `summary/v1` stored summaries
+  remain compatible), one call per completed scan after triage: the root domain, aggregate scan
+  change stats from `Scan.stats` (new, fixed, regressed, and total finding counts by severity; new
+  and disappeared asset counts and up to 25 names), up to 25 active findings observed by this scan
+  under batch-local refs (`F1`..`F25`, with rule ID, title, scanner severity, asset name, and for
+  non-stale triages the priority, adjusted severity, false-positive likelihood, and rationale
+  capped at 300 characters), and up to 200 active assets under the scan's root (`A1`..`A200`, name
+  and type, prioritizing up to 50 URLs with status code, title capped at 120 characters, up to 10
+  detected technologies, and active exposure severity counts + up to 8 rule IDs). Output returns
+  `web_exposure` (capped at 600 chars) and validated `risk_chains` (2–5 existing finding refs and
+  optional known asset ref; chains with unknown refs are dropped before storage). All input goes
+  inside one escaped `<scan_data>` block. Never sent: raw evidence, HTTP headers/cookies, database
+  IDs, org or user data, other roots' assets, or other organizations' data.
  Orgs can disable AI or bring their own
 provider key; monthly UTC token budgets (`LLM_MONTHLY_INSTANCE_TOKEN_BUDGET` for the instance key
 and optional per-org caps) skip AI triage and summaries gracefully once reached.

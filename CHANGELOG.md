@@ -11,6 +11,33 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   with real containers (`make sandbox-test`), a CI job that installs gVisor to run them, an image
   build workflow, and tests of sandbox service isolation in the dev `compose.yaml`. `/tmp` in the
   sandbox is now mounted read-only, so `runsc` can't add a writable one (ADR 0034).
+- Website AI exposure summary (`#82`): extended `ExposureSummary` and `StoredSummary` with
+  `web_exposure` and validated `risk_chains` (2–5 existing finding refs), added prompt `summary/v2`
+  (keeping `summary/v1` pinned and legacy summaries readable), enriched up to 50 active URL assets
+  with capped tech stacks and active exposure counts/rules, rendered "Web exposure" and "Risk
+  chains" on `/scans/<id>`, synced `notable` tags to notable URLs, and added `web_exposure_scan`
+  eval fixture.
+- Website AI triage (`#81`): added versioned prompt `triage/v2` (preserving `triage/v1` for
+  stored cache keys and staleness checks) with `WebContext` support for `url` assets—host-role
+  hints (`admin.`, `staging.`, etc.), capped response metadata/technologies, and active sibling
+  findings for combined-exposure reasoning (KEV + exposed admin panel, banner backport caveat,
+  static-site headers)—plus strict untrusted-field length caps, sensitive header stripping, and
+  website triage eval fixtures (`web_env_exposed_prod`, `web_x_powered_by`, `web_injected_title`,
+  `web_kev_behind_admin`, `web_static_headers`).
+- Website URL assets UI & API (`#80`): `add_url_asset` service (public-host + allowed-web-port
+  validation, automatic verified covering root attachment, unverified fallback), `POST /assets/url`
+  HTMX intake tab and `POST /api/v1/assets` `"type": "url"` support, `?tech=` technology filter
+  across UI/API, and URL overview panels on `/assets/<id>` (HTTP status, title, redirect chain,
+  detected technologies + versions, TLS certificate/protocol summary, and security-header pass/fail
+  grid) following `DESIGN.md`.
+- WordPress exposure and passive version-matching check (`web.wordpress`,
+  `scanners/web/wordpress.py`) wired into `web_active.checks`, `app.py`, `workers/app.py`, and
+  `web.probe` passive `?ver=` asset extraction (`scanners/web/fingerprint.py`): gates strictly on
+  WordPress detection (`#73`), matches core (`/feed/` / generator) and HTML `?ver=` plugin/theme
+  versions against the local NVD store (`#74`), and checks `web.wordpress.xmlrpc_enabled`,
+  `web.wordpress.user_listing` (count-only evidence), `web.wordpress.debug_log` (structural
+  metadata only), and `web.exposure.directory_listing` (`/wp-content/uploads/`) under ADR 0033
+  `ScopeGuard` `http_paths` enforcement (#79).
 - Fixed-path exposed sensitive file, debug endpoint, API docs, admin panel, and `security.txt`
   scanner (`web.exposures`, `scanners/web/exposures.py`) wired into `web_active.checks`, `app.py`,
   and `workers/app.py`, alongside ADR 0033 `ScopeGuard` enforcement (`http_methods`, `http_paths`,
