@@ -27,10 +27,47 @@ signatures, the contract or ADR/rule it implements (`ADR <NNNN>`, `AGENTS.md` ru
 what it depends on, what it deliberately does NOT import or touch (layer rules), and how the
 change is proven correct (which test or check catches drift).>
 
+## Open questions
+<!-- Choices the author still has to make. Once one is answered, move the answer to Decisions and
+remove it here. Say "None" when nothing is open. -->
+- **<Question?>** Recommended: <answer, and why>. Blocks coding: <yes | no>.
+
 ## Context
 <Where the project stands: what earlier commits produced (name the types and functions this
 commit builds on), what is missing today, and which later commit needs this one. Say why this is
 a separate commit (what it keeps isolated, e.g. "pure module, no I/O, so it is tested alone").>
+
+## Out of scope
+<!-- What a reader might expect in this commit but will not get, and who owns it. -->
+- <Left-out behavior>: <owning commit, PR or issue, or "not planned" and why>.
+
+## Assumptions
+<!-- What the plan takes as true. "Checked" means someone ran or read it; say which, because
+reading source does not show how a tool behaves. Findings from research go here too. -->
+| Assumption | Checked? How | If it is false |
+|---|---|---|
+| <statement the plan depends on> | <yes: command run or file read / no: how and when to check> | <what changes; "stop and ask" if it contradicts an ADR> |
+
+## Data flow
+<!-- The whole path this commit adds or changes, including the error path. Name the neighbors
+on both ends even when the commit does not touch them. Say "None" if no data moves (e.g. docs
+only). -->
+```
+<source> --> <validate / transform> --> <destination>
+                     |
+                     +--> <on failure: what is raised, stored or shown>
+```
+- **Untrusted data:** <where it enters, and where it is validated, capped or escaped>.
+- **Sensitive data:** <where secrets, evidence or tenant data pass, and where they stop (logs,
+  database, queue, LLM prompt, UI)>.
+
+## Security impact
+<!-- See "Security (non-negotiable)" in AGENTS.md and docs/security.md. Data flow shows where
+sensitive and untrusted data goes; this table says what protects it. Say "None" with one line of
+reason if the commit changes no input, secret, permission or network access. -->
+| What changes (untrusted input, secret, permission, network access, tenant data) | Protection | Test or check that guards it |
+|---|---|---|
+| <change> | <protection> | `<test name or command>` |
 
 ## Decisions
 <!-- One numbered item per non-obvious choice a reviewer could question. Format: **bold
@@ -45,8 +82,7 @@ signature when it differs from an earlier sketch. Always end with the scope-of-d
 4. **<Decision about coupling to another component>.** <How it mirrors that component's rule.>
 5. **<Defensive checks>.** <Which invalid inputs are rejected locally and why a clear local error
    beats a downstream failure.>
-6. **<Something deliberately left out>.** <Which later commit owns it.>
-7. **<Docs in this commit or not>.** <e.g. "No docs in this commit. Commit <N> of <PR label>
+6. **<Docs in this commit or not>.** <e.g. "No docs in this commit. Commit <N> of <PR label>
    carries `AGENTS.md`, `docs/architecture.md`, `CHANGELOG.md` and `STATE.md`." Otherwise list the
    docs updated here per the `finish-task` skill.>
 
@@ -84,6 +120,16 @@ guards for future additions, negatives, isolation and the quality gate. -->
       <other package> is imported in tests only.
 - [ ] **Gate:** `ruff check`, `ruff format --check`, `pyright`, `lint-imports` and full `pytest`
       pass with coverage >= 80%; the commit passes the hooks without `--no-verify`.
+
+## Risks
+<!-- What could go wrong with this plan or after it merges. Bad input belongs in Requirements and
+tests, unverified beliefs in Assumptions. For migrations, deploy changes or anything else a code
+revert does not undo, add the rollback steps. -->
+| Risk | How we would notice | Mitigation, or why it is accepted |
+|---|---|---|
+| <what could go wrong> | <test, error, log or symptom> | <mitigation / "accepted: <reason>"> |
+
+- **Rollback:** <"revert the commit", or the steps needed beyond that>.
 
 ## Changes
 
