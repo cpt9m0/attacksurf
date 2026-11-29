@@ -6,6 +6,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
 ## [Unreleased]
 
 ### Added
+- Sandbox runtime and isolation checks (#84): a digest-pinned fixture analyzer image, fixture
+  analyzers for dev and CI only (`SANDBOX_FIXTURE_ANALYZERS`, refused in prod), end-to-end tests
+  with real containers (`make sandbox-test`), a CI job that installs gVisor to run them, an image
+  build workflow, and tests of sandbox service isolation in the dev `compose.yaml`. `/tmp` in the
+  sandbox is now mounted read-only, so `runsc` can't add a writable one (ADR 0034).
 - Website AI exposure summary (`#82`): extended `ExposureSummary` and `StoredSummary` with
   `web_exposure` and validated `risk_chains` (2–5 existing finding refs), added prompt `summary/v2`
   (keeping `summary/v1` pinned and legacy summaries readable), enriched up to 50 active URL assets
