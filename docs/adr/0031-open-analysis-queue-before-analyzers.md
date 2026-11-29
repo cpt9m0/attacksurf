@@ -1,7 +1,9 @@
 # 0031. Open the analysis queue before any analyzer exists
 
 - Status: accepted (supersedes ADR 0016's reserved analysis queue consequence); renumbered from
-  0029 after main claimed that number for the AI triage stage
+  0029 after main claimed that number for the AI triage stage; amended by
+  [0035](0035-repository-secret-scanning.md): the first analyzer is dev-only, production waits for
+  #215, and the guard test changes instead of being removed
 - Date: 2026-11-19
 
 ## Context
