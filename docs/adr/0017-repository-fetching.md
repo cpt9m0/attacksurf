@@ -1,6 +1,7 @@
 # 0017. Fetching repositories and handling archives under ScopeGuard
 
-- Status: accepted
+- Status: accepted; amended by [0035](0035-repository-secret-scanning.md): `ScopeGuard.check`
+  admits `repo` assets for sandbox scanners with no network grant
 - Date: 2026-11-04
 
 ## Context

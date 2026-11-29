@@ -1,6 +1,7 @@
 # 0027. Finding lifecycle and scan diffing
 
-- Status: accepted
+- Status: accepted; amended by [0035](0035-repository-secret-scanning.md), which narrows the
+  material-change digest for secret findings
 - Date: 2026-11-13
 
 ## Context

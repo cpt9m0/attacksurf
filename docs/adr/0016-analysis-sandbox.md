@@ -7,6 +7,9 @@ The proxy's allowed calls are amended by [ADR 0023](0023-sandbox-runtime-check.m
 read-only `GET /info`, answered with runtime names only, for the launcher's `runsc` check.
 The mounts are amended by [ADR 0034](0034-sandbox-tmp-read-only.md): `/tmp` is also mounted, as
 a read-only `tmpfs`, so `runsc` can't add a writable one.
+[ADR 0035](0035-repository-secret-scanning.md) amends the roles, output and limits: the worker
+decrypts and stages artifacts without parsing them, it builds `ScanOutput` from the analyzer's own
+JSON contract, and each analyzer has its own wall time.
 
 ## Context
 The code and binary modules (#67) will analyse artifacts an attacker can craft: repositories,
