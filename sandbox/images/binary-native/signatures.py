@@ -9,7 +9,7 @@ Extracts components from:
 import os
 import re
 import stat
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
@@ -24,12 +24,7 @@ MAX_EVIDENCE_LEN: Final = 128
 
 _BOUNDARY = rb"(?=[\s\x00,;:/)\]'\"-]|$)"
 _SOURCE_RANK: Final[dict[str, int]] = {"import": 0, "soname": 1, "embedded_string": 2}
-_SQLITE_FORMAT_MARKER: Final = b"SQLite format 3"
-_SQLITE_INTERNAL_MARKERS: Final = (b"sqlite_master", b"sqlite_schema", b"etilqs_")
-_SQLITE_STANDALONE_ANCHOR: Final = b"\x003."
-_SQLITE_STANDALONE_RE: Final = re.compile(rb"\x00(?P<version>3\.\d{1,3}\.\d{1,3})(?=\x00)")
-_SQLITE_STANDALONE_WINDOW: Final = 16
-_MAX_SQLITE_CANDIDATES: Final = 8
+_MAX_STANDALONE_CANDIDATES: Final = 8
 _BZIP2_MARKERS: Final = (b"bzip2", b"BZ2_bzlibVersion", b"combined CRC =")
 _BZIP2_DATE_ANCHORS: Final = (
     b"-Jan-",
@@ -466,59 +461,155 @@ def _scan_signature_in_buffer(
     return evals
 
 
-def _scan_sqlite_standalone(
-    window: _BufferWindow,
-    candidates: set[str],
-    evals: int,
-) -> int:
-    guard = min(_SQLITE_STANDALONE_WINDOW, max(0, window.overlap_bytes))
+def _format_libxml2_version(raw: str) -> str:
+    return f"{int(raw[0:1])}.{int(raw[1:3])}.{int(raw[3:5])}"
+
+
+@dataclass(frozen=True)
+class _NulVersionRule:
+    name: str
+    display_name: str
+    primary_markers: tuple[bytes, ...]
+    secondary_markers: tuple[bytes, ...]
+    anchors: tuple[bytes, ...]
+    pattern: re.Pattern[bytes]
+    window: int
+    evidence_prefix: str
+    format_version: Callable[[str], str] | None = None
+    exclude_other_versions: bool = True
+
+
+_NUL_VERSION_RULES: Final[tuple[_NulVersionRule, ...]] = (
+    _NulVersionRule(
+        name="sqlite",
+        display_name="SQLite",
+        primary_markers=(b"SQLite format 3",),
+        secondary_markers=(b"sqlite_master", b"sqlite_schema", b"etilqs_"),
+        anchors=(b"\x003.",),
+        pattern=re.compile(rb"\x00(?P<version>3\.\d{1,3}\.\d{1,3})(?=\x00)"),
+        window=16,
+        evidence_prefix="SQLite format 3 / ",
+    ),
+    _NulVersionRule(
+        name="libxml2",
+        display_name="libxml2",
+        primary_markers=(
+            b"Fatal: program compiled against libxml",
+            b"xmlParserVersion",
+            b"__xmlParserVersion",
+        ),
+        secondary_markers=(b"http://www.w3.org/XML/1998/namespace", b"xmlCheckVersion"),
+        anchors=(b"\x0020", b"\x0021"),
+        pattern=re.compile(rb"\x00(?P<version>2[01]\d{3})(?=[\x00-])"),
+        window=16,
+        evidence_prefix="xmlParserVersion / ",
+        format_version=_format_libxml2_version,
+        exclude_other_versions=False,
+    ),
+    _NulVersionRule(
+        name="xz",
+        display_name="XZ Utils",
+        primary_markers=(b"lzma_version_string",),
+        secondary_markers=(
+            b"lzma_version_number",
+            b"lzma_stream_flags_compare",
+            b"lzma_index_stream_flags",
+            b"lzma_filter_encoder_is_supported",
+        ),
+        anchors=(b"\x005.",),
+        pattern=re.compile(rb"\x00(?P<version>5\.\d{1,3}\.\d{1,3})(?=\x00)"),
+        window=16,
+        evidence_prefix="lzma_version_string / ",
+    ),
+    _NulVersionRule(
+        name="zstd",
+        display_name="Zstandard",
+        primary_markers=(b"Destination buffer is too small", b"Unsupported frame parameter"),
+        secondary_markers=(b"Dictionary is corrupted", b"ZSTD_versionString"),
+        anchors=(b"\x001.",),
+        pattern=re.compile(rb"\x00(?P<version>1\.\d{1,3}\.\d{1,3})(?=\x00)"),
+        window=16,
+        evidence_prefix="ZSTD_versionString / ",
+    ),
+    _NulVersionRule(
+        name="zlib",
+        display_name="zlib",
+        primary_markers=(b"invalid distance too far back", b"incorrect header check"),
+        secondary_markers=(b"need dictionary", b"incorrect data check"),
+        anchors=(b"\x001.",),
+        pattern=re.compile(rb"\x00(?P<version>1\.\d{1,3}(?:\.\d{1,3})?)(?=\x00)"),
+        window=16,
+        evidence_prefix="zlib / ",
+    ),
+)
+
+
+@dataclass
+class _NulRuleState:
+    rule: _NulVersionRule
+    has_primary: bool = False
+    has_secondary: bool = False
+    candidates: set[str] = field(default_factory=set)
+    evals: int = 0
+
+
+def _scan_nul_rule(window: _BufferWindow, state: _NulRuleState) -> None:
+    guard = min(state.rule.window, max(0, window.overlap_bytes))
     start_pos = max(0, window.prev_tail_len - guard)
     stop_pos = len(window.buf) if window.is_last else max(0, len(window.buf) - guard)
-    pos = start_pos
-    while evals < MAX_ANCHOR_EVALS_PER_SIG and len(candidates) <= _MAX_SQLITE_CANDIDATES:
-        idx = window.buf.find(_SQLITE_STANDALONE_ANCHOR, pos)
-        if idx < 0 or idx >= stop_pos:
-            break
-        evals += 1
-        match = _SQLITE_STANDALONE_RE.match(window.buf[idx : idx + _SQLITE_STANDALONE_WINDOW])
-        if match is not None:
-            version = _clean_text(match.group("version").decode("ascii", errors="ignore"), 64)
-            if version:
-                candidates.add(version)
-        pos = idx + len(_SQLITE_STANDALONE_ANCHOR)
-    return evals
+    for anchor in state.rule.anchors:
+        pos = start_pos
+        while (
+            state.evals < MAX_ANCHOR_EVALS_PER_SIG
+            and len(state.candidates) <= _MAX_STANDALONE_CANDIDATES
+        ):
+            idx = window.buf.find(anchor, pos)
+            if idx < 0 or idx >= stop_pos:
+                break
+            state.evals += 1
+            match = state.rule.pattern.match(window.buf[idx : idx + state.rule.window])
+            if match is not None:
+                version = _clean_text(match.group("version").decode("ascii", errors="ignore"), 64)
+                if version and state.rule.format_version is not None:
+                    version = state.rule.format_version(version)
+                if version:
+                    state.candidates.add(version)
+            pos = idx + len(anchor)
 
 
-def _maybe_append_sqlite_fallback(
-    *,
+def _maybe_append_nul_fallback(
+    state: _NulRuleState,
     seen_versions: dict[str, set[str]],
-    has_format: bool,
-    has_internal: bool,
-    candidates: set[str],
-    evals: int,
     results: list[dict[str, str | None]],
 ) -> None:
-    if seen_versions.get("sqlite") or not (has_format and has_internal):
+    rule = state.rule
+    if seen_versions.get(rule.name) or not (state.has_primary and state.has_secondary):
         return
-    if evals >= MAX_ANCHOR_EVALS_PER_SIG or len(candidates) > _MAX_SQLITE_CANDIDATES:
+    if (
+        state.evals >= MAX_ANCHOR_EVALS_PER_SIG
+        or len(state.candidates) > _MAX_STANDALONE_CANDIDATES
+    ):
         return
-    other_versions = {
-        version
-        for name, versions in seen_versions.items()
-        if name != "sqlite"
-        for version in versions
-    }
-    remaining = candidates - other_versions
+    remaining = set(state.candidates)
+    if rule.exclude_other_versions:
+        other_versions = {
+            version
+            for name, versions in seen_versions.items()
+            if name != rule.name
+            for version in versions
+        }
+        remaining -= other_versions
     if len(remaining) != 1:
         return
     version = next(iter(remaining))
+    seen_versions[rule.name].add(version)
     results.append(
         {
-            "name": "sqlite",
-            "display_name": "SQLite",
+            "name": rule.name,
+            "display_name": rule.display_name,
             "version": version,
             "source": "embedded_string",
-            "evidence": _clean_text(f"SQLite format 3 / {version}"),
+            "evidence": _clean_text(f"{rule.evidence_prefix}{version}"),
         }
     )
 
@@ -552,25 +643,22 @@ def _scan_bzip2_standalone(
 
 @dataclass
 class _FallbackState:
-    track_sqlite: bool
+    nul_states: list[_NulRuleState]
     track_bzip2: bool
-    has_sqlite_format: bool = False
-    has_sqlite_internal: bool = False
-    sqlite_candidates: set[str] = field(default_factory=set)
-    sqlite_evals: int = 0
     has_bzip2_marker: bool = False
     bzip2_candidates: dict[str, str] = field(default_factory=dict)
     bzip2_evals: int = 0
 
     def observe(self, window: _BufferWindow, seen_versions: dict[str, set[str]]) -> None:
-        if self.track_sqlite and not seen_versions["sqlite"]:
-            self.has_sqlite_format = self.has_sqlite_format or _SQLITE_FORMAT_MARKER in window.buf
-            self.has_sqlite_internal = self.has_sqlite_internal or any(
-                marker in window.buf for marker in _SQLITE_INTERNAL_MARKERS
-            )
-            self.sqlite_evals = _scan_sqlite_standalone(
-                window, self.sqlite_candidates, self.sqlite_evals
-            )
+        for state in self.nul_states:
+            if not seen_versions[state.rule.name]:
+                state.has_primary = state.has_primary or any(
+                    marker in window.buf for marker in state.rule.primary_markers
+                )
+                state.has_secondary = state.has_secondary or any(
+                    marker in window.buf for marker in state.rule.secondary_markers
+                )
+                _scan_nul_rule(window, state)
         if self.track_bzip2 and not seen_versions["bzip2"]:
             self.has_bzip2_marker = self.has_bzip2_marker or any(
                 marker in window.buf for marker in _BZIP2_MARKERS
@@ -582,15 +670,8 @@ class _FallbackState:
     def finalize(
         self, seen_versions: dict[str, set[str]], results: list[dict[str, str | None]]
     ) -> None:
-        if self.track_sqlite:
-            _maybe_append_sqlite_fallback(
-                seen_versions=seen_versions,
-                has_format=self.has_sqlite_format,
-                has_internal=self.has_sqlite_internal,
-                candidates=self.sqlite_candidates,
-                evals=self.sqlite_evals,
-                results=results,
-            )
+        for state in self.nul_states:
+            _maybe_append_nul_fallback(state, seen_versions, results)
         if self.track_bzip2 and not seen_versions.get("bzip2") and self.has_bzip2_marker:
             for version, evidence in sorted(self.bzip2_candidates.items()):
                 results.append(
@@ -617,7 +698,7 @@ def extract_components_from_file(
     seen_versions: dict[str, set[str]] = {sig.name: set() for sig in signatures}
     eval_counts: dict[str, int] = {sig.name: 0 for sig in signatures}
     fallbacks = _FallbackState(
-        track_sqlite="sqlite" in seen_versions,
+        nul_states=[_NulRuleState(rule=r) for r in _NUL_VERSION_RULES if r.name in seen_versions],
         track_bzip2="bzip2" in seen_versions,
     )
 

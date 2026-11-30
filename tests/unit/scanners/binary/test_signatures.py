@@ -335,3 +335,171 @@ def test_real_host_libbz2_extracts_exact_version() -> None:
     assert [(c["name"], c["version"], c["source"]) for c in found if c["name"] == "bzip2"] == [
         ("bzip2", expected_version, "embedded_string")
     ]
+
+
+def _find_loaded_shared_object(soname_substring: str) -> Path:
+    maps_path = Path("/proc/self/maps")
+    if not maps_path.is_file():
+        pytest.skip("needs /proc/self/maps")
+    for line in maps_path.read_text().splitlines():
+        if soname_substring in line and "/" in line:
+            candidate = Path(line[line.index("/") :].strip())
+            if candidate.is_file():
+                return candidate
+    pytest.skip(f"loaded {soname_substring} shared object not found")
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def test_extract_from_file_detects_libxml2_five_digit_version(tmp_path: Path) -> None:
+    xml_bin = tmp_path / "with_libxml2"
+    xml_bin.write_bytes(b"xmlParserVersion\x00xmlCheckVersion\x0020914\x00")
+    assert [
+        (c["name"], c["version"], c["source"]) for c in S.extract_components_from_file(xml_bin)
+    ] == [("libxml2", "2.9.14", "embedded_string")]
+
+    git_bin = tmp_path / "with_libxml2_git"
+    git_bin.write_bytes(
+        b"Fatal: program compiled against libxml\x00"
+        b"http://www.w3.org/XML/1998/namespace\x0021207-GITv2.12.7\x00"
+    )
+    assert [(c["name"], c["version"]) for c in S.extract_components_from_file(git_bin)] == [
+        ("libxml2", "2.12.7")
+    ]
+
+    split_xml = tmp_path / "libxml2_split"
+    split_xml.write_bytes((b"A" * 60) + b"\x0020914\x00xmlParserVersion\x00xmlCheckVersion\x00")
+    assert [
+        (c["name"], c["version"])
+        for c in S.extract_components_from_file(split_xml, chunk_bytes=64, overlap_bytes=32)
+    ] == [("libxml2", "2.9.14")]
+
+    unrelated = tmp_path / "unrelated_digits"
+    unrelated.write_bytes(b"xmlParserVersion\x00\x0020914\x00")
+    assert S.extract_components_from_file(unrelated) == []
+
+
+def test_extract_from_file_detects_liblzma_standalone_version(tmp_path: Path) -> None:
+    lzma_bin = tmp_path / "with_liblzma"
+    lzma_bin.write_bytes(b"lzma_version_string\x00lzma_version_number\x005.4.5\x00")
+    assert [
+        (c["name"], c["version"], c["source"]) for c in S.extract_components_from_file(lzma_bin)
+    ] == [("xz", "5.4.5", "embedded_string")]
+
+    split_lzma = tmp_path / "liblzma_split"
+    split_lzma.write_bytes(
+        (b"A" * 60) + b"\x005.4.5\x00lzma_version_string\x00lzma_version_number\x00"
+    )
+    assert [
+        (c["name"], c["version"])
+        for c in S.extract_components_from_file(split_lzma, chunk_bytes=64, overlap_bytes=32)
+    ] == [("xz", "5.4.5")]
+
+    consumer = tmp_path / "consumer_binary"
+    consumer.write_bytes(b"liblzma.so.5\x00XZ_5.0\x00lzma_version_string\x005.4.5\x00")
+    assert S.extract_components_from_file(consumer) == []
+
+
+def test_extract_from_file_detects_zstd_and_zlib_standalone_versions(tmp_path: Path) -> None:
+    zstd_bin = tmp_path / "with_zstd"
+    zstd_bin.write_bytes(b"Destination buffer is too small\x00ZSTD_versionString\x001.5.7\x00")
+    assert [
+        (c["name"], c["version"], c["source"]) for c in S.extract_components_from_file(zstd_bin)
+    ] == [("zstd", "1.5.7", "embedded_string")]
+
+    zlib_bin = tmp_path / "with_zlib"
+    zlib_bin.write_bytes(b"invalid distance too far back\x00need dictionary\x001.2.11\x00")
+    assert [
+        (c["name"], c["version"], c["source"]) for c in S.extract_components_from_file(zlib_bin)
+    ] == [("zlib", "1.2.11", "embedded_string")]
+
+    zlib_short = tmp_path / "with_zlib_short"
+    zlib_short.write_bytes(b"incorrect header check\x00incorrect data check\x001.3\x00")
+    assert [(c["name"], c["version"]) for c in S.extract_components_from_file(zlib_short)] == [
+        ("zlib", "1.3")
+    ]
+
+    uncorroborated = tmp_path / "uncorroborated"
+    uncorroborated.write_bytes(b"ZSTD_versionString\x001.5.7\x00need dictionary\x001.2.11\x00")
+    assert S.extract_components_from_file(uncorroborated) == []
+
+
+def test_extract_from_file_detects_real_libxml2_shared_library() -> None:
+    lib_name = ctypes.util.find_library("xml2")
+    if not lib_name:
+        pytest.skip("needs Linux libxml2 shared object")
+    lib = ctypes.CDLL(lib_name)
+    raw_version = ctypes.c_char_p.in_dll(lib, "xmlParserVersion").value
+    assert isinstance(raw_version, bytes)
+    raw = raw_version.decode("ascii")
+    expected_version = f"{int(raw[0:1])}.{int(raw[1:3])}.{int(raw[3:5])}"
+    lib_path = _find_loaded_shared_object("libxml2.so")
+
+    found = S.extract_components_from_file(lib_path)
+
+    assert [(c["name"], c["version"], c["source"]) for c in found if c["name"] == "libxml2"] == [
+        ("libxml2", expected_version, "embedded_string")
+    ]
+    assert [c for c in found if c["name"] == "xz"] == []
+
+
+def test_extract_from_file_detects_real_liblzma_shared_library() -> None:
+    lib_name = ctypes.util.find_library("lzma")
+    if not lib_name:
+        pytest.skip("needs Linux liblzma shared object")
+    lib = ctypes.CDLL(lib_name)
+    get_ver = getattr(lib, "lzma_version_string", None)
+    if get_ver is None:
+        pytest.skip("lzma_version_string symbol unavailable")
+    get_ver.restype = ctypes.c_char_p
+    raw_version = get_ver()
+    assert isinstance(raw_version, bytes)
+    expected_version = raw_version.decode("ascii")
+    lib_path = _find_loaded_shared_object("liblzma.so")
+
+    found = S.extract_components_from_file(lib_path)
+
+    assert [(c["name"], c["version"], c["source"]) for c in found if c["name"] == "xz"] == [
+        ("xz", expected_version, "embedded_string")
+    ]
+
+
+def test_extract_from_file_detects_real_libzstd_shared_library() -> None:
+    lib_name = ctypes.util.find_library("zstd")
+    if not lib_name:
+        pytest.skip("needs Linux libzstd shared object")
+    lib = ctypes.CDLL(lib_name)
+    get_ver = getattr(lib, "ZSTD_versionString", None)
+    if get_ver is None:
+        pytest.skip("ZSTD_versionString symbol unavailable")
+    get_ver.restype = ctypes.c_char_p
+    raw_version = get_ver()
+    assert isinstance(raw_version, bytes)
+    expected_version = raw_version.decode("ascii")
+    lib_path = _find_loaded_shared_object("libzstd.so")
+
+    found = S.extract_components_from_file(lib_path)
+
+    assert [(c["name"], c["version"], c["source"]) for c in found if c["name"] == "zstd"] == [
+        ("zstd", expected_version, "embedded_string")
+    ]
+
+
+def test_extract_from_file_detects_real_zlib_shared_library() -> None:
+    lib_name = ctypes.util.find_library("z")
+    if not lib_name:
+        pytest.skip("needs Linux zlib shared object")
+    lib = ctypes.CDLL(lib_name)
+    get_ver = getattr(lib, "zlibVersion", None)
+    if get_ver is None:
+        pytest.skip("zlibVersion symbol unavailable")
+    get_ver.restype = ctypes.c_char_p
+    raw_version = get_ver()
+    assert isinstance(raw_version, bytes)
+    expected_version = raw_version.decode("ascii")
+    lib_path = _find_loaded_shared_object("libz.so")
+
+    found = S.extract_components_from_file(lib_path)
+
+    assert [(c["name"], c["version"], c["source"]) for c in found if c["name"] == "zlib"] == [
+        ("zlib", expected_version, "embedded_string")
+    ]
