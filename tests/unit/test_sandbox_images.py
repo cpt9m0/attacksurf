@@ -484,3 +484,32 @@ def test_binary_native_collect_rpaths_flags_long_traversal_and_caps_unsafe(
 
     _, _, capped_unsafe = analyze._collect_rpaths(many_unsafe, [])
     assert len(capped_unsafe) == analyze.MAX_RPATH_ENTRIES
+
+
+def test_binary_native_collect_rpaths_normalizes_separators_and_dots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    analyze = _load_binary_native_analyze(monkeypatch)
+    entries = [
+        "//tmp",
+        "///tmp/sub",
+        "/var//tmp",
+        "/dev//shm/lib",
+        "/var/./tmp",
+        "/./tmp",
+        "/opt/lib",
+        "/tmp2",  # noqa: S108 (safe prefix boundary test fixture)
+        "$ORIGIN//lib",
+    ]
+
+    rpath, _, unsafe = analyze._collect_rpaths(entries, [])
+
+    assert rpath == entries
+    assert unsafe == [
+        "//tmp",
+        "///tmp/sub",
+        "/var//tmp",
+        "/dev//shm/lib",
+        "/var/./tmp",
+        "/./tmp",
+    ]

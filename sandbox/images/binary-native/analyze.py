@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import plistlib
+import posixpath
 import re
 import stat
 import struct
@@ -245,12 +246,16 @@ def _sniff_format(path: Path) -> str:
 def _is_unsafe_rpath(entry: str) -> bool:
     if not entry or any(seg == ".." for seg in entry.split("/")):
         return True
-    if any(entry == prefix or entry.startswith(f"{prefix}/") for prefix in _UNSAFE_RPATH_PREFIXES):
+    normalized = posixpath.normpath(re.sub(r"/+", "/", entry))
+    if any(
+        normalized == prefix or normalized.startswith(f"{prefix}/")
+        for prefix in _UNSAFE_RPATH_PREFIXES
+    ):
         return True
     return not (
-        entry.startswith("/")
-        or entry in {"$ORIGIN", "${ORIGIN}"}
-        or entry.startswith(("$ORIGIN/", "${ORIGIN}/"))
+        normalized.startswith("/")
+        or normalized in {"$ORIGIN", "${ORIGIN}"}
+        or normalized.startswith(("$ORIGIN/", "${ORIGIN}/"))
     )
 
 
