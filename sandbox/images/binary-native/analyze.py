@@ -275,6 +275,30 @@ def _elf_relro(binary: lief.ELF.Binary) -> str | None:
     return "full" if bind_now else "partial"
 
 
+def _collect_rpaths(
+    rpath_entries: Sequence[str],
+    runpath_entries: Sequence[str],
+) -> tuple[list[str], list[str], list[str]]:
+    """Evaluate RPATH/RUNPATH safety across all entries before truncating reported lists."""
+    rpath: list[str] = []
+    runpath: list[str] = []
+    unsafe_rpath: list[str] = []
+    seen_unsafe: set[str] = set()
+    for raw_entries, target in ((rpath_entries, rpath), (runpath_entries, runpath)):
+        for raw in raw_entries:
+            cleaned = _sanitize_str(raw)
+            if len(target) < MAX_RPATH_ENTRIES:
+                target.append(cleaned)
+            if (
+                (_is_unsafe_rpath(raw) or _is_unsafe_rpath(cleaned))
+                and cleaned not in seen_unsafe
+                and len(unsafe_rpath) < MAX_RPATH_ENTRIES
+            ):
+                seen_unsafe.add(cleaned)
+                unsafe_rpath.append(cleaned)
+    return rpath, runpath, unsafe_rpath
+
+
 def _elf_dynamic_metadata(
     binary: lief.ELF.Binary,
 ) -> tuple[str | None, list[str], list[str], list[str]]:
@@ -290,14 +314,7 @@ def _elf_dynamic_metadata(
             rpath_entries.extend(str(p) for p in entry.paths)
         elif isinstance(entry, lief.ELF.DynamicEntryRunPath):
             runpath_entries.extend(str(p) for p in entry.paths)
-    rpath = [_sanitize_str(p) for p in rpath_entries[:MAX_RPATH_ENTRIES]]
-    runpath = [_sanitize_str(p) for p in runpath_entries[:MAX_RPATH_ENTRIES]]
-    unsafe_rpath: list[str] = []
-    seen_unsafe: set[str] = set()
-    for p in [*rpath, *runpath]:
-        if _is_unsafe_rpath(p) and p not in seen_unsafe:
-            seen_unsafe.add(p)
-            unsafe_rpath.append(p)
+    rpath, runpath, unsafe_rpath = _collect_rpaths(rpath_entries, runpath_entries)
     return soname, rpath, runpath, unsafe_rpath
 
 

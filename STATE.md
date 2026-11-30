@@ -2,17 +2,19 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-11-29 · **Branch:** `102-native-binary-hardening` · **Issue:** #102 (Parse native executables and check exploit mitigations)
+**Updated:** 2026-11-29 · **Branch:** `102-native-binary-hardening` · **Issue:** #102 (PR #220)
 
 ## Status
-Implemented #102 (`binary-native` sandbox image, `binary.native` scanner, `analysis.binary_static` pipeline, AI exclusion, and committed fixtures); running verification gates before opening PR.
+Addressed PR #220 Codex review feedback (`ADR 0036`, RPATH safety evaluation before truncation, and Scan/Job row locking in `_prepare_run`); running verification gates before re-requesting `@codex review`.
 
 ## Last task
-- Added `sandbox/images/binary-native/` (`lief==1.0.0` hash-pinned), `NOTICE`, `binary.native` scanner, `binary.hardening.*` rules, `services/binary_scans.py`, `workers/tasks/analysis.py`, `ScopeGuard` `binary` gating, AI triage/summary exclusions, unit/integration/sandbox tests, and docs sync.
-- Verified `SANDBOX_ALLOW_RUNC=true make sandbox-test` passes (`27 passed, 1 skipped`) against all committed ELF/PE/Mach-O fixtures.
+- Added `docs/adr/0036-binary-static-analysis.md` (amending ADRs `0016`, `0031`, `0035`) with cross-reference pointers.
+- Updated `sandbox/images/binary-native/analyze.py` (`_collect_rpaths`) so `_is_unsafe_rpath` evaluates every raw and sanitized `DT_RPATH`/`DT_RUNPATH` entry before capping reported lists at `MAX_RPATH_ENTRIES`.
+- Updated `src/attacksurf/services/binary_scans.py` (`_prepare_run`) to lock `Scan` and `Job` in ADR 0021 order (`FOR UPDATE`, `populate_existing`) and recheck terminal/finished/root-active state before setting `ScanStatus.RUNNING`.
+- Added unit, sandbox container, and PostgreSQL two-connection race tests.
 
 ## Next step
-Open PR for #102, confirm CI + `@codex review` pass, squash-merge, then implement #104 (Identify third-party components in native binaries and flag CVEs).
+Wait for CI + `@codex review` pass on PR #220, squash-merge `#220`, then plan and implement `#104` (Identify third-party components in native binaries and flag CVEs).
 
 ## Open threads
 - Epic #68 issues #103, #105–#111 remain blocked on open Epic #67 issues (#92, #93, #96, #98, #100).

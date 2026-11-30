@@ -1,4 +1,4 @@
-"""Binary static-analysis job execution (#102, ADR 0028, ADR 0035)."""
+"""Binary static-analysis job execution (#102, ADR 0028, ADR 0036)."""
 
 from collections.abc import Mapping
 from contextlib import suppress
@@ -7,8 +7,8 @@ from types import MappingProxyType
 from uuid import UUID
 
 import structlog
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy import func
+from sqlalchemy.orm import Session
 
 from attacksurf.domain.artifacts import (
     ArtifactCorrupt,
@@ -98,34 +98,47 @@ def run_binary_scan(
 
 
 def _prepare_run(session: Session, org_id: UUID, job_id: UUID) -> _PreparedBinaryRun | None:
-    target_alias = aliased(Asset)
-    root_alias = aliased(Asset)
-    loaded = session.execute(
-        select(Job, Scan, target_alias, root_alias)
-        .outerjoin(Scan, (Scan.id == Job.scan_id) & (Scan.org_id == Job.org_id))
-        .outerjoin(
-            target_alias,
-            (target_alias.id == Job.asset_id) & (target_alias.org_id == Job.org_id),
-        )
-        .outerjoin(
-            root_alias,
-            (root_alias.id == Scan.root_asset_id) & (root_alias.org_id == Job.org_id),
-        )
-        .where(Job.org_id == org_id, Job.id == job_id)
-    ).one_or_none()
-    if loaded is None:
+    job = get_scoped(session, Job, job_id, org_id)
+    if job is None:
         raise JobNotFound(str(job_id))
-    job, scan, asset, root = loaded
-    if scan is None or scan.status in TERMINAL:
+    if job.scan_id is None:
+        session.rollback()
         jobs.mark_job_skipped(session, org_id, job_id, "Scan is no longer running.")
         return None
-    if asset is None or root is None or not root.is_active:
+    # Lock in ADR 0021 order (scan, then job) so cancellation cannot commit while marking RUNNING.
+    scan = session.scalars(
+        scoped(Scan, org_id).where(Scan.id == job.scan_id).with_for_update(),
+        execution_options={"populate_existing": True},
+    ).one_or_none()
+    job = session.scalars(
+        scoped(Job, org_id).where(Job.id == job_id).with_for_update(),
+        execution_options={"populate_existing": True},
+    ).one()
+    if scan is None or scan.status in TERMINAL or job.status in jobs.FINISHED:
+        session.rollback()
+        jobs.mark_job_skipped(session, org_id, job_id, "Scan is no longer running.")
+        return None
+    asset = (
+        session.scalars(
+            scoped(Asset, org_id).where(Asset.id == job.asset_id),
+            execution_options={"populate_existing": True},
+        ).one_or_none()
+        if job.asset_id is not None
+        else None
+    )
+    if asset is None or not scans.root_is_active(session, org_id, scan):
+        session.rollback()
         jobs.mark_job_skipped(session, org_id, job_id, "Asset no longer exists.")
         return None
+    root = session.scalars(
+        scoped(Asset, org_id).where(Asset.id == scan.root_asset_id),
+        execution_options={"populate_existing": True},
+    ).one()
 
     scan_id = scan.id
     artifact_id = _valid_artifact_id(session, org_id, job, scan, asset)
     if artifact_id is None:
+        session.rollback()
         _fail_job_and_scan(session, org_id, job_id, scan_id, ScannerError(_BAD_ARTIFACT))
         return None
 
@@ -238,6 +251,7 @@ def _commit_output(
         execution_options={"populate_existing": True},
     ).one()
     if job.status in jobs.FINISHED or scan.status in TERMINAL:
+        session.rollback()
         jobs.mark_job_skipped(session, run.org_id, run.job_id, "Scan is no longer running.")
         return False
 
@@ -297,7 +311,10 @@ def _valid_artifact_id(
         artifact_id = UUID(raw_id)
     except ValueError:
         return None
-    artifact = get_scoped(session, Artifact, artifact_id, org_id)
+    artifact = session.scalars(
+        scoped(Artifact, org_id).where(Artifact.id == artifact_id),
+        execution_options={"populate_existing": True},
+    ).one_or_none()
     valid = (
         artifact is not None
         and artifact.deleted_at is None

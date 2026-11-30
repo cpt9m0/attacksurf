@@ -7,7 +7,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import Engine, delete, event, select
 from sqlalchemy.orm import Session
 
 from attacksurf.domain.artifacts import ArtifactKind, ArtifactPolicy
@@ -468,3 +468,60 @@ def test_binary_findings_and_scans_are_excluded_from_ai_triage_and_summary(
     )
     assert repo.type is AssetType.REPO
     assert hashlib.sha256(CORPUS["elf64-le"]).hexdigest() in upload.asset_value
+
+
+def test_prepare_run_locks_scan_and_preserves_concurrent_cancellation(
+    db_engine: Engine,
+) -> None:
+    store = FakeArtifactStore()
+    with Session(db_engine) as setup:
+        org_id = _org(setup, slug=f"race-{uuid4().hex[:8]}")
+        upload, jobs_by_stage = _upload_sample(setup, store, org_id, POLICY_KEEP)
+        scan_id = upload.scan_id
+        analysis_job_id = jobs_by_stage["analysis"].id
+
+    sandbox = _FakeSandbox(SandboxResult(0, _unhardened_elf_json()))
+    cancelled_once: list[bool] = []
+
+    try:
+        with db_engine.connect() as connection:
+
+            def cancel_before_scan_lock(
+                _conn: Any,
+                _cursor: Any,
+                statement: str,
+                _params: Any,
+                _context: Any,
+                _executemany: bool,
+            ) -> None:
+                if not cancelled_once and "FROM scans" in statement and "FOR UPDATE" in statement:
+                    cancelled_once.append(True)
+                    with Session(db_engine) as canceller:
+                        scans.cancel_scan(canceller, org_id, scan_id)
+
+            event.listen(connection, "before_cursor_execute", cancel_before_scan_lock)
+            try:
+                with Session(bind=connection) as worker:
+                    binary_scans.run_binary_scan(
+                        worker,
+                        org_id,
+                        analysis_job_id,
+                        store=store,
+                        policy=POLICY_KEEP,
+                        registry=registry,
+                        gate=_gate(sandbox),
+                        events=_RecordingEvents(),
+                        retry_allowed=True,
+                    )
+            finally:
+                event.remove(connection, "before_cursor_execute", cancel_before_scan_lock)
+
+        assert cancelled_once == [True]
+        assert sandbox.calls == []
+        with Session(db_engine) as check:
+            assert check.get_one(Scan, scan_id).status == ScanStatus.CANCELLED
+            assert check.get_one(Job, analysis_job_id).status == JobStatus.CANCELLED
+    finally:
+        with Session(db_engine) as cleanup:
+            cleanup.execute(delete(Org).where(Org.id == org_id))
+            cleanup.commit()

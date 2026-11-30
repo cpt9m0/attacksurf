@@ -15,7 +15,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -421,6 +421,22 @@ def test_dependabot_watches_the_sandbox_images() -> None:
     assert '"/sandbox/images/*"' in docker
 
 
+def _load_binary_native_analyze(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    stub_lief = ModuleType("lief")
+    stub_lief.logging = SimpleNamespace(disable=lambda: None)  # type: ignore[attr-defined]
+    for sub in ("ELF", "PE", "MachO"):
+        setattr(stub_lief, sub, SimpleNamespace(Binary=object))
+    monkeypatch.setitem(sys.modules, "lief", stub_lief)
+    spec = importlib.util.spec_from_file_location(
+        "binary_native_analyze", IMAGES / "binary-native" / "analyze.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def test_binary_native_image_matches_base_runs_as_sandbox_user_and_pins_lief() -> None:
     image_dir = IMAGES / "binary-native"
     dockerfile = (image_dir / "Dockerfile").read_text()
@@ -437,3 +453,34 @@ def test_binary_native_image_matches_base_runs_as_sandbox_user_and_pins_lief() -
     notice = (ROOT / "NOTICE").read_text()
     assert "LIEF 1.0.0" in notice
     assert "Apache-2.0" in notice
+
+
+def test_binary_native_collect_rpaths_flags_unsafe_entries_past_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    analyze = _load_binary_native_analyze(monkeypatch)
+    benign_rpath = [f"/opt/lib{i}" for i in range(55)]
+    benign_runpath = [f"/usr/lib/app{i}" for i in range(55)]
+
+    rpath, runpath, unsafe = analyze._collect_rpaths(
+        [*benign_rpath, "/tmp/evil"],  # noqa: S108 (unsafe RPATH fixture)
+        [*benign_runpath, "./rel", ""],
+    )
+
+    assert len(rpath) == analyze.MAX_RPATH_ENTRIES
+    assert len(runpath) == analyze.MAX_RPATH_ENTRIES
+    assert unsafe == ["/tmp/evil", "./rel", ""]  # noqa: S108 (unsafe RPATH assertion)
+
+
+def test_binary_native_collect_rpaths_flags_long_traversal_and_caps_unsafe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    analyze = _load_binary_native_analyze(monkeypatch)
+    long_traversal = "/opt/" + ("a" * 300) + "/.."
+    many_unsafe = [f"/tmp/evil-{i}" for i in range(60)]  # noqa: S108 (unsafe RPATH fixture)
+
+    _, _, unsafe = analyze._collect_rpaths([long_traversal], [])
+    assert len(unsafe) == 1
+
+    _, _, capped_unsafe = analyze._collect_rpaths(many_unsafe, [])
+    assert len(capped_unsafe) == analyze.MAX_RPATH_ENTRIES

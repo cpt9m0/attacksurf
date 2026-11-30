@@ -7,6 +7,7 @@ import functools
 import json
 import os
 import re
+import shutil
 import subprocess
 from collections.abc import Callable, Iterator
 from pathlib import Path, PurePosixPath
@@ -238,3 +239,36 @@ def test_text_file_is_rejected_by_binary_native_sandbox(
 ) -> None:
     with pytest.raises(ScannerError, match="unsupported_format"):
         _scan_bytes(binary_runner, stage_bytes, CORPUS["text.txt"])
+
+
+def test_elf_with_unsafe_rpath_past_50_entries_is_flagged_in_sandbox(
+    binary_runner: LauncherSandboxRunner,
+    stage_bytes: Callable[[bytes], UUID],
+    tmp_path: Path,
+) -> None:
+    gcc = shutil.which("gcc")
+    if gcc is None:
+        pytest.skip("gcc not available")
+    out_bin = tmp_path / "elf_many_rpaths"
+    rpath_arg = ":".join([*[f"/opt/lib{i}" for i in range(55)], "/tmp/evil"])  # noqa: S108
+    compiled = subprocess.run(  # noqa: S603
+        [
+            gcc,
+            str(NATIVE_FIXTURES / "sample.c"),
+            f"-Wl,--disable-new-dtags,-rpath,{rpath_arg}",
+            "-o",
+            str(out_bin),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if compiled.returncode != 0:
+        pytest.fail(f"gcc failed:\n{compiled.stderr}")
+
+    findings, details = _scan_bytes(binary_runner, stage_bytes, out_bin.read_bytes())
+
+    assert ("binary.hardening.unsafe_rpath", "") in findings
+    slice_info = details["binary"]["slices"][0]  # type: ignore[index]
+    assert len(slice_info["hardening"]["rpath"]) == 50
+    assert slice_info["hardening"]["unsafe_rpath"] == ["/tmp/evil"]  # noqa: S108

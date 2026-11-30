@@ -13,7 +13,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   DYNAMICBASE/HIGH_ENTROPY_VA/NX_COMPAT/CFG/unsigned, Mach-O PIE/unsigned/Hardened
   Runtime/`get-task-allow`, per-slice for fat binaries), `analysis.binary_static` task +
   `services.binary_scans.run_binary_scan` workflow (`analysis.binary_static -> passive.diff ->
-  passive.finalize`), `ScopeGuard` `binary` admission for networkless `analysis` scanners, AI
+  passive.finalize`, ADR 0036), `ScopeGuard` `binary` admission for networkless `analysis` scanners, AI
   triage/summary exclusion for `binary`/`repo` assets until `#98`, and committed ELF/PE/Mach-O
   hardening fixtures verified under `sandbox_runtime`.
 - Sandbox runtime and isolation checks (#84): a digest-pinned fixture analyzer image, fixture
