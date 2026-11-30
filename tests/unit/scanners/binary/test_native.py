@@ -10,7 +10,13 @@ from tests.unit.infra.test_scope_guard import StubDns, StubHttp
 from attacksurf.domain.assets import AssetType
 from attacksurf.domain.net import ScannerRuntime
 from attacksurf.domain.sandbox import SandboxResult
-from attacksurf.domain.scanners import MAX_ASSET_DETAILS_BYTES, AssetRef, ScanContext, ScannerError
+from attacksurf.domain.scanners import (
+    MAX_ASSET_DETAILS_BYTES,
+    MAX_EVIDENCE_BYTES,
+    AssetRef,
+    ScanContext,
+    ScannerError,
+)
 from attacksurf.scanners.binary.native import BinaryNative
 
 SHA256_VAL = "sha256:" + "a" * 64
@@ -51,6 +57,8 @@ def _elf_slice(
     relro: str | None = "full",
     stack_canary: bool | None = True,
     fortify: bool | None = True,
+    rpath: list[str] | None = None,
+    runpath: list[str] | None = None,
     unsafe_rpath: list[str] | None = None,
     libraries: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -72,8 +80,8 @@ def _elf_slice(
             "relro": relro,
             "stack_canary": stack_canary,
             "fortify": fortify,
-            "rpath": [],
-            "runpath": unsafe_rpath or [],
+            "rpath": rpath or [],
+            "runpath": unsafe_rpath or [] if runpath is None else runpath,
             "unsafe_rpath": unsafe_rpath or [],
         },
     }
@@ -398,3 +406,48 @@ def test_invalid_or_failed_sandbox_results_raise_fixed_scanner_errors(
     asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
     with pytest.raises(ScannerError, match=match):
         BinaryNative().run(_ctx(result), asset)
+
+
+def test_multibyte_unicode_rpaths_are_bounded_to_evidence_limit() -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    long_unicode_paths = [f"./{i:02d}/" + ("\u4e2d" * 243) for i in range(50)]
+    out = BinaryNative().run(
+        _ctx(
+            SandboxResult(
+                0,
+                _ok_payload(
+                    "elf",
+                    [
+                        _elf_slice(
+                            pie=False,
+                            rpath=long_unicode_paths,
+                            runpath=long_unicode_paths,
+                            unsafe_rpath=long_unicode_paths,
+                        )
+                    ],
+                ),
+            )
+        ),
+        asset,
+    )
+
+    by_rule = {f.rule_id: f for f in out.findings}
+    assert {"binary.hardening.no_pie", "binary.hardening.unsafe_rpath"} <= set(by_rule)
+    rpath_data = by_rule["binary.hardening.unsafe_rpath"].evidence[0].data
+    assert (
+        len(json.dumps(rpath_data, ensure_ascii=False, allow_nan=False).encode())
+        <= MAX_EVIDENCE_BYTES
+    )
+    assert rpath_data["truncated"] is True
+    assert rpath_data["unsafe_rpath"]
+
+    small = BinaryNative().run(
+        _ctx(
+            SandboxResult(
+                0,
+                _ok_payload("elf", [_elf_slice(rpath=["/opt/lib"], unsafe_rpath=["."])]),
+            )
+        ),
+        asset,
+    )
+    assert "truncated" not in small.findings[0].evidence[0].data

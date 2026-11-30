@@ -11,6 +11,7 @@ from attacksurf.domain.findings import Confidence, EvidenceKind
 from attacksurf.domain.sandbox import SandboxResult
 from attacksurf.domain.scanners import (
     MAX_ASSET_DETAILS_BYTES,
+    MAX_EVIDENCE_BYTES,
     AssetObservation,
     AssetRef,
     RawEvidence,
@@ -164,6 +165,49 @@ def _base_evidence(sl: _SliceReport) -> dict[str, JsonValue]:
     }
 
 
+def _encoded_size(payload: Mapping[str, JsonValue]) -> int:
+    return len(json.dumps(payload, ensure_ascii=False, allow_nan=False).encode())
+
+
+def _bounded_rpath_evidence(sl: _SliceReport, h: _ElfHardening) -> dict[str, JsonValue]:
+    base = _base_evidence(sl)
+    full: dict[str, JsonValue] = {
+        "unsafe_rpath": list(h.unsafe_rpath),
+        "rpath": list(h.rpath),
+        "runpath": list(h.runpath),
+    }
+    if _encoded_size({**base, **full}) <= MAX_EVIDENCE_BYTES:
+        return full
+
+    kept_unsafe: list[JsonValue] = []
+    kept_rpath: list[JsonValue] = []
+    kept_runpath: list[JsonValue] = []
+    extra: dict[str, JsonValue] = {
+        "unsafe_rpath": kept_unsafe,
+        "rpath": kept_rpath,
+        "runpath": kept_runpath,
+        "truncated": True,
+    }
+    used = _encoded_size({**base, **extra})
+    for source, target in (
+        (h.unsafe_rpath, kept_unsafe),
+        (h.rpath, kept_rpath),
+        (h.runpath, kept_runpath),
+    ):
+        for item in source:
+            item_bytes = len(json.dumps(item, ensure_ascii=False, allow_nan=False).encode()) + (
+                2 if target else 0
+            )
+            if used + item_bytes > MAX_EVIDENCE_BYTES:
+                break
+            target.append(item)
+            used += item_bytes
+    for target in (kept_runpath, kept_rpath, kept_unsafe):
+        while target and _encoded_size({**base, **extra}) > MAX_EVIDENCE_BYTES:
+            target.pop()
+    return extra
+
+
 def _finding(
     *,
     rule_id: str,
@@ -262,11 +306,7 @@ def _check_elf(findings: list[RawFinding], sl: _SliceReport, loc: str, target: s
                 location=loc,
                 target_value=target,
                 sl=sl,
-                extra_evidence={
-                    "unsafe_rpath": list(h.unsafe_rpath),
-                    "rpath": list(h.rpath),
-                    "runpath": list(h.runpath),
-                },
+                extra_evidence=_bounded_rpath_evidence(sl, h),
                 extra_context={"paths": paths_preview},
             )
         )
