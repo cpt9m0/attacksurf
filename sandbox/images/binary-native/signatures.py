@@ -10,7 +10,7 @@ import os
 import re
 import stat
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
@@ -30,6 +30,28 @@ _SQLITE_STANDALONE_ANCHOR: Final = b"\x003."
 _SQLITE_STANDALONE_RE: Final = re.compile(rb"\x00(?P<version>3\.\d{1,3}\.\d{1,3})(?=\x00)")
 _SQLITE_STANDALONE_WINDOW: Final = 16
 _MAX_SQLITE_CANDIDATES: Final = 8
+_BZIP2_MARKERS: Final = (b"bzip2", b"BZ2_bzlibVersion", b"combined CRC =")
+_BZIP2_DATE_ANCHORS: Final = (
+    b"-Jan-",
+    b"-Feb-",
+    b"-Mar-",
+    b"-Apr-",
+    b"-May-",
+    b"-Jun-",
+    b"-Jul-",
+    b"-Aug-",
+    b"-Sep-",
+    b"-Sept-",
+    b"-Oct-",
+    b"-Nov-",
+    b"-Dec-",
+)
+_BZIP2_STANDALONE_RE: Final = re.compile(
+    rb"(?:^|[\x00\s])(?P<version>1\.\d+\.\d+),\s+\d{1,2}-"
+    rb"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)-(?:199\d|20\d\d)" + _BOUNDARY
+)
+_BZIP2_LOOKBEHIND: Final = 16
+_BZIP2_WINDOW: Final = 16
 
 
 @dataclass(frozen=True)
@@ -501,6 +523,87 @@ def _maybe_append_sqlite_fallback(
     )
 
 
+def _scan_bzip2_standalone(
+    window: _BufferWindow,
+    candidates: dict[str, str],
+    evals: int,
+) -> int:
+    guard = min(_BZIP2_WINDOW, max(0, window.overlap_bytes - _BZIP2_LOOKBEHIND))
+    start_pos = max(0, window.prev_tail_len - guard)
+    stop_pos = len(window.buf) if window.is_last else max(0, len(window.buf) - guard)
+    for anchor in _BZIP2_DATE_ANCHORS:
+        pos = start_pos
+        while evals < MAX_ANCHOR_EVALS_PER_SIG and len(candidates) < MAX_VERSIONS_PER_COMPONENT:
+            idx = window.buf.find(anchor, pos)
+            if idx < 0 or idx >= stop_pos:
+                break
+            evals += 1
+            start = max(0, idx - _BZIP2_LOOKBEHIND)
+            end = min(len(window.buf), idx + _BZIP2_WINDOW)
+            match = _BZIP2_STANDALONE_RE.search(window.buf[start:end])
+            if match is not None:
+                version = _clean_text(match.group("version").decode("ascii", errors="ignore"), 64)
+                if version and version not in candidates:
+                    raw_ev = match.group(0).lstrip(b"\x00 \t\r\n").decode("utf-8", errors="replace")
+                    candidates[version] = _clean_text(raw_ev)
+            pos = idx + len(anchor)
+    return evals
+
+
+@dataclass
+class _FallbackState:
+    track_sqlite: bool
+    track_bzip2: bool
+    has_sqlite_format: bool = False
+    has_sqlite_internal: bool = False
+    sqlite_candidates: set[str] = field(default_factory=set)
+    sqlite_evals: int = 0
+    has_bzip2_marker: bool = False
+    bzip2_candidates: dict[str, str] = field(default_factory=dict)
+    bzip2_evals: int = 0
+
+    def observe(self, window: _BufferWindow, seen_versions: dict[str, set[str]]) -> None:
+        if self.track_sqlite and not seen_versions["sqlite"]:
+            self.has_sqlite_format = self.has_sqlite_format or _SQLITE_FORMAT_MARKER in window.buf
+            self.has_sqlite_internal = self.has_sqlite_internal or any(
+                marker in window.buf for marker in _SQLITE_INTERNAL_MARKERS
+            )
+            self.sqlite_evals = _scan_sqlite_standalone(
+                window, self.sqlite_candidates, self.sqlite_evals
+            )
+        if self.track_bzip2 and not seen_versions["bzip2"]:
+            self.has_bzip2_marker = self.has_bzip2_marker or any(
+                marker in window.buf for marker in _BZIP2_MARKERS
+            )
+            self.bzip2_evals = _scan_bzip2_standalone(
+                window, self.bzip2_candidates, self.bzip2_evals
+            )
+
+    def finalize(
+        self, seen_versions: dict[str, set[str]], results: list[dict[str, str | None]]
+    ) -> None:
+        if self.track_sqlite:
+            _maybe_append_sqlite_fallback(
+                seen_versions=seen_versions,
+                has_format=self.has_sqlite_format,
+                has_internal=self.has_sqlite_internal,
+                candidates=self.sqlite_candidates,
+                evals=self.sqlite_evals,
+                results=results,
+            )
+        if self.track_bzip2 and not seen_versions.get("bzip2") and self.has_bzip2_marker:
+            for version, evidence in sorted(self.bzip2_candidates.items()):
+                results.append(
+                    {
+                        "name": "bzip2",
+                        "display_name": "bzip2",
+                        "version": version,
+                        "source": "embedded_string",
+                        "evidence": evidence,
+                    }
+                )
+
+
 def extract_components_from_file(
     path: Path,
     *,
@@ -513,11 +616,10 @@ def extract_components_from_file(
     results: list[dict[str, str | None]] = []
     seen_versions: dict[str, set[str]] = {sig.name: set() for sig in signatures}
     eval_counts: dict[str, int] = {sig.name: 0 for sig in signatures}
-    track_sqlite = "sqlite" in seen_versions
-    has_sqlite_format = False
-    has_sqlite_internal = False
-    sqlite_candidates: set[str] = set()
-    sqlite_evals = 0
+    fallbacks = _FallbackState(
+        track_sqlite="sqlite" in seen_versions,
+        track_bzip2="bzip2" in seen_versions,
+    )
 
     with open(path, "rb", opener=_open_no_follow) as source:
         info = os.fstat(source.fileno())
@@ -543,24 +645,11 @@ def extract_components_from_file(
                 eval_counts[sig.name] = _scan_signature_in_buffer(
                     window, sig, versions, results, eval_counts[sig.name]
                 )
-            if track_sqlite and not seen_versions["sqlite"]:
-                has_sqlite_format = has_sqlite_format or _SQLITE_FORMAT_MARKER in window.buf
-                has_sqlite_internal = has_sqlite_internal or any(
-                    marker in window.buf for marker in _SQLITE_INTERNAL_MARKERS
-                )
-                sqlite_evals = _scan_sqlite_standalone(window, sqlite_candidates, sqlite_evals)
+            fallbacks.observe(window, seen_versions)
             tail = window.buf[-overlap_bytes:] if len(window.buf) > overlap_bytes else window.buf
             chunk = next_chunk
 
-    if track_sqlite:
-        _maybe_append_sqlite_fallback(
-            seen_versions=seen_versions,
-            has_format=has_sqlite_format,
-            has_internal=has_sqlite_internal,
-            candidates=sqlite_candidates,
-            evals=sqlite_evals,
-            results=results,
-        )
+    fallbacks.finalize(seen_versions, results)
     return results
 
 

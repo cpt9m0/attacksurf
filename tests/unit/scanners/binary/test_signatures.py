@@ -277,3 +277,61 @@ def test_real_host_glibc_extracts_exact_version() -> None:
     assert [(c["name"], c["version"], c["source"]) for c in found if c["name"] == "glibc"] == [
         ("glibc", expected_version, "embedded_string")
     ]
+
+
+def test_corroborated_standalone_bzip2_release_strings_and_false_positive_guards(
+    tmp_path: Path,
+) -> None:
+    bz_bin = tmp_path / "with_bzip2"
+    bz_bin.write_bytes(b"BZ2_bzlibVersion\x001.0.8, 13-Jul-2019\x00")
+    assert [
+        (c["name"], c["version"], c["source"]) for c in S.extract_components_from_file(bz_bin)
+    ] == [("bzip2", "1.0.8", "embedded_string")]
+
+    bz_106 = tmp_path / "with_bzip2_106"
+    bz_106.write_bytes(b"bzip2\x001.0.6, 6-Sept-2010\x00")
+    assert [(c["name"], c["version"]) for c in S.extract_components_from_file(bz_106)] == [
+        ("bzip2", "1.0.6")
+    ]
+
+    split_bz = tmp_path / "bzip2_split"
+    split_bz.write_bytes((b"A" * 56) + b"\x001.0.8, 13-Jul-2019\x00BZ2_bzlibVersion\x00")
+    assert [
+        (c["name"], c["version"])
+        for c in S.extract_components_from_file(split_bz, chunk_bytes=64, overlap_bytes=48)
+    ] == [("bzip2", "1.0.8")]
+
+    unrelated = tmp_path / "unrelated_date"
+    unrelated.write_bytes(b"\x001.0.8, 13-Jul-2019\x00")
+    assert S.extract_components_from_file(unrelated) == []
+
+
+def test_real_host_libbz2_extracts_exact_version() -> None:
+    lib_name = ctypes.util.find_library("bz2")
+    maps_path = Path("/proc/self/maps")
+    if not lib_name or not maps_path.is_file():
+        pytest.skip("needs Linux libbz2 shared object and /proc/self/maps")
+    lib = ctypes.CDLL(lib_name)
+    get_ver = getattr(lib, "BZ2_bzlibVersion", None)
+    if get_ver is None:
+        pytest.skip("BZ2_bzlibVersion symbol unavailable")
+    get_ver.restype = ctypes.c_char_p
+    raw_version = get_ver()
+    assert isinstance(raw_version, bytes)
+    expected_version = raw_version.decode("ascii").split(",", 1)[0].strip()
+
+    bz_path: Path | None = None
+    for line in maps_path.read_text().splitlines():
+        if "libbz2" in line and "/" in line:
+            candidate = Path(line[line.index("/") :].strip())
+            if candidate.is_file():
+                bz_path = candidate
+                break
+    if bz_path is None:
+        pytest.skip("loaded libbz2 shared object not found")
+
+    found = S.extract_components_from_file(bz_path)
+
+    assert [(c["name"], c["version"], c["source"]) for c in found if c["name"] == "bzip2"] == [
+        ("bzip2", expected_version, "embedded_string")
+    ]
