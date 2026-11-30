@@ -45,6 +45,13 @@ S = _load_signatures()
         (b"libxml2 version: 2.9.14\x00", "libxml2", "2.9.14"),
         (b"LIBTIFF, Version 4.5.1\x00", "libtiff", "4.5.1"),
         (b"nghttp2/1.58.0\x00", "nghttp2", "1.58.0"),
+        (
+            b"GNU C Library (Ubuntu GLIBC 2.35-0ubuntu3.18) stable release version 2.35.\n",
+            "glibc",
+            "2.35",
+        ),
+        (b"GNU C Library (GNU libc) stable release version 2.39.\n", "glibc", "2.39"),
+        (b"GNU C Library (Debian GLIBC) stable release version 2.36.1.\n", "glibc", "2.36.1"),
     ],
 )
 def test_embedded_signatures_extract_expected_component_and_version(
@@ -234,4 +241,35 @@ def test_real_host_libsqlite3_extracts_exact_sqlite_version() -> None:
 
     assert [(c["name"], c["version"], c["source"]) for c in found if c["name"] == "sqlite"] == [
         ("sqlite", expected_version, "embedded_string")
+    ]
+
+
+def test_real_host_glibc_extracts_exact_version() -> None:
+    lib_name = ctypes.util.find_library("c")
+    maps_path = Path("/proc/self/maps")
+    if not lib_name or not maps_path.is_file():
+        pytest.skip("needs Linux libc shared object and /proc/self/maps")
+    lib = ctypes.CDLL(lib_name)
+    get_ver = getattr(lib, "gnu_get_libc_version", None)
+    if get_ver is None:
+        pytest.skip("host libc is not GNU C Library")
+    get_ver.restype = ctypes.c_char_p
+    raw_version = get_ver()
+    assert isinstance(raw_version, bytes)
+    expected_version = raw_version.decode("ascii")
+
+    libc_path: Path | None = None
+    for line in maps_path.read_text().splitlines():
+        if "libc.so" in line and "/" in line:
+            candidate = Path(line[line.index("/") :].strip())
+            if candidate.is_file():
+                libc_path = candidate
+                break
+    if libc_path is None:
+        pytest.skip("loaded libc shared object not found")
+
+    found = S.extract_components_from_file(libc_path)
+
+    assert [(c["name"], c["version"], c["source"]) for c in found if c["name"] == "glibc"] == [
+        ("glibc", expected_version, "embedded_string")
     ]

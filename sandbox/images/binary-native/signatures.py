@@ -235,7 +235,8 @@ EMBEDDED_SIGNATURES: tuple[EmbeddedSignature, ...] = (
         display_name="GNU C Library",
         anchors=(b"GNU C Library",),
         pattern=re.compile(
-            rb"GNU C Library[^\x00]{0,64}?version\s+(?P<version>2\.\d+(?:\.\d+)?)" + _BOUNDARY
+            rb"GNU C Library[^\x00]{0,96}?version\s+(?P<version>2\.\d+(?:\.\d+)?)"
+            rb"(?=\.?(?:[\s\x00,;:/)\]'\"-]|$))"
         ),
     ),
     EmbeddedSignature(
