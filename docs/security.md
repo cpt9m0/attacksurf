@@ -201,7 +201,11 @@ must confirm the artifact belongs to the org before asking. What it guarantees:
   output is dropped. Stderr is never returned.
 - **Cleanup on every path.** After a successful create the container is killed and removed before
   the call returns, falling back to a forced delete; `sandbox_cleanup_failed` (error level) means
-  a container may be left behind and should alert.
+  a container may be left behind and should alert. `sandbox-proxy` also persists created container
+  IDs and proxy-generated `attacksurf-<32-hex>` names to `SANDBOX_PROXY_STATE_PATH` (`0600` atomic
+  writes, mounted on `sandbox-proxy` only), removes stray sandboxes from prior runs on startup
+  without touching app containers, kills hung/unstarted sandboxes past their deadlines, and reaps
+  auto-removed containers periodically (#213).
 - **No content in logs or errors.** One `sandbox_run` line per run with analyzer, runtime,
   duration, outcome, exit code and byte count; replies and request values never reach a log or
   an exception message.

@@ -5,6 +5,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
 
 ## [Unreleased]
 
+### Fixed
+- Stray sandbox container cleanup after proxy restarts or launcher crashes (`#213`): persisted
+  proxy-created container IDs and `attacksurf-<32-hex>` pending names to
+  `SANDBOX_PROXY_STATE_PATH` (`sandbox_proxy/state.py`, `sandbox-proxy-state` Compose volume
+  mounted on `sandbox-proxy` only), added startup stray removal that leaves `attacksurf-*` app
+  containers untouched, added a 30 s periodic sweeper that force-kills hung/unstarted containers
+  past their deadlines and reaps auto-removed containers so the 256-slot table cannot fill, and
+  verified with unit and real-container `sandbox_runtime` tests.
+
 ### Added
 - Codebase hardcoded secret scanning (`#212`): added repo-root sandbox image builds with allow-list
   `Dockerfile.dockerignore` files and local `.sandbox/images.lock` support, the stdlib-only

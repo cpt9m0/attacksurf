@@ -431,6 +431,14 @@ class SandboxProxySettings(_SandboxServiceSettings):
     sandbox_docker_socket: str = "/var/run/docker.sock"
     sandbox_proxy_host: str = "0.0.0.0"  # noqa: S104 - reachable only on an internal network
     sandbox_proxy_port: int = Field(default=8790, ge=1, le=65535)
+    sandbox_proxy_state_path: str = "/var/lib/attacksurf/sandbox-proxy/state.json"
+
+    @model_validator(mode="after")
+    def _validate_state_path(self) -> Self:
+        raw = self.sandbox_proxy_state_path
+        if not raw.startswith("/") or raw == "/" or raw.endswith("/") or ".." in raw.split("/"):
+            raise ValueError("the sandbox proxy state path must be an absolute file path below /")
+        return self
 
     @property
     def allowed_runtimes(self) -> frozenset[str]:

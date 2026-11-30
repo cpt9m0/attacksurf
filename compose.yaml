@@ -200,9 +200,13 @@ services:
   sandbox-proxy:
     <<: *sandbox
     command: ["python", "-m", "attacksurf.sandbox_proxy"]
+    environment:
+      <<: *sandbox-env
+      SANDBOX_PROXY_STATE_PATH: ${SANDBOX_PROXY_STATE_PATH:-/var/lib/attacksurf/sandbox-proxy/state.json}
     volumes:
       - ./src:/app/src:ro
       - ./.sandbox:/app/.sandbox:ro
+      - sandbox-proxy-state:/var/lib/attacksurf/sandbox-proxy
       - /var/run/docker.sock:/var/run/docker.sock
     # The image's HEALTHCHECK probes port 5000. The proxy has no health route, so a TCP connect
     # shows it is listening without sending anything to Docker.
@@ -246,3 +250,4 @@ networks:
 volumes:
   pgdata:
   artifact-store:
+  sandbox-proxy-state:

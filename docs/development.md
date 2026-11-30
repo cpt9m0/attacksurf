@@ -245,6 +245,9 @@ make down                                        # stops everything, profile ser
   workers keep it unset and refuse every sandbox request.
 - **Analysis tasks:** `worker-analysis` consumes `analysis.binary_static` (#102) and
   `analysis.code_scan` (#212) in dev; production waits for #215.
+- **Proxy stray cleanup:** `sandbox-proxy` persists its tracked container IDs in
+  `SANDBOX_PROXY_STATE_PATH` (backed by the `sandbox-proxy-state` volume in `compose.yaml`) so a
+  proxy restart removes leftover sandbox containers without touching app containers (#213).
 
 To debug the launcher outside Docker, run `uv run python -m attacksurf.sandbox_launcher` with
 `SANDBOX_PROXY_URL` (the proxy, port 8790), `SANDBOX_LAUNCHER_HOST=127.0.0.1`,

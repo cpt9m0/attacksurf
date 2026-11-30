@@ -24,14 +24,16 @@ SANDBOX_SERVICES = (PROXY, LAUNCHER, WORKER)
 
 # Exact, so any new variable shows up as a change here. Never add the database or Redis URL or an
 # encryption key: these two services must not hold app secrets.
-PROXY_SETTINGS = frozenset(
+_BASE_SANDBOX_SETTINGS = frozenset(
     {"ENV", "SANDBOX_ALLOW_RUNC", "SANDBOX_ARTIFACT_ROOT", "SANDBOX_IMAGES_LOCK"}
 )
-LAUNCHER_SETTINGS = PROXY_SETTINGS | {"SANDBOX_FIXTURE_ANALYZERS"}
+PROXY_SETTINGS = _BASE_SANDBOX_SETTINGS | {"SANDBOX_PROXY_STATE_PATH"}
+LAUNCHER_SETTINGS = _BASE_SANDBOX_SETTINGS | {"SANDBOX_FIXTURE_ANALYZERS"}
 
 DOCKER_SOCKET = "/var/run/docker.sock"
 SOURCE_TARGET = "/app/src"
 SANDBOX_LOCK_TARGET = "/app/.sandbox"
+PROXY_STATE_TARGET = "/var/lib/attacksurf/sandbox-proxy"
 ARTIFACT_STORE_TARGET = "/var/lib/attacksurf/artifact-store"
 
 Mount = tuple[str, str, str, bool]
@@ -167,6 +169,7 @@ def test_proxy_mounts_only_the_socket_and_read_only_source(services: dict[str, A
     expected = {
         source_mount(read_only=True),
         local_lock_mount(),
+        ("volume", "sandbox-proxy-state", PROXY_STATE_TARGET, False),
         ("bind", DOCKER_SOCKET, DOCKER_SOCKET, False),
     }
 
