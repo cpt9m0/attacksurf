@@ -21,6 +21,7 @@ def main() -> None:
         settings.sandbox_proxy_port,
         policy,
         settings.sandbox_docker_socket,
+        state_path=Path(settings.sandbox_proxy_state_path),
     ).serve_forever()
 
 

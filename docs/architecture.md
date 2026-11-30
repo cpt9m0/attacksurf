@@ -43,6 +43,20 @@ worker-analysis ─ run(artifact ID, analyzer) ─► sandbox-launcher ─► sa
                                                           tmpfs /scratch · CPU/mem/pids/time caps
 ```
 
+### Sandbox proxy
+
+`sandbox_proxy/` is `sandbox-proxy` (`python -m attacksurf.sandbox_proxy`), the only container
+with the Docker socket (ADR 0016). It validates every create/control request against
+`SandboxPolicy` and tracks created container IDs and pending `attacksurf-<hex>` names in memory and
+on disk (`SANDBOX_PROXY_STATE_PATH`, `sandbox_proxy/state.py`, mode `0600` atomic writes) (#213):
+
+- **Startup & periodic sweeper (`sweep_once`):** On startup, prior persisted container IDs and
+  proxy-generated names become strays and are force-deleted without touching unrelated `attacksurf-*`
+  app containers. A periodic daemon sweeper (every 30 s) retries stray cleanup, force-kills hung
+  or unstarted containers past their wall-time/grace deadlines, and inspects tracked IDs via
+  `GET /containers/<id>/json` (still 403 to clients) to reap auto-removed containers so the
+  256-container table cannot fill after a launcher crash.
+
 ### Sandbox launcher
 
 `sandbox_launcher/` is `sandbox-launcher` (`python -m attacksurf.sandbox_launcher`). It has no

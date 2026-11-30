@@ -833,3 +833,218 @@ def test_slow_info_call_does_not_block_container_creation(proxy: int, docker: Fa
         finally:
             docker.info_release.set()
         assert info.result()[0] == 200
+
+
+# --- Restart reconciliation, deadline kills, and reaping (#213) ----------------------------------
+
+
+def _policy() -> SandboxPolicy:
+    return SandboxPolicy(
+        images=frozenset({IMAGE}),
+        runtimes=frozenset({"runsc"}),
+        artifact_root=PurePosixPath("/srv/artifacts"),
+        osv_image=None,
+    )
+
+
+def test_proxy_restart_removes_running_sandbox_stray_and_leaves_app_containers_alone(
+    docker: FakeDocker, tmp_path: Path
+) -> None:
+    state_file = tmp_path / "proxy-state.json"
+    with serving(
+        make_server(
+            "127.0.0.1",
+            0,
+            _policy(),
+            str(docker.server_address),
+            state_path=state_file,
+            sweep_interval=0,
+        )
+    ) as srv1:
+        status, body = create(srv1.server_address[1])
+        assert status == 201
+        cid = json.loads(body)["Id"]
+        assert call(srv1.server_address[1], "POST", f"/containers/{cid}/start")[0] == 204
+    # Simulate an unrelated app container in the persisted file alongside the tracked one:
+    # load_state refuses non-proxy names and restart never deletes `attacksurf-web-1`.
+    raw = json.loads(state_file.read_text())
+    raw["strays"] = ["attacksurf-web-1"]
+    state_file.write_text(json.dumps(raw))
+    docker.calls.clear()
+
+    with serving(
+        make_server(
+            "127.0.0.1",
+            0,
+            _policy(),
+            str(docker.server_address),
+            state_path=state_file,
+            sweep_interval=0,
+        )
+    ) as srv2:
+        assert srv2.containers.strays() == ()
+        assert call(srv2.server_address[1], "POST", f"/containers/{cid}/kill")[0] == 403
+
+    deletes = [target for method, target, _, _ in docker.calls if method == "DELETE"]
+    assert deletes == [f"/containers/{cid}?force=1"]
+    assert all("attacksurf-web-1" not in target for target in deletes)
+
+
+def test_proxy_restart_retries_stray_removal_on_periodic_sweep(
+    docker: FakeDocker, tmp_path: Path
+) -> None:
+    state_file = tmp_path / "proxy-state.json"
+    with serving(
+        make_server(
+            "127.0.0.1",
+            0,
+            _policy(),
+            str(docker.server_address),
+            state_path=state_file,
+            sweep_interval=0,
+        )
+    ) as srv1:
+        assert create(srv1.server_address[1])[0] == 201
+
+    docker.remove_status = 500
+    with serving(
+        make_server(
+            "127.0.0.1",
+            0,
+            _policy(),
+            str(docker.server_address),
+            state_path=state_file,
+            sweep_interval=0.02,
+        )
+    ) as srv2:
+        assert srv2.containers.strays() == (CREATED,)
+        docker.remove_status = 204
+        deadline = threading.Event()
+        while srv2.containers.strays() and not deadline.is_set():
+            deadline.wait(0.02)
+        assert srv2.containers.strays() == ()
+
+
+def test_sweeper_kills_hung_container_past_max_age_without_launcher_calls(
+    docker: FakeDocker, tmp_path: Path
+) -> None:
+    now = [1000.0]
+    with serving(
+        make_server(
+            "127.0.0.1",
+            0,
+            _policy(),
+            str(docker.server_address),
+            state_path=tmp_path / "state.json",
+            sweep_interval=0,
+            max_container_age=10.0,
+            clock=lambda: now[0],
+        )
+    ) as srv:
+        assert create(srv.server_address[1])[0] == 201
+        assert call(srv.server_address[1], "POST", f"/containers/{CREATED}/start")[0] == 204
+        docker.calls.clear()
+
+        now[0] = 1011.0
+        srv.sweep_once()
+
+        assert len(srv.containers) == 0
+        assert ("DELETE", f"/containers/{CREATED}?force=1") in [
+            (m, t) for m, t, _, _ in docker.calls
+        ]
+
+
+def test_sweeper_removes_unstarted_container_past_grace_period(
+    docker: FakeDocker, tmp_path: Path
+) -> None:
+    now = [2000.0]
+    with serving(
+        make_server(
+            "127.0.0.1",
+            0,
+            _policy(),
+            str(docker.server_address),
+            state_path=tmp_path / "state.json",
+            sweep_interval=0,
+            max_container_age=900.0,
+            unstarted_grace=5.0,
+            clock=lambda: now[0],
+        )
+    ) as srv:
+        assert create(srv.server_address[1])[0] == 201
+        docker.calls.clear()
+
+        now[0] = 2006.0
+        srv.sweep_once()
+
+        assert len(srv.containers) == 0
+        assert ("DELETE", f"/containers/{CREATED}?force=1") in [
+            (m, t) for m, t, _, _ in docker.calls
+        ]
+
+
+def test_sweeper_reaps_auto_removed_container_and_releases_table_slot(
+    docker: FakeDocker, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("attacksurf.sandbox_proxy.server.MAX_TRACKED_CONTAINERS", 1)
+    now = [3000.0]
+    with serving(
+        make_server(
+            "127.0.0.1",
+            0,
+            _policy(),
+            str(docker.server_address),
+            state_path=tmp_path / "state.json",
+            sweep_interval=0,
+            clock=lambda: now[0],
+        )
+    ) as srv:
+        assert create(srv.server_address[1])[0] == 201
+        assert call(srv.server_address[1], "POST", f"/containers/{CREATED}/start")[0] == 204
+        assert create(srv.server_address[1])[0] == 429
+
+        # Container exited and AutoRemove deleted it without the launcher calling wait/remove.
+        docker.containers_info[CREATED] = (404, b'{"message": "No such container"}')
+        srv.sweep_once()
+
+        assert len(srv.containers) == 0
+        assert create(srv.server_address[1])[0] == 201
+
+
+def test_sweeper_removes_exited_container_when_still_present(
+    docker: FakeDocker, tmp_path: Path
+) -> None:
+    with serving(
+        make_server(
+            "127.0.0.1",
+            0,
+            _policy(),
+            str(docker.server_address),
+            sweep_interval=0,
+        )
+    ) as srv:
+        assert create(srv.server_address[1])[0] == 201
+        assert call(srv.server_address[1], "POST", f"/containers/{CREATED}/start")[0] == 204
+        docker.calls.clear()
+        docker.containers_info[CREATED] = (
+            200,
+            b'{"State": {"Status": "exited", "Running": false}}',
+        )
+
+        srv.sweep_once()
+
+        assert len(srv.containers) == 0
+        assert [c[:2] for c in docker.calls] == [
+            ("GET", f"/containers/{CREATED}/json"),
+            ("DELETE", f"/containers/{CREATED}?force=1"),
+        ]
+
+
+def test_client_cannot_call_container_inspect_json(proxy: int, docker: FakeDocker) -> None:
+    create(proxy)
+    docker.calls.clear()
+
+    status, _ = call(proxy, "GET", f"/containers/{CREATED}/json")
+
+    assert status == 403
+    assert docker.calls == []

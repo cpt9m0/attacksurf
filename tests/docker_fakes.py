@@ -93,6 +93,9 @@ class FakeDocker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self.drop_info_reply = False
         self.info_entered: threading.Event | None = None
         self.info_release: threading.Event | None = None
+        self.inspect_status = 200
+        self.inspect_body = b'{"State": {"Status": "running", "Running": true}}'
+        self.containers_info: dict[str, tuple[int, bytes]] = {}
 
 
 class _FakeDockerHandler(BaseHTTPRequestHandler):
@@ -164,6 +167,14 @@ class _FakeDockerHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         self.server.calls.append((self.command, self.path, dict(self.headers), b""))
+        path = self.path.split("?", 1)[0]
+        if path.endswith("/json") and "/containers/" in path:
+            cid = path.rsplit("/containers/", 1)[-1].removesuffix("/json")
+            status, body = self.server.containers_info.get(
+                cid, (self.server.inspect_status, self.server.inspect_body)
+            )
+            self._reply(status, body)
+            return
         if self.server.info_entered is not None:
             self.server.info_entered.set()
         if self.server.info_release is not None:

@@ -8,24 +8,31 @@ import json
 import os
 import time
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
 import pytest
 from structlog.testing import capture_logs
 
+from attacksurf.config import SandboxProxySettings
 from attacksurf.domain.sandbox import SandboxError
 from attacksurf.infra.sandbox import LauncherSandboxRunner
 from attacksurf.sandbox_launcher.__main__ import main
+from attacksurf.sandbox_launcher.catalog import FIXTURE_SPECS, load_catalog
+from attacksurf.sandbox_launcher.container import build_create_body
 from attacksurf.sandbox_launcher.proxy import ProxyClient
 from attacksurf.sandbox_launcher.runner import KILL_GRACE_SECONDS
 from attacksurf.sandbox_launcher.server import LauncherServer
+from attacksurf.sandbox_proxy.policy import SandboxPolicy, load_images
+from attacksurf.sandbox_proxy.server import make_server as make_proxy
+from tests.docker_fakes import serving
 from tests.integration.sandbox.conftest import (
     INPUT_TEXT,
     SENTINEL_NAME,
     SHORT_WALL_TIME_SECONDS,
     ProbeRun,
     Staged,
+    docker,
 )
 
 pytestmark = [
@@ -220,3 +227,115 @@ def test_launcher_refuses_to_start_in_prod_without_runsc(
     # The message pins the reason: an unreachable proxy would also exit.
     with pytest.raises(SystemExit, match="no permitted container runtime"):
         main()
+
+
+# --- F. Stray cleanup and crash recovery (#213) -------------------------------------------------
+
+
+def test_proxy_restart_removes_stray_sandbox_and_leaves_app_container_alone(
+    images_lock: Path,
+    staged: Staged,
+    runtime: str,
+    image_id: str,
+    tmp_path: Path,
+) -> None:
+    settings = SandboxProxySettings()
+    images, osv_image = load_images(images_lock)
+    policy = SandboxPolicy(
+        images=images,
+        runtimes=settings.allowed_runtimes,
+        artifact_root=PurePosixPath(staged.root),
+        osv_image=osv_image,
+    )
+    analyzers = load_catalog(images_lock, FIXTURE_SPECS)
+    state_file = tmp_path / "proxy-state.json"
+    decoy_name = f"attacksurf-decoy-{uuid4().hex[:8]}"
+    decoy_id = docker(
+        "run",
+        "-d",
+        "--rm",
+        "--name",
+        decoy_name,
+        image_id,
+        "/usr/local/bin/python",
+        "/opt/fixture/probe.py",
+        "sleep",
+    ).strip()
+    stray_id = ""
+    try:
+        with serving(
+            make_proxy(
+                "127.0.0.1",
+                0,
+                policy,
+                settings.sandbox_docker_socket,
+                state_path=state_file,
+                sweep_interval=0,
+            )
+        ) as srv1:
+            client = ProxyClient("127.0.0.1", srv1.server_address[1])
+            body = build_create_body(analyzers["fixture-sleep"], staged.directory, runtime)
+            stray_id = client.create(body)
+            client.start(stray_id, 5.0)
+            assert stray_id[:12] in docker("ps", "-q", "--no-trunc")
+
+        # Restart proxy with the same state file: startup sweep removes the stray sandbox.
+        with serving(
+            make_proxy(
+                "127.0.0.1",
+                0,
+                policy,
+                settings.sandbox_docker_socket,
+                state_path=state_file,
+                sweep_interval=0,
+            )
+        ) as srv2:
+            assert srv2.containers.strays() == ()
+            running = docker("ps", "-q", "--no-trunc").splitlines()
+            assert stray_id not in running
+            assert decoy_id in running
+    finally:
+        docker("rm", "--force", decoy_id)
+
+
+def test_launcher_crash_leaves_no_tracked_ids_behind(
+    images_lock: Path,
+    staged: Staged,
+    runtime: str,
+    tmp_path: Path,
+) -> None:
+    settings = SandboxProxySettings()
+    images, osv_image = load_images(images_lock)
+    policy = SandboxPolicy(
+        images=images,
+        runtimes=settings.allowed_runtimes,
+        artifact_root=PurePosixPath(staged.root),
+        osv_image=osv_image,
+    )
+    analyzers = load_catalog(images_lock, FIXTURE_SPECS)
+    state_file = tmp_path / "proxy-state.json"
+
+    with serving(
+        make_proxy(
+            "127.0.0.1",
+            0,
+            policy,
+            settings.sandbox_docker_socket,
+            state_path=state_file,
+            sweep_interval=0,
+        )
+    ) as srv:
+        client = ProxyClient("127.0.0.1", srv.server_address[1])
+        body = build_create_body(analyzers["fixture-ok"], staged.directory, runtime)
+        cid = client.create(body)
+        client.start(cid, 5.0)
+        # Simulate launcher crashing before calling wait/remove: let fixture-ok exit & AutoRemove.
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            if cid not in docker("ps", "-aq", "--no-trunc").splitlines():
+                break
+            time.sleep(0.05)
+        srv.sweep_once()
+        assert len(srv.containers) == 0
+        saved = json.loads(state_file.read_text())
+        assert saved["containers"] == {}

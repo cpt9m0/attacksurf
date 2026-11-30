@@ -220,6 +220,20 @@ def test_sandbox_proxy_settings_refuse_unsafe_artifact_roots(root: str) -> None:
         SandboxProxySettings(sandbox_artifact_root=root)
 
 
+@pytest.mark.parametrize(
+    "path", ["relative/state.json", "/", "/var/lib/attacksurf/", "/srv/../etc/s.json"]
+)
+def test_sandbox_proxy_settings_refuse_unsafe_state_paths(path: str) -> None:
+    with pytest.raises(ValueError, match="state path"):
+        SandboxProxySettings(sandbox_proxy_state_path=path)
+
+
+def test_sandbox_proxy_state_path_default_and_isolation_from_launcher() -> None:
+    proxy = SandboxProxySettings()
+    assert proxy.sandbox_proxy_state_path == "/var/lib/attacksurf/sandbox-proxy/state.json"
+    assert "sandbox_proxy_state_path" not in SandboxLauncherSettings.model_fields
+
+
 def test_sandbox_launcher_settings_defaults() -> None:
     settings = SandboxLauncherSettings()
 
