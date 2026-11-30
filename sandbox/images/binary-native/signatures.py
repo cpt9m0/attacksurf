@@ -16,11 +16,17 @@ from typing import Final
 
 CHUNK_BYTES: Final = 1024 * 1024
 OVERLAP_BYTES: Final = 512
-MAX_SCAN_BYTES: Final = 128 * 1024 * 1024
+# Matches attacksurf.config.ARTIFACT_MAX_BYTES_CEILING (512 MiB).
+MAX_SCAN_BYTES: Final = 512 * 1024 * 1024
 MAX_COMPONENTS: Final = 100
 MAX_VERSIONS_PER_COMPONENT: Final = 4
 MAX_ANCHOR_EVALS_PER_SIG: Final = 2000
 MAX_EVIDENCE_LEN: Final = 128
+
+
+class ScanLimitExceeded(Exception):
+    """Raised when an input binary exceeds the configured scan byte budget."""
+
 
 _BOUNDARY = rb"(?=[\s\x00,;:/)\]'\"-]|$)"
 _SOURCE_RANK: Final[dict[str, int]] = {"import": 0, "soname": 1, "embedded_string": 2}
@@ -92,8 +98,8 @@ EMBEDDED_SIGNATURES: tuple[EmbeddedSignature, ...] = (
     EmbeddedSignature(
         name="curl",
         display_name="libcurl",
-        anchors=(b"libcurl/",),
-        pattern=re.compile(rb"libcurl/(?P<version>\d+\.\d+\.\d+)" + _BOUNDARY),
+        anchors=(b"libcurl/", b"libcurl "),
+        pattern=re.compile(rb"libcurl[/ ](?P<version>\d+\.\d+\.\d+)" + _BOUNDARY),
     ),
     EmbeddedSignature(
         name="sqlite",
@@ -541,6 +547,44 @@ _NUL_VERSION_RULES: Final[tuple[_NulVersionRule, ...]] = (
         window=16,
         evidence_prefix="zlib / ",
     ),
+    _NulVersionRule(
+        name="pcre2",
+        display_name="PCRE2",
+        primary_markers=(
+            b"PCRE2 does not support",
+            b"pcre2_config_8",
+            b"pcre2_config_16",
+            b"pcre2_config_32",
+        ),
+        secondary_markers=(b"missing closing parenthesis", b"unrecognized character after"),
+        anchors=(b"\x0010.",),
+        pattern=re.compile(
+            rb"\x00(?P<version>10\.\d{1,2}(?:-(?:RC|DEV)\d*)?)\s+(?:20\d{2}-\d{2}-\d{2})(?=\x00)"
+        ),
+        window=32,
+        evidence_prefix="pcre2 / ",
+        exclude_other_versions=False,
+    ),
+    _NulVersionRule(
+        name="nghttp2",
+        display_name="nghttp2",
+        primary_markers=(b"PRI * HTTP/2.0",),
+        secondary_markers=(b"nghttp2_version", b"nghttp2_strerror"),
+        anchors=(b"\x001.",),
+        pattern=re.compile(rb"\x00(?P<version>1\.\d{1,3}\.\d{1,3})(?=\x00)"),
+        window=16,
+        evidence_prefix="nghttp2_version / ",
+    ),
+    _NulVersionRule(
+        name="c_ares",
+        display_name="c-ares",
+        primary_markers=(b"Domain name not found",),
+        secondary_markers=(b"ares_version", b"ares_strerror", b"ares_library_init"),
+        anchors=(b"\x001.",),
+        pattern=re.compile(rb"\x00(?P<version>1\.\d{1,3}\.\d{1,3})(?=\x00)"),
+        window=16,
+        evidence_prefix="ares_version / ",
+    ),
 )
 
 
@@ -706,6 +750,8 @@ def extract_components_from_file(
         info = os.fstat(source.fileno())
         if not stat.S_ISREG(info.st_mode):
             raise OSError("not a regular file")
+        if info.st_size > max_scan_bytes:
+            raise ScanLimitExceeded(f"file exceeds scan budget ({max_scan_bytes} bytes)")
         tail = b""
         remaining = max_scan_bytes
         chunk = source.read(min(chunk_bytes, remaining)) if remaining > 0 else b""
@@ -729,6 +775,8 @@ def extract_components_from_file(
             fallbacks.observe(window, seen_versions)
             tail = window.buf[-overlap_bytes:] if len(window.buf) > overlap_bytes else window.buf
             chunk = next_chunk
+        if remaining == 0 and source.read(1):
+            raise ScanLimitExceeded(f"file exceeds scan budget ({max_scan_bytes} bytes)")
 
     fallbacks.finalize(seen_versions, results)
     return results

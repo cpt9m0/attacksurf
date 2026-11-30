@@ -683,3 +683,11 @@ def test_multiple_versions_for_same_component_are_ordered_deterministically() ->
     assert out_a.findings == out_b.findings
     assert out_a.findings[0].confidence is Confidence.MEDIUM
     assert out_a.findings[0].evidence[0].data["versions"] == ["1.0.2k", "1.1.1w"]
+
+
+def test_binary_native_maps_input_too_large_rejection_to_scanner_error() -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    payload = json.dumps({"version": 1, "status": "rejected", "reason": "input_too_large"}).encode()
+
+    with pytest.raises(ScannerError, match=r"input_too_large"):
+        BinaryNative().run(_ctx(SandboxResult(3, payload)), asset)

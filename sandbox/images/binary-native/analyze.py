@@ -563,7 +563,10 @@ def analyze_binary(path: Path) -> dict[str, Any]:
         return {"version": VERSION, "status": "ok", "format": fmt, "slices": [], "components": []}
     top_format, slices, slice_libs = _parse_slices(path, fmt)
     imported = signatures.extract_components_from_libraries(slice_libs)
-    embedded = signatures.extract_components_from_file(path)
+    try:
+        embedded = signatures.extract_components_from_file(path)
+    except signatures.ScanLimitExceeded as exc:
+        raise BinaryRejected("input_too_large") from exc
     components = signatures.merge_components(embedded, imported)
     return {
         "version": VERSION,

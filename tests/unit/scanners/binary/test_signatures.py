@@ -9,6 +9,8 @@ from types import ModuleType
 
 import pytest
 
+from attacksurf.config import ARTIFACT_MAX_BYTES_CEILING
+
 ROOT = Path(__file__).resolve().parents[4]
 SIGNATURES_PATH = ROOT / "sandbox" / "images" / "binary-native" / "signatures.py"
 
@@ -502,4 +504,160 @@ def test_extract_from_file_detects_real_zlib_shared_library() -> None:
 
     assert [(c["name"], c["version"], c["source"]) for c in found if c["name"] == "zlib"] == [
         ("zlib", expected_version, "embedded_string")
+    ]
+
+
+def test_max_scan_bytes_covers_upload_ceiling() -> None:
+    assert S.MAX_SCAN_BYTES >= ARTIFACT_MAX_BYTES_CEILING
+
+
+def test_extract_from_file_raises_when_scan_budget_exceeded(tmp_path: Path) -> None:
+    target = tmp_path / "large"
+    target.write_bytes(b"OpenSSL 1.0.2k\x00" + (b"A" * 85))
+    assert len(target.read_bytes()) == 100
+
+    assert [
+        (c["name"], c["version"])
+        for c in S.extract_components_from_file(target, max_scan_bytes=100)
+    ] == [("openssl", "1.0.2k")]
+    with pytest.raises(S.ScanLimitExceeded):
+        S.extract_components_from_file(target, max_scan_bytes=64)
+
+
+def test_extract_from_file_detects_pcre2_nghttp2_cares_and_curl_space_banner(
+    tmp_path: Path,
+) -> None:
+    pcre2_bin = tmp_path / "with_pcre2"
+    pcre2_bin.write_bytes(
+        b"PCRE2 does not support\x00missing closing parenthesis\x0010.42 2022-12-11\x00"
+    )
+    assert [
+        (c["name"], c["version"], c["source"]) for c in S.extract_components_from_file(pcre2_bin)
+    ] == [("pcre2", "10.42", "embedded_string")]
+
+    pcre2_rc = tmp_path / "with_pcre2_rc"
+    pcre2_rc.write_bytes(
+        (b"A" * 58)
+        + b"\x0010.44-RC1 2024-06-09\x00pcre2_config_8\x00unrecognized character after\x00"
+    )
+    assert [
+        (c["name"], c["version"])
+        for c in S.extract_components_from_file(pcre2_rc, chunk_bytes=64, overlap_bytes=40)
+    ] == [("pcre2", "10.44-RC1")]
+
+    nghttp2_bin = tmp_path / "with_nghttp2"
+    nghttp2_bin.write_bytes(b"PRI * HTTP/2.0\x00nghttp2_version\x001.58.0\x00")
+    assert [
+        (c["name"], c["version"], c["source"]) for c in S.extract_components_from_file(nghttp2_bin)
+    ] == [("nghttp2", "1.58.0", "embedded_string")]
+
+    cares_bin = tmp_path / "with_cares"
+    cares_bin.write_bytes(b"Domain name not found\x00ares_version\x001.24.0\x00")
+    assert [
+        (c["name"], c["version"], c["source"]) for c in S.extract_components_from_file(cares_bin)
+    ] == [("c_ares", "1.24.0", "embedded_string")]
+
+    curl_bin = tmp_path / "with_curl"
+    curl_bin.write_bytes(b"CLIENT libcurl 7.81.0\x00")
+    assert [
+        (c["name"], c["version"], c["source"]) for c in S.extract_components_from_file(curl_bin)
+    ] == [("curl", "7.81.0", "embedded_string")]
+
+    consumer = tmp_path / "consumer"
+    consumer.write_bytes(
+        b"nghttp2_version\x001.58.0\x00ares_version\x001.24.0\x0010.42 2022-12-11\x00"
+    )
+    assert S.extract_components_from_file(consumer) == []
+
+
+def test_extract_from_file_detects_real_libpcre2_shared_library() -> None:
+    lib_name = ctypes.util.find_library("pcre2-8")
+    if not lib_name:
+        pytest.skip("needs Linux libpcre2-8 shared object")
+    lib = ctypes.CDLL(lib_name)
+    config_fn = getattr(lib, "pcre2_config_8", None)
+    if config_fn is None:
+        pytest.skip("pcre2_config_8 symbol unavailable")
+    buf = ctypes.create_string_buffer(64)
+    assert config_fn(ctypes.c_uint32(11), buf) > 0  # PCRE2_CONFIG_VERSION = 11
+    expected_version = buf.value.decode("ascii").split()[0]
+    lib_path = _find_loaded_shared_object("libpcre2-8.so")
+
+    found = S.extract_components_from_file(lib_path)
+
+    assert [(c["name"], c["version"], c["source"]) for c in found if c["name"] == "pcre2"] == [
+        ("pcre2", expected_version, "embedded_string")
+    ]
+
+
+def test_extract_from_file_detects_real_libcurl_shared_library() -> None:
+    lib_name = ctypes.util.find_library("curl")
+    if not lib_name:
+        pytest.skip("needs Linux libcurl shared object")
+    lib = ctypes.CDLL(lib_name)
+    get_ver = getattr(lib, "curl_version", None)
+    if get_ver is None:
+        pytest.skip("curl_version symbol unavailable")
+    get_ver.restype = ctypes.c_char_p
+    raw_version = get_ver()
+    assert isinstance(raw_version, bytes)
+    expected_version = raw_version.decode("ascii").split()[0].split("/")[1]
+    lib_path = _find_loaded_shared_object("libcurl.so")
+
+    found = S.extract_components_from_file(lib_path)
+
+    assert [(c["name"], c["version"], c["source"]) for c in found if c["name"] == "curl"] == [
+        ("curl", expected_version, "embedded_string")
+    ]
+    assert [c for c in found if c["name"] == "nghttp2"] == []
+
+
+def test_extract_from_file_detects_real_libnghttp2_shared_library() -> None:
+    lib_name = ctypes.util.find_library("nghttp2")
+    if not lib_name:
+        pytest.skip("needs Linux libnghttp2 shared object")
+    lib = ctypes.CDLL(lib_name)
+    get_ver = getattr(lib, "nghttp2_version", None)
+    if get_ver is None:
+        pytest.skip("nghttp2_version symbol unavailable")
+
+    class _Nghttp2Info(ctypes.Structure):
+        _fields_ = [
+            ("age", ctypes.c_int),
+            ("version_num", ctypes.c_int),
+            ("version_str", ctypes.c_char_p),
+        ]
+
+    get_ver.restype = ctypes.POINTER(_Nghttp2Info)
+    info = get_ver(ctypes.c_int(0)).contents
+    assert isinstance(info.version_str, bytes)
+    expected_version = info.version_str.decode("ascii")
+    lib_path = _find_loaded_shared_object("libnghttp2.so")
+
+    found = S.extract_components_from_file(lib_path)
+
+    assert [(c["name"], c["version"], c["source"]) for c in found if c["name"] == "nghttp2"] == [
+        ("nghttp2", expected_version, "embedded_string")
+    ]
+
+
+def test_extract_from_file_detects_real_libcares_shared_library() -> None:
+    lib_name = ctypes.util.find_library("cares")
+    if not lib_name:
+        pytest.skip("needs Linux libcares shared object")
+    lib = ctypes.CDLL(lib_name)
+    get_ver = getattr(lib, "ares_version", None)
+    if get_ver is None:
+        pytest.skip("ares_version symbol unavailable")
+    get_ver.restype = ctypes.c_char_p
+    ver_num = ctypes.c_int()
+    raw_version = get_ver(ctypes.byref(ver_num))
+    assert isinstance(raw_version, bytes)
+    expected_version = raw_version.decode("ascii")
+    lib_path = _find_loaded_shared_object("libcares.so")
+
+    found = S.extract_components_from_file(lib_path)
+
+    assert [(c["name"], c["version"], c["source"]) for c in found if c["name"] == "c_ares"] == [
+        ("c_ares", expected_version, "embedded_string")
     ]

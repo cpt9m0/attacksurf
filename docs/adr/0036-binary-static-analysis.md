@@ -68,7 +68,7 @@ The analyzer prints one JSON document on stdout:
   component).
 - Rejection (exit code `3`):
   `{"version": 1, "status": "rejected", "reason": "<code>"}`
-  (`unsupported_format`, `corrupt_binary`, `too_many_slices`, `output_too_large`)
+  (`unsupported_format`, `corrupt_binary`, `too_many_slices`, `output_too_large`, `input_too_large`)
 - Internal error (exit code `4`):
   `{"version": 1, "status": "error", "reason": "<code>"}`
   (`io_error`, `parse_error`)

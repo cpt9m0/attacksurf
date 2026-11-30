@@ -31,7 +31,13 @@ _EXIT_REJECTED = 3
 _EXIT_ERROR = 4
 _BITS_64 = 64
 _REJECTED_REASONS = frozenset(
-    {"unsupported_format", "corrupt_binary", "too_many_slices", "output_too_large"}
+    {
+        "unsupported_format",
+        "corrupt_binary",
+        "too_many_slices",
+        "output_too_large",
+        "input_too_large",
+    }
 )
 _ERROR_REASONS = frozenset({"io_error", "parse_error"})
 
