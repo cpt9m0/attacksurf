@@ -121,8 +121,8 @@ EMBEDDED_SIGNATURES: tuple[EmbeddedSignature, ...] = (
     EmbeddedSignature(
         name="libssh",
         display_name="libssh",
-        anchors=(b"libssh-", b"libssh/"),
-        pattern=re.compile(rb"libssh[/_-](?P<version>0\.\d+\.\d+)" + _BOUNDARY),
+        anchors=(b"libssh-", b"libssh/", b"libssh_"),
+        pattern=re.compile(rb"libssh[/_-](?P<version>\d+\.\d+\.\d+)" + _BOUNDARY),
     ),
     EmbeddedSignature(
         name="bzip2",
@@ -172,7 +172,7 @@ EMBEDDED_SIGNATURES: tuple[EmbeddedSignature, ...] = (
         name="mbedtls",
         display_name="Mbed TLS",
         anchors=(b"mbed TLS ", b"Mbed TLS ", b"mbedtls "),
-        pattern=re.compile(rb"[Mm]bed\s*TLS\s+(?P<version>\d+\.\d+\.\d+)" + _BOUNDARY),
+        pattern=re.compile(rb"(?:[Mm]bed\s*TLS|mbedtls)\s+(?P<version>\d+\.\d+\.\d+)" + _BOUNDARY),
     ),
     EmbeddedSignature(
         name="wolfssl",
