@@ -52,9 +52,10 @@ DB, Redis or Docker credentials. Each part refuses rather than guesses:
   may embed credentials, so it is a `SecretStr` unwrapped only where connecting, and must be
   plain `http://` with a host; wall time is at most 840 s, below the proxy's 900 s, so
   the launcher's own kill fires first; `runc` is refused in prod.
-- `catalog.py`: each analyzer's command and limits are code, its image digest comes from
-  `sandbox-images.lock`; `load_catalog` keeps only analyzers present in both. `CATALOG` is empty
-  until the first analyzer ships.
+- `catalog.py`: each analyzer's command, wall-time cap, and limits are code (`binary-native`,
+  `gitleaks`), and its image digest comes from `SANDBOX_IMAGES_LOCK` (default `sandbox-images.lock`);
+  `load_catalog` keeps only analyzers present in both. The committed `sandbox-images.lock` stays
+  `{}` until #215; in dev, `make sandbox-images` writes `.sandbox/images.lock`.
 - `artifacts.py`: `resolve_artifact` returns `{root}/{uuid}` only if it is a real directory
   directly inside the root, never a symlink; `ArtifactNotFound` never names the path.
 - `container.py`: `build_create_body` is the one place the ADR 0016 create body is spelled out;
@@ -541,7 +542,7 @@ flowchart LR
 | `ai` | LLM calls: connection tests, triage runs, exposure summaries (one call per job) | monthly token budget per org; never fails a scan |
 | `fetch` *(later)* | git smart-HTTP fetches | egress to allowlisted forges through ScopeGuard; no access to `sandbox-launcher`; never parses repository content (ADR 0017) |
 | `active` | verified active checks (`dns.takeover.http`, `dns.axfr`, upcoming website checks) | dedicated `worker-active` on isolated `active-egress` network, per-`(org, host)` Redis rate/concurrency limits, identifying `User-Agent`, gated by `ACTIVE_SCANS_ENABLED` (`false` default; #70, ADR 0033) |
-| `analysis` *(dev only until #92)* | code/binary analysis (`sandbox_proxy/`, `sandbox_launcher/`, `sandbox_tools/`, `infra/sandbox.py`, the `binary-native` LIEF image, and `analysis.binary_static` / `binary.native` are implemented; `analysis.code_scan` is not registered until #212; `sandbox-images.lock` stays empty and prod runs none of it until #215) | worker never parses artifacts; `sandbox-launcher` runs each job in a fresh gVisor container: no network, no credentials, read-only input, CPU/memory/pids/time/disk limits (ADR 0016) |
+| `analysis` *(dev only until #215)* | code/binary analysis (`sandbox_proxy/`, `sandbox_launcher/`, `sandbox_tools/`, `infra/sandbox.py`, `binary-native`, `gitleaks`, `analysis.binary_static` / `binary.native`, and `analysis.code_scan` / `code.secrets` are implemented; `sandbox-images.lock` stays empty and prod runs none of it until #215) | worker never parses artifacts; `sandbox-launcher` runs each job in a fresh gVisor container: no network, no credentials, read-only input, CPU/memory/pids/time/disk limits (ADR 0016, ADR 0035, ADR 0036) |
 
 - `infra/queue.py`: `create_celery(settings)` (Redis broker + result backend from `REDIS_URL`,
   JSON only, `acks_late` + `reject_on_worker_lost`, prefetch 1, results ignored unless a
@@ -596,13 +597,20 @@ Server-rendered Jinja templates + HTMX for partial updates (polling for job prog
 - `POST /assets/upload` → `services.repos.upload_repo_archive`: sniffs the leading bytes
   (`domain.artifacts.sniff_archive`; never a parse, ADR 0017), upserts the repo asset
   `upload/<slug of the file name>` (original name in `Asset.details["upload"]`), stores the
-  `Artifact`, then creates a `Scan` with profile `code` (`scanners.profiles.CODE_PROFILE`, not
-  in `PROFILES`) whose `stats` hold `revision` (the archive SHA-256) and `artifact_id`, and
-  enqueues `analysis.code_scan`. No task for it is registered until #87, so the scan stays
-  `queued`. Three commits (asset, artifact, scan + audit + job): an upload that fails in
-  storage leaves its (possibly empty) asset, because deleting it could remove a concurrent
-  upload of the same name; an enqueue failure fails the scan, deletes the artifact and raises
-  `ScanNotQueued` (503). The store-artifact, scan, audit and job part is
+  `Artifact`, then creates a `Scan` with profile `code` (`scanners.profiles.CODE_PROFILE`, in
+  `WORKER_PROFILES` only) whose `stats` hold `revision` (the archive SHA-256) and `artifact_id`,
+  and enqueues the workflow `analysis.code_scan → passive.diff → passive.finalize` (with
+  `passive.fail_scan` on error). `analysis.code_scan` (`services.code_scans.run_code_scan`, shared
+  with `binary_scans` via `services.analysis_scans.run_analysis_scan`) verifies tenant/asset/kind
+  ownership, stages the plaintext briefly for the networkless `gitleaks` sandbox (`sandbox_tools.secrets`
+  + `gitleaks dir`), computes per-org keyed secret hashes (`HmacSecretHasher`) while leaving raw
+  secrets inside the sandbox, persists `Asset.details["secrets_scan"]` and `code.secrets.*`
+  findings atomically, unstages in `finally`, and deletes the artifact on success when
+  `ARTIFACT_RETENTION_HOURS=0` (#212, ADR 0035). Code findings and scans stay excluded from AI
+  triage/summaries until #98/#99/#100. Three commits (asset, artifact, scan + audit + workflow): an
+  upload that fails in storage leaves its (possibly empty) asset, because deleting it could remove a
+  concurrent upload of the same name; an enqueue failure fails the scan, deletes the artifact and
+  raises `ScanNotQueued` (503). The store-artifact, scan, audit and workflow part is
   `services.uploads.store_and_queue_analysis`, shared with the binary upload.
 - `POST /assets/upload-binary` → `services.binaries.upload_binary` (#101): gates on the leading
   bytes (`domain.artifacts.sniff_binary`: ELF, `MZ`, Mach-O, universal Mach-O or zip; 415

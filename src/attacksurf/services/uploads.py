@@ -40,8 +40,8 @@ class AssetUpload:
 
 @dataclass(frozen=True)
 class AnalysisRequest:
-    """Which scan an upload asks for. Code uploads stay queued until #212 lands; binary uploads
-    queue the `analysis.binary_static -> passive.diff -> passive.finalize` pipeline (#102)."""
+    """Which scan an upload asks for. Both code (#212) and binary (#102) uploads queue the
+    `analysis.* -> passive.diff -> passive.finalize` pipeline."""
 
     kind: ArtifactKind
     profile: str

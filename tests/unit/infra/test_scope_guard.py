@@ -24,7 +24,9 @@ from attacksurf.domain.scanners import (
     UnconfiguredGate,
 )
 from attacksurf.domain.scope import HttpPermission, PublicSuffix, ScopeError, ScopePolicyError
+from attacksurf.domain.secrets import SecretHasher, UnconfiguredSecretHasher
 from attacksurf.infra import public_suffix
+from attacksurf.infra.crypto import HmacSecretHasher
 from attacksurf.infra.http import MAX_BODY_BYTES, SafeHttpClient
 from attacksurf.infra.rate_limit import InMemoryTargetRateLimiter
 from attacksurf.infra.scope_guard import (
@@ -186,6 +188,7 @@ def make_guard(
     active_scans_enabled: bool = True,
     rate_limiter: object = None,
     user_agent: str | None = None,
+    secret_hasher: SecretHasher | None = None,
 ) -> tuple[ScopeGuard, StubHttp]:
     http = http or StubHttp()
     scope = ScopeGuard(
@@ -195,6 +198,7 @@ def make_guard(
         active_scans_enabled=active_scans_enabled,
         rate_limiter=rate_limiter,  # type: ignore[arg-type]
         user_agent=user_agent,
+        secret_hasher=secret_hasher,
     )
     scope._classify = ClassifiedAsPublicSuffix()  # type: ignore[assignment]
     return scope, http
@@ -357,12 +361,55 @@ def test_scanner_must_support_the_asset_type() -> None:
         make_guard()[0].check(context(), target(), ip_scanner)
 
 
-def test_non_network_asset_types_are_rejected() -> None:
-    repo_scanner = scanner(asset_types=frozenset({AssetType.REPO}))
-    with pytest.raises(ScopeError, match="network"):
-        make_guard()[0].check(
-            context(), target("github.com/acme/app", AssetType.REPO), repo_scanner
-        )
+def test_repo_asset_allowed_for_network_isolated_analysis_scanner() -> None:
+    hasher = HmacSecretHasher(b"k" * 32)
+    repo_scanner = scanner(
+        asset_types=frozenset({AssetType.REPO}),
+        queue="analysis",
+        grant=ScannerGrant(sandbox_analyzers=frozenset({"gitleaks"})),
+    )
+    runtime = make_guard(secret_hasher=hasher)[0].check(
+        context(), target("upload/app.zip", AssetType.REPO), repo_scanner
+    )
+    assert runtime.secret_hasher is hasher
+
+
+@pytest.mark.parametrize(
+    ("queue_name", "grant"),
+    [
+        ("passive", ScannerGrant()),
+        ("active", ScannerGrant()),
+        ("analysis", ScannerGrant(http=HttpPermission.TARGET)),
+        (
+            "analysis",
+            ScannerGrant(
+                http=HttpPermission.SERVICES, http_hosts=frozenset({"crt.sh"}), dns_lookups=1
+            ),
+        ),
+        ("analysis", ScannerGrant(dns_lookups=1)),
+        ("analysis", ScannerGrant(authoritative_dns=True, dns_lookups=3)),
+        ("analysis", ScannerGrant(zone_transfer=True, dns_lookups=3)),
+        ("analysis", ScannerGrant(rdap=True, dns_lookups=2)),
+        ("analysis", ScannerGrant(tls=True, dns_lookups=1)),
+    ],
+)
+def test_repo_asset_rejects_non_analysis_or_network_grants(
+    queue_name: str, grant: ScannerGrant
+) -> None:
+    bad_scanner = scanner(
+        asset_types=frozenset({AssetType.REPO}),
+        queue=queue_name,
+        grant=grant,
+    )
+    with pytest.raises(ScopePolicyError, match="network-isolated analysis"):
+        make_guard()[0].check(context(), target("upload/app.zip", AssetType.REPO), bad_scanner)
+
+
+def test_secret_hasher_is_withheld_without_sandbox_grant() -> None:
+    hasher = HmacSecretHasher(b"k" * 32)
+    plain_scanner = scanner(grant=ScannerGrant())
+    runtime = make_guard(secret_hasher=hasher)[0].check(context(), target(), plain_scanner)
+    assert isinstance(runtime.secret_hasher, UnconfiguredSecretHasher)
 
 
 def test_binary_asset_allowed_for_network_isolated_analysis_scanner() -> None:

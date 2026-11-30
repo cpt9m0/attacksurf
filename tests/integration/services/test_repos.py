@@ -17,10 +17,11 @@ from attacksurf.domain.artifacts import (
     UnsupportedArtifactFormat,
 )
 from attacksurf.domain.assets import AssetSource, AssetType
+from attacksurf.domain.jobs import JobTask
 from attacksurf.domain.scans import JobStatus, ScanNotQueued, ScanStatus
 from attacksurf.infra.db.models import Artifact, Asset, AuditLog, Job, Org, Scan
 from attacksurf.scanners.profiles import CODE_PROFILE, PROFILES
-from attacksurf.services.repos import CODE_SCAN_TASK, upload_repo_archive
+from attacksurf.services.repos import CODE_SCAN_TASK, CODE_SCANNER, upload_repo_archive
 from attacksurf.services.uploads import AssetUpload
 from tests.fakes import FakeArtifactStore, FakeQueue
 
@@ -65,7 +66,10 @@ def test_upload_creates_repo_asset_artifact_and_queued_code_scan(db_session: Ses
     asset = db_session.get_one(Asset, upload.asset_id)
     artifact = db_session.get_one(Artifact, upload.artifact_id)
     scan = db_session.get_one(Scan, upload.scan_id)
-    job = db_session.scalars(select(Job).where(Job.scan_id == scan.id)).one()
+    jobs_by_stage = {
+        row.stage: row
+        for row in db_session.scalars(select(Job).where(Job.scan_id == scan.id)).all()
+    }
     digest = hashlib.sha256(ZIP).hexdigest()
     assert (asset.type, asset.value, asset.source) == (
         AssetType.REPO,
@@ -81,12 +85,28 @@ def test_upload_creates_repo_asset_artifact_and_queued_code_scan(db_session: Ses
         ScanStatus.QUEUED,
     )
     assert scan.stats == {"revision": digest, "artifact_id": str(artifact.id)}
-    assert (job.stage, job.status, job.asset_id) == ("analysis", JobStatus.QUEUED, asset.id)
+    assert set(jobs_by_stage) == {"analysis", "diff", "finalize", "failure"}
+    job = jobs_by_stage["analysis"]
+    assert (job.stage, job.scanner, job.status, job.asset_id) == (
+        "analysis",
+        CODE_SCANNER,
+        JobStatus.QUEUED,
+        asset.id,
+    )
     # Sent only after everything was committed: a worker must find the rows.
-    assert queue.sent == [(CODE_SCAN_TASK, org_id, job.id, True)]
+    assert len(queue.workflows) == 1
+    header, tail, error, committed = queue.workflows[0]
+    assert header == ()
+    assert tail == (
+        JobTask(CODE_SCAN_TASK, org_id, jobs_by_stage["analysis"].id),
+        JobTask("passive.diff", org_id, jobs_by_stage["diff"].id),
+        JobTask("passive.finalize", org_id, jobs_by_stage["finalize"].id),
+    )
+    assert error == JobTask("passive.fail_scan", org_id, jobs_by_stage["failure"].id)
+    assert committed is True
 
 
-def test_code_profile_selects_no_scanner_until_an_analyzer_ships() -> None:
+def test_code_profile_stays_out_of_public_profiles() -> None:
     assert CODE_PROFILE not in PROFILES
     assert CODE_SCAN_TASK.startswith("analysis.")
 
@@ -224,7 +244,6 @@ def test_enqueue_failure_fails_the_scan_and_deletes_the_artifact(db_session: Ses
     scan = db_session.scalars(select(Scan)).one()
     artifact = db_session.scalars(select(Artifact)).one()
     assert scan.status == ScanStatus.FAILED
-    assert db_session.scalars(select(Job)).one().status == JobStatus.FAILED
     assert artifact.deleted_at is not None
     assert store.blobs == {}
 

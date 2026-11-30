@@ -13,9 +13,10 @@ from attacksurf.domain.net import IpIntel, TargetRateLimiter, TxtLookup
 from attacksurf.domain.notifications import EmailSender
 from attacksurf.domain.sandbox import SandboxRunner, UnconfiguredSandboxRunner
 from attacksurf.domain.scanners import ScannerGate
+from attacksurf.domain.secrets import SecretHasher, UnconfiguredSecretHasher
 from attacksurf.infra.authoritative_dns import AuthoritativeTxtLookup
 from attacksurf.infra.cache import RedisScanCache
-from attacksurf.infra.crypto import EnvelopeCipher
+from attacksurf.infra.crypto import EnvelopeCipher, HmacSecretHasher
 from attacksurf.infra.db.session import create_db_engine, create_session_factory
 from attacksurf.infra.dns import DnsPythonResolver
 from attacksurf.infra.email import SmtpEmailSender
@@ -134,6 +135,15 @@ def target_rate_limiter() -> TargetRateLimiter:
     )
 
 
+@lru_cache(maxsize=1)
+def secret_hasher() -> SecretHasher:
+    """Per-org keyed HMAC secret hasher (ADR 0035). Fails closed without `APP_ENCRYPTION_KEY`."""
+    key = settings().app_encryption_key_bytes
+    if key is None:
+        return UnconfiguredSecretHasher()
+    return HmacSecretHasher(key)
+
+
 def scanner_gate() -> ScannerGate:
     """The production gate: active checks run only on assets whose root proved ownership (#14)."""
     current = settings()
@@ -148,6 +158,7 @@ def scanner_gate() -> ScannerGate:
         rate_limiter=target_rate_limiter(),
         user_agent=current.scanner_user_agent,
         vuln_intel=DbVulnIntelLookup(session_factory()),
+        secret_hasher=secret_hasher(),
     )
 
 

@@ -16,6 +16,7 @@ from uuid import UUID
 from attacksurf.domain.cache import NullCache, ScanCache
 from attacksurf.domain.sandbox import SandboxRunner, UnconfiguredSandboxRunner
 from attacksurf.domain.scope import ScopePolicyError
+from attacksurf.domain.secrets import SecretHasher, UnconfiguredSecretHasher
 
 if TYPE_CHECKING:
     from attacksurf.domain.vulnintel import ProductVulnerability
@@ -392,6 +393,7 @@ class ScannerRuntime:
         "org_domain",
         "rdap",
         "sandbox",
+        "secret_hasher",
         "tls",
         "vuln_intel",
         "zone_transfer",
@@ -411,6 +413,7 @@ class ScannerRuntime:
         rdap: RdapLookup | None = None,
         tls: TlsInspector | None = None,
         vuln_intel: VulnIntelLookup | None = None,
+        secret_hasher: SecretHasher | None = None,
     ) -> None:
         self.dns = dns
         self.http = http
@@ -424,6 +427,7 @@ class ScannerRuntime:
         self.rdap = rdap or UnconfiguredRdap()
         self.tls = tls or UnconfiguredTls()
         self.vuln_intel = vuln_intel or UnconfiguredVulnIntel()
+        self.secret_hasher = secret_hasher or UnconfiguredSecretHasher()
         # Registrable (organizational) domain for a hostname, from the public suffix list;
         # None when unconfigured or the name is off the list. Lets checks apply DMARC's
         # organizational-domain fallback without importing the PSL themselves.

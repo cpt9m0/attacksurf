@@ -10,6 +10,7 @@ from attacksurf.infra.logging import configure_logging
 from attacksurf.infra.queue import celery_config
 from attacksurf.infra.sentry import init_sentry
 from attacksurf.scanners.binary import native as _binary_native  # noqa: F401
+from attacksurf.scanners.code import secrets as _code_secrets  # noqa: F401
 from attacksurf.scanners.dns import axfr as _dns_axfr  # noqa: F401
 from attacksurf.scanners.dns import caa as _dns_caa  # noqa: F401
 
@@ -64,6 +65,7 @@ def _fresh_db_pool(**_kwargs: Any) -> None:
     runtime.scan_cache.cache_clear()
     runtime.target_rate_limiter.cache_clear()
     runtime.sandbox_runner.cache_clear()
+    runtime.secret_hasher.cache_clear()
 
 
 @worker_init.connect

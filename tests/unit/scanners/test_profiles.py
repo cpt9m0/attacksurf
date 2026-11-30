@@ -3,6 +3,7 @@ analysis scanner."""
 
 from attacksurf.domain.scope import HttpPermission
 from attacksurf.scanners.binary import native as _binary_native  # noqa: F401
+from attacksurf.scanners.code import secrets as _code_secrets  # noqa: F401
 from attacksurf.scanners.dns import axfr as _axfr  # noqa: F401
 from attacksurf.scanners.dns import caa as _caa  # noqa: F401
 from attacksurf.scanners.dns import discovery as _discovery  # noqa: F401
@@ -16,6 +17,7 @@ from attacksurf.scanners.dns import takeover_http as _takeover_http  # noqa: F40
 from attacksurf.scanners.dns import whois as _whois  # noqa: F401
 from attacksurf.scanners.profiles import (
     BINARY_STATIC_PROFILE,
+    CODE_PROFILE,
     MAX_DISCOVERED_ASSETS,
     PROFILES,
     WORKER_PROFILES,
@@ -131,6 +133,30 @@ def test_binary_static_profile_is_analysis_only_and_not_public() -> None:
     assert scanner.grant.http is HttpPermission.NONE
     assert scanner.grant.dns_lookups == 0
     assert scanner.grant.sandbox_analyzers == frozenset({"binary-native"})
+
+
+def test_code_profile_is_analysis_only_and_not_public() -> None:
+    profile = WORKER_PROFILES[CODE_PROFILE]
+
+    registry.validate(profile)
+    assert CODE_PROFILE not in PROFILES
+    assert not profile.discover
+    assert profile.checks == ("code.secrets",)
+    scanner = registry.get("code.secrets")
+    assert scanner.queue == "analysis"
+    assert scanner.grant.http is HttpPermission.NONE
+    assert scanner.grant.dns_lookups == 0
+    assert scanner.grant.sandbox_analyzers == frozenset({"gitleaks"})
+
+
+def test_only_analysis_worker_profiles_select_analysis_scanners() -> None:
+    analysis_profiles = {BINARY_STATIC_PROFILE, CODE_PROFILE}
+    for name, profile in WORKER_PROFILES.items():
+        scanners = [registry.get(check) for check in profile.discover + profile.checks]
+        if name in analysis_profiles:
+            assert all(s.queue == "analysis" and s.grant.sandbox_analyzers for s in scanners)
+        else:
+            assert all(s.queue != "analysis" and not s.grant.sandbox_analyzers for s in scanners)
 
 
 def test_no_profile_selects_an_analysis_scanner() -> None:

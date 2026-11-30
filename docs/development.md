@@ -233,16 +233,18 @@ make down                                        # stops everything, profile ser
 - **Staging folder:** `SANDBOX_ARTIFACT_ROOT` (default `/tmp/attacksurf-sandbox`) is mounted at
   the same path on the host and in the containers, because Docker resolves the analyzer's bind
   source on the host.
-- **Empty catalog:** no real analyzer ships yet, so a `POST /runs` is a 404 unless the fixtures
-  are on and listed in the images lock.
+- **Analyzer catalog and local images lock:** `CATALOG` ships `binary-native` (#102) and
+  `gitleaks` (#212). The committed `sandbox-images.lock` stays `{}` until #215, so in local dev run
+  `make sandbox-images` (which writes `.sandbox/images.lock`) and set
+  `SANDBOX_IMAGES_LOCK=.sandbox/images.lock` in `.env` before starting the `sandbox` profile.
 - **Fixture analyzers:** `SANDBOX_FIXTURE_ANALYZERS=true` (default `false`, refused when
   `ENV=prod`) adds `fixture-ok`, `fixture-probe`, `fixture-sleep` and `fixture-flood`. Each runs
   only if the lock at `SANDBOX_IMAGES_LOCK` maps its name to an image. Never add them to the
   committed `sandbox-images.lock`.
 - **Launcher URL:** Compose sets `SANDBOX_LAUNCHER_URL` on `worker-analysis` only. The other
   workers keep it unset and refuse every sandbox request.
-- **Dropped jobs:** until the analysis tasks are registered, `worker-analysis`
-  discards the upload jobs it receives. Their rows stay `queued`, as they do without the worker.
+- **Analysis tasks:** `worker-analysis` consumes `analysis.binary_static` (#102) and
+  `analysis.code_scan` (#212) in dev; production waits for #215.
 
 To debug the launcher outside Docker, run `uv run python -m attacksurf.sandbox_launcher` with
 `SANDBOX_PROXY_URL` (the proxy, port 8790), `SANDBOX_LAUNCHER_HOST=127.0.0.1`,
@@ -258,7 +260,7 @@ failed image build fails them.
 ```bash
 make sandbox-test                          # host with gVisor (`runsc`)
 SANDBOX_ALLOW_RUNC=true make sandbox-test  # host without it (weaker isolation)
-make sandbox-images                        # only build the fixture image and print its ID
+make sandbox-images                        # build sandbox images and write .sandbox/images.lock
 ```
 
 The tests build the fixture image (or use `SANDBOX_FIXTURE_IMAGE`, a `sha256:` image ID), write

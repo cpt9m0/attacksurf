@@ -39,8 +39,8 @@ src/attacksurf/   application code (src layout, import name `attacksurf`)
   sandbox_launcher/  sandbox launcher service (ADR 0016): API (`server.py`), run supervision
                   (`runner.py`), proxy client, analyzer catalog, artifact resolver, create-body
                   builder, capped stdout reader; isolated by import-linter
-  sandbox_tools/  code that runs inside analyzer images (ADR 0017): the archive extractor and
-                  the binary format detector;
+  sandbox_tools/  code that runs inside analyzer images (ADR 0017): the archive extractor,
+                  the binary format detector, and the secret-scan wrapper;
                   standard library only (a test; import-linter keeps the app and its
                   dependencies out), never imported by the app
 tests/            pytest; mirrors src/attacksurf/ structure (unit/, integration/, e2e/)
