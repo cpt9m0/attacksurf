@@ -614,10 +614,11 @@ Server-rendered Jinja templates + HTMX for partial updates (polling for job prog
   `binary_static` (`BINARY_STATIC_PROFILE`, in `WORKER_PROFILES` only) workflow
   `analysis.binary_static → passive.diff → passive.finalize` (with `passive.fail_scan` on error),
   audited as `binary.uploaded`. `analysis.binary_static` (`services.binary_scans.run_binary_scan`)
-  verifies tenant/asset/kind ownership, stages the plaintext briefly for `binary-native` (LIEF in
-  the sandbox), persists `Asset.details["binary"]` and `binary.hardening.*` findings atomically,
-  unstages in `finally`, and deletes the artifact when `ARTIFACT_RETENTION_HOURS=0` (#102,
-  ADR 0036).
+  verifies tenant/asset/kind ownership, stages the plaintext briefly for `binary-native` (LIEF and
+  `signatures.py` in the sandbox), persists `Asset.details["binary"]`, `Asset.details["components"]`,
+  `binary.hardening.*`, and `binary.components.known_vulnerable` (#104, via `ctx.runtime.vuln_intel`)
+  findings atomically, unstages in `finally`, and deletes the artifact when
+  `ARTIFACT_RETENTION_HOURS=0` (#102, ADR 0036).
   Binary findings and scans are excluded from AI triage/summaries until #98/#109/#110.
 - Scans UI (#21): `GET /scans` lists scans with `root`/`status` filters and a start form over
   the org's active roots; `POST /scans` queues `dns_passive` for any org member (PRG with

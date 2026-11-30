@@ -27,8 +27,9 @@ exploit-mitigation checks in a sandboxed analyzer changes three prior boundaries
 ### Scope gate
 - `ScopeGuard.check` admits a `binary` asset (`AssetType.BINARY`) exclusively for scanners on the
   `analysis` queue with a completely empty network grant: `http` is `NONE`, `http_hosts` is empty,
-  `dns_lookups` is 0, and `authoritative_dns`, `zone_transfer`, `rdap`, `tls`, and `vuln_intel`
-  are off. `ScannerRegistry` enforces the same rule at registration time.
+  `dns_lookups` is 0, and `authoritative_dns`, `zone_transfer`, `rdap`, and `tls` are off.
+  `ScannerRegistry` enforces the same rule at registration time. Local read-only catalog lookups
+  (`ctx.runtime.vuln_intel`, #74) run in-process without network access.
 - Active HTTP, DNS, RDAP, TLS, or passive network scanners continue to be refused on `binary` assets.
   This amends ADR 0035's statement that `binary` assets stay refused.
 
@@ -51,7 +52,9 @@ exploit-mitigation checks in a sandboxed analyzer changes three prior boundaries
   `--no-cache-dir --no-deps --require-hashes --only-binary=:all:`.
 - `analyze.py` validates magic bytes without following symlinks and parses ELF, PE (32/64 and
   Authenticode), and Mach-O (thin and universal/fat up to 16 slices, including `LC_CODE_SIGNATURE`
-  `CS_RUNTIME` and `get-task-allow` entitlements) statically using LIEF.
+  `CS_RUNTIME` and `get-task-allow` entitlements) statically using LIEF. It also extracts
+  third-party components from imported libraries, versioned SONAMEs, and bounded streaming scans of
+  embedded version banners via `signatures.py` (#104).
 - APK and IPA ZIP containers (identified via central-directory inspection without extracting entries)
   return `status: "ok"` with `slices: []` so the shared binary upload workflow succeeds until #105
   and #106 add dedicated mobile analyzers.
@@ -60,10 +63,12 @@ exploit-mitigation checks in a sandboxed analyzer changes three prior boundaries
 The analyzer prints one JSON document on stdout:
 
 - Success (exit code `0`):
-  `{"version": 1, "status": "ok", "format": "elf" | "pe" | "macho" | "macho_fat" | "apk" | "ipa", "slices": [...]}`
+  `{"version": 1, "status": "ok", "format": "elf" | "pe" | "macho" | "macho_fat" | "apk" | "ipa", "slices": [...], "components": [...]}`
+  (where `"components"` is optional/additive, capped at 100 entries, up to 4 versions per
+  component).
 - Rejection (exit code `3`):
   `{"version": 1, "status": "rejected", "reason": "<code>"}`
-  (`unsupported_format`, `corrupt_binary`, `too_many_slices`, `output_too_large`)
+  (`unsupported_format`, `corrupt_binary`, `too_many_slices`, `output_too_large`, `input_too_large`)
 - Internal error (exit code `4`):
   `{"version": 1, "status": "error", "reason": "<code>"}`
   (`io_error`, `parse_error`)
@@ -76,7 +81,8 @@ Key limits enforced before returning or persisting:
   `unsafe_rpath` entries (`MAX_RPATH_ENTRIES`). `_is_unsafe_rpath` evaluates every raw and sanitized
   `DT_RPATH`/`DT_RUNPATH` entry **before** truncating the reported lists so an unsafe entry past
   index 50 cannot evade detection.
-- `Asset.details["binary"]` observation cap: trimmed to fit the 16 KiB observation details ceiling.
+- `Asset.details["binary"]` and `Asset.details["components"]` observation cap: trimmed to fit the
+  16 KiB observation details ceiling.
 - Partial or mismatched slice/format payloads are rejected rather than persisted.
 
 ### Finding identity and rules
@@ -88,6 +94,10 @@ Key limits enforced before returning or persisting:
 - Multi-architecture `macho_fat` binaries emit one finding per vulnerable slice with
   `location = "slice:{index}:{arch}"`. Single-slice ELF, PE, and thin Mach-O binaries use an empty
   location so rescans diff cleanly across builds.
+- `binary.components.known_vulnerable` (#104): versioned components (`embedded_string` →
+  `Confidence.MEDIUM`, full versioned `soname` → `Confidence.LOW`) are matched in the worker against
+  local read-only NVD/KEV/EPSS intel (`ctx.runtime.vuln_intel`), keyed by canonical component slug
+  (`location = "<component>"`).
 
 ### Task lifecycle and AI exclusion
 - **A binary scan completes only if its `analysis` job completed.** `services.scans.finalize_scan`

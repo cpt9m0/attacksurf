@@ -21,6 +21,7 @@ from attacksurf.domain.scanners import (
     ScannerGrant,
     ScanOutput,
 )
+from attacksurf.scanners.binary.components import DetectedComponent, match_binary_components
 from attacksurf.scanners.registry import register_scanner
 
 ANALYZER_NAME = "binary-native"
@@ -30,7 +31,13 @@ _EXIT_REJECTED = 3
 _EXIT_ERROR = 4
 _BITS_64 = 64
 _REJECTED_REASONS = frozenset(
-    {"unsupported_format", "corrupt_binary", "too_many_slices", "output_too_large"}
+    {
+        "unsupported_format",
+        "corrupt_binary",
+        "too_many_slices",
+        "output_too_large",
+        "input_too_large",
+    }
 )
 _ERROR_REASONS = frozenset({"io_error", "parse_error"})
 
@@ -85,6 +92,7 @@ class _NativeOk(_StrictModel):
     status: Literal["ok"]
     format: Literal["elf", "pe", "macho", "macho_fat", "apk", "ipa"]
     slices: tuple[_SliceReport, ...] = Field(max_length=16)
+    components: tuple[DetectedComponent, ...] = Field(default=(), max_length=100)
 
     @model_validator(mode="after")
     def validate_format_slices(self) -> Self:
@@ -416,12 +424,42 @@ def _check_macho(findings: list[RawFinding], sl: _SliceReport, loc: str, target:
         )
 
 
+def _component_details(components: tuple[DetectedComponent, ...]) -> list[dict[str, JsonValue]]:
+    return [
+        {
+            "name": comp.display_name,
+            "version": comp.version,
+            "evidence": comp.evidence,
+            "source": comp.source,
+        }
+        for comp in components
+    ]
+
+
+def _trim_slice_hardening(slices: list[dict[str, JsonValue]]) -> None:
+    for sl in slices:
+        hardening = sl.get("hardening")
+        if isinstance(hardening, dict):
+            for key in ("rpath", "runpath", "unsafe_rpath"):
+                val = hardening.get(key)
+                if isinstance(val, list) and val:
+                    hardening[key] = val[:5]
+
+
 def _build_details(output: _NativeOk) -> dict[str, JsonValue]:
     slices: list[dict[str, JsonValue]] = [sl.model_dump(mode="json") for sl in output.slices]
-    details: dict[str, JsonValue] = {"format": output.format, "slices": slices}  # type: ignore[dict-item]
+    binary_details: dict[str, JsonValue] = {"format": output.format, "slices": slices}  # type: ignore[dict-item]
+    components = _component_details(output.components)
+    observation_details: dict[str, JsonValue] = {
+        "binary": binary_details,
+        "components": components,  # type: ignore[dict-item]
+    }
 
     def encoded_len() -> int:
-        return len(json.dumps({"binary": details}, ensure_ascii=False, allow_nan=False).encode())
+        return len(json.dumps(observation_details, ensure_ascii=False, allow_nan=False).encode())
+
+    if encoded_len() <= MAX_ASSET_DETAILS_BYTES:
+        return observation_details
 
     while encoded_len() > MAX_ASSET_DETAILS_BYTES:
         largest = max(
@@ -430,22 +468,24 @@ def _build_details(output: _NativeOk) -> dict[str, JsonValue]:
             default=None,
         )
         if largest is None:
-            # Drop hardening raw lists if still oversized without libraries
-            for sl in slices:
-                hardening = sl.get("hardening")
-                if isinstance(hardening, dict):
-                    for key in ("rpath", "runpath", "unsafe_rpath"):
-                        val = hardening.get(key)
-                        if isinstance(val, list) and val:
-                            hardening[key] = val[:5]
-            if encoded_len() <= MAX_ASSET_DETAILS_BYTES:
-                break
-            return {"format": output.format, "slices": [], "truncated": True}
+            break
         libs = largest["libraries"]
         if isinstance(libs, list):
             largest["libraries"] = libs[: len(libs) // 2]
             largest["libraries_truncated"] = True
-    return details
+
+    if encoded_len() > MAX_ASSET_DETAILS_BYTES:
+        _trim_slice_hardening(slices)
+
+    while components and encoded_len() > MAX_ASSET_DETAILS_BYTES:
+        components.pop()
+        binary_details["components_truncated"] = True
+
+    if encoded_len() > MAX_ASSET_DETAILS_BYTES:
+        binary_details["slices"] = []
+        binary_details["truncated"] = True
+        components.clear()
+    return observation_details
 
 
 @register_scanner
@@ -474,10 +514,11 @@ class BinaryNative:
                 _check_pe(findings, sl, loc, asset.value)
             else:
                 _check_macho(findings, sl, loc, asset.value)
+        findings.extend(match_binary_components(ctx, asset, output.components))
 
         observation = AssetObservation(
             asset=asset,
-            details={"binary": _build_details(output)},
+            details=_build_details(output),
             active=None,
         )
         return ScanOutput(findings=tuple(findings), observations=(observation,))
