@@ -24,6 +24,12 @@ MAX_EVIDENCE_LEN: Final = 128
 
 _BOUNDARY = rb"(?=[\s\x00,;:/)\]'\"-]|$)"
 _SOURCE_RANK: Final[dict[str, int]] = {"import": 0, "soname": 1, "embedded_string": 2}
+_SQLITE_FORMAT_MARKER: Final = b"SQLite format 3"
+_SQLITE_INTERNAL_MARKERS: Final = (b"sqlite_master", b"sqlite_schema", b"etilqs_")
+_SQLITE_STANDALONE_ANCHOR: Final = b"\x003."
+_SQLITE_STANDALONE_RE: Final = re.compile(rb"\x00(?P<version>3\.\d{1,3}\.\d{1,3})(?=\x00)")
+_SQLITE_STANDALONE_WINDOW: Final = 16
+_MAX_SQLITE_CANDIDATES: Final = 8
 
 
 @dataclass(frozen=True)
@@ -437,6 +443,63 @@ def _scan_signature_in_buffer(
     return evals
 
 
+def _scan_sqlite_standalone(
+    window: _BufferWindow,
+    candidates: set[str],
+    evals: int,
+) -> int:
+    guard = min(_SQLITE_STANDALONE_WINDOW, max(0, window.overlap_bytes))
+    start_pos = max(0, window.prev_tail_len - guard)
+    stop_pos = len(window.buf) if window.is_last else max(0, len(window.buf) - guard)
+    pos = start_pos
+    while evals < MAX_ANCHOR_EVALS_PER_SIG and len(candidates) <= _MAX_SQLITE_CANDIDATES:
+        idx = window.buf.find(_SQLITE_STANDALONE_ANCHOR, pos)
+        if idx < 0 or idx >= stop_pos:
+            break
+        evals += 1
+        match = _SQLITE_STANDALONE_RE.match(window.buf[idx : idx + _SQLITE_STANDALONE_WINDOW])
+        if match is not None:
+            version = _clean_text(match.group("version").decode("ascii", errors="ignore"), 64)
+            if version:
+                candidates.add(version)
+        pos = idx + len(_SQLITE_STANDALONE_ANCHOR)
+    return evals
+
+
+def _maybe_append_sqlite_fallback(
+    *,
+    seen_versions: dict[str, set[str]],
+    has_format: bool,
+    has_internal: bool,
+    candidates: set[str],
+    evals: int,
+    results: list[dict[str, str | None]],
+) -> None:
+    if seen_versions.get("sqlite") or not (has_format and has_internal):
+        return
+    if evals >= MAX_ANCHOR_EVALS_PER_SIG or len(candidates) > _MAX_SQLITE_CANDIDATES:
+        return
+    other_versions = {
+        version
+        for name, versions in seen_versions.items()
+        if name != "sqlite"
+        for version in versions
+    }
+    remaining = candidates - other_versions
+    if len(remaining) != 1:
+        return
+    version = next(iter(remaining))
+    results.append(
+        {
+            "name": "sqlite",
+            "display_name": "SQLite",
+            "version": version,
+            "source": "embedded_string",
+            "evidence": _clean_text(f"SQLite format 3 / {version}"),
+        }
+    )
+
+
 def extract_components_from_file(
     path: Path,
     *,
@@ -449,6 +512,11 @@ def extract_components_from_file(
     results: list[dict[str, str | None]] = []
     seen_versions: dict[str, set[str]] = {sig.name: set() for sig in signatures}
     eval_counts: dict[str, int] = {sig.name: 0 for sig in signatures}
+    track_sqlite = "sqlite" in seen_versions
+    has_sqlite_format = False
+    has_sqlite_internal = False
+    sqlite_candidates: set[str] = set()
+    sqlite_evals = 0
 
     with open(path, "rb", opener=_open_no_follow) as source:
         info = os.fstat(source.fileno())
@@ -474,8 +542,24 @@ def extract_components_from_file(
                 eval_counts[sig.name] = _scan_signature_in_buffer(
                     window, sig, versions, results, eval_counts[sig.name]
                 )
+            if track_sqlite and not seen_versions["sqlite"]:
+                has_sqlite_format = has_sqlite_format or _SQLITE_FORMAT_MARKER in window.buf
+                has_sqlite_internal = has_sqlite_internal or any(
+                    marker in window.buf for marker in _SQLITE_INTERNAL_MARKERS
+                )
+                sqlite_evals = _scan_sqlite_standalone(window, sqlite_candidates, sqlite_evals)
             tail = window.buf[-overlap_bytes:] if len(window.buf) > overlap_bytes else window.buf
             chunk = next_chunk
+
+    if track_sqlite:
+        _maybe_append_sqlite_fallback(
+            seen_versions=seen_versions,
+            has_format=has_sqlite_format,
+            has_internal=has_sqlite_internal,
+            candidates=sqlite_candidates,
+            evals=sqlite_evals,
+            results=results,
+        )
     return results
 
 

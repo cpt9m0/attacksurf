@@ -1,5 +1,7 @@
 """Unit tests for the sandbox native-binary signature extractor (#104)."""
 
+import ctypes
+import ctypes.util
 import importlib.util
 import sys
 from pathlib import Path
@@ -173,3 +175,63 @@ def test_embedded_extraction_bounds_repeated_anchors(tmp_path: Path) -> None:
 
     # Stopped at anchor evaluation ceiling before reaching the tail banner.
     assert found == []
+
+
+def test_corroborated_standalone_sqlite_version_and_false_positive_guards(tmp_path: Path) -> None:
+    sqlite_bin = tmp_path / "with_sqlite"
+    sqlite_bin.write_bytes(b"SQLite format 3\x00...\x00sqlite_master\x00...\x003.45.1\x00")
+    assert [
+        (c["name"], c["version"], c["source"]) for c in S.extract_components_from_file(sqlite_bin)
+    ] == [("sqlite", "3.45.1", "embedded_string")]
+
+    # Chunk boundary inside "\x003.45.1\x00" recovers cleanly without partial "3.4".
+    split_bin = tmp_path / "sqlite_split"
+    pad = 60
+    split_bin.write_bytes(
+        (b"A" * pad) + b"\x003.45.1\x00" + b"SQLite format 3\x00sqlite_master\x00"
+    )
+    assert [
+        (c["name"], c["version"])
+        for c in S.extract_components_from_file(split_bin, chunk_bytes=64, overlap_bytes=32)
+    ] == [("sqlite", "3.45.1")]
+
+    # Without SQLite corroborating strings, standalone "\x003.45.1\x00" must not match.
+    unrelated = tmp_path / "unrelated"
+    unrelated.write_bytes(b"\x003.45.1\x00\x003.10.12\x00")
+    assert S.extract_components_from_file(unrelated) == []
+
+    # OpenSSL's "3.0.13" version string alongside SQLite's "3.45.1" disambiguates cleanly.
+    mixed = tmp_path / "mixed"
+    mixed.write_bytes(b"OpenSSL 3.0.13\x003.0.13\x00SQLite format 3\x00sqlite_master\x003.45.1\x00")
+    assert {(c["name"], c["version"]) for c in S.extract_components_from_file(mixed)} == {
+        ("openssl", "3.0.13"),
+        ("sqlite", "3.45.1"),
+    }
+
+
+def test_real_host_libsqlite3_extracts_exact_sqlite_version() -> None:
+    lib_name = ctypes.util.find_library("sqlite3")
+    maps_path = Path("/proc/self/maps")
+    if not lib_name or not maps_path.is_file():
+        pytest.skip("needs Linux libsqlite3 shared object and /proc/self/maps")
+    lib = ctypes.CDLL(lib_name)
+    lib.sqlite3_libversion.restype = ctypes.c_char_p
+    raw_version = lib.sqlite3_libversion()
+    assert isinstance(raw_version, bytes)
+    expected_version = raw_version.decode("ascii")
+
+    lib_path: Path | None = None
+    for line in maps_path.read_text().splitlines():
+        if "libsqlite3" in line and "/" in line:
+            candidate = Path(line[line.index("/") :].strip())
+            if candidate.is_file():
+                lib_path = candidate
+                break
+    if lib_path is None:
+        pytest.skip("loaded libsqlite3 shared object not found")
+
+    found = S.extract_components_from_file(lib_path)
+
+    assert [(c["name"], c["version"], c["source"]) for c in found if c["name"] == "sqlite"] == [
+        ("sqlite", expected_version, "embedded_string")
+    ]
