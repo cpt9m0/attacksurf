@@ -63,7 +63,7 @@ EMBEDDED_SIGNATURES: tuple[EmbeddedSignature, ...] = (
         display_name="zlib",
         anchors=(b"inflate ", b"deflate "),
         pattern=re.compile(
-            rb"(?:inflate|deflate)\s+(?P<version>\d+\.\d+\.\d+(?:\.\d+)?)\s+Copyright"
+            rb"(?:inflate|deflate)\s+(?P<version>\d+\.\d+(?:\.\d+){0,2})\s+Copyright"
         ),
     ),
     EmbeddedSignature(
@@ -247,7 +247,6 @@ IMPORT_SIGNATURES: tuple[ImportSignature, ...] = (
         name="openssl",
         display_name="OpenSSL",
         library_re=re.compile(r"^(?:lib)?(?:ssl|crypto)(?:[-.]|\.(?:so|dylib|dll)|$)"),
-        soname_version_re=re.compile(r"^lib(?:ssl|crypto)\.so\.(\d+\.\d+\.\d+[a-z]?)$"),
     ),
     ImportSignature(
         name="zlib",
@@ -392,23 +391,34 @@ def _clean_text(value: str, limit: int = MAX_EVIDENCE_LEN) -> str:
     return cleaned[:limit]
 
 
+@dataclass(frozen=True)
+class _BufferWindow:
+    buf: bytes
+    prev_tail_len: int
+    overlap_bytes: int
+    is_last: bool
+
+
 def _scan_signature_in_buffer(
-    buf: bytes,
+    window: _BufferWindow,
     sig: EmbeddedSignature,
     versions: set[str],
     results: list[dict[str, str | None]],
     evals: int,
 ) -> int:
+    guard = min(sig.window, max(0, window.overlap_bytes - sig.lookbehind))
+    start_pos = max(0, window.prev_tail_len - guard)
+    stop_pos = len(window.buf) if window.is_last else max(0, len(window.buf) - guard)
     for anchor in sig.anchors:
-        pos = 0
+        pos = start_pos
         while evals < MAX_ANCHOR_EVALS_PER_SIG and len(versions) < MAX_VERSIONS_PER_COMPONENT:
-            idx = buf.find(anchor, pos)
-            if idx < 0:
+            idx = window.buf.find(anchor, pos)
+            if idx < 0 or idx >= stop_pos:
                 break
             evals += 1
             start = max(0, idx - sig.lookbehind)
-            end = min(len(buf), idx + sig.window)
-            match = sig.pattern.search(buf[start:end])
+            end = min(len(window.buf), idx + sig.window)
+            match = sig.pattern.search(window.buf[start:end])
             if match is not None:
                 version = _clean_text(match.group("version").decode("ascii", errors="ignore"), 64)
                 if version and version not in versions:
@@ -446,20 +456,26 @@ def extract_components_from_file(
             raise OSError("not a regular file")
         tail = b""
         remaining = max_scan_bytes
-        while remaining > 0:
-            chunk = source.read(min(chunk_bytes, remaining))
-            if not chunk:
-                break
-            remaining -= len(chunk)
-            buf = tail + chunk
+        chunk = source.read(min(chunk_bytes, remaining)) if remaining > 0 else b""
+        remaining -= len(chunk)
+        while chunk:
+            next_chunk = source.read(min(chunk_bytes, remaining)) if remaining > 0 else b""
+            remaining -= len(next_chunk)
+            window = _BufferWindow(
+                buf=tail + chunk,
+                prev_tail_len=len(tail),
+                overlap_bytes=overlap_bytes,
+                is_last=not next_chunk,
+            )
             for sig in signatures:
                 versions = seen_versions[sig.name]
                 if len(versions) >= MAX_VERSIONS_PER_COMPONENT:
                     continue
                 eval_counts[sig.name] = _scan_signature_in_buffer(
-                    buf, sig, versions, results, eval_counts[sig.name]
+                    window, sig, versions, results, eval_counts[sig.name]
                 )
-            tail = buf[-overlap_bytes:] if len(buf) > overlap_bytes else buf
+            tail = window.buf[-overlap_bytes:] if len(window.buf) > overlap_bytes else window.buf
+            chunk = next_chunk
     return results
 
 

@@ -31,6 +31,8 @@ S = _load_signatures()
         (b"OpenSSL 1.0.2k-fips  26 Jan 2017\x00", "openssl", "1.0.2k"),
         (b"OpenSSL 3.0.13 30 Jan 2024\x00", "openssl", "3.0.13"),
         (b"inflate 1.2.11 Copyright 1995-2017 Mark Adler\x00", "zlib", "1.2.11"),
+        (b"inflate 1.3 Copyright 1995-2023 Mark Adler\x00", "zlib", "1.3"),
+        (b"deflate 1.3 Copyright 1995-2023 Jean-loup Gailly\x00", "zlib", "1.3"),
         (b"deflate 1.2.13 Copyright 1995-2022 Jean-loup Gailly\x00", "zlib", "1.2.13"),
         (b"libcurl/7.88.1 OpenSSL/3.0.11\x00", "curl", "7.88.1"),
         (b"SQLite version 3.45.1\x00", "sqlite", "3.45.1"),
@@ -59,22 +61,32 @@ def test_embedded_signatures_extract_expected_component_and_version(
 
 
 def test_embedded_extraction_handles_chunk_boundary_overlap(tmp_path: Path) -> None:
-    banner = b"OpenSSL 1.0.2k  26 Jan 2017\x00"
-    prefix_len = 60
+    banner = b"OpenSSL 1.0.2u  20 Dec 2018\x00"
+    split_prefix = b"OpenSSL 1.0.2"
     target = tmp_path / "boundary"
-    target.write_bytes((b"A" * prefix_len) + banner + (b"B" * 32))
+    # Chunk 1 ends right after "OpenSSL 1.0.2" with "u..." in chunk 2.
+    pad = S.CHUNK_BYTES - len(split_prefix)
+    target.write_bytes((b"\x00" * pad) + banner + (b"\x00" * 64))
 
-    found = S.extract_components_from_file(target, chunk_bytes=64, overlap_bytes=40)
+    found = S.extract_components_from_file(target)
 
-    assert [(item["name"], item["version"]) for item in found] == [("openssl", "1.0.2k")]
+    assert [(item["name"], item["version"]) for item in found] == [("openssl", "1.0.2u")]
+
+    # A banner ending cleanly at true EOF still matches.
+    eof_target = tmp_path / "at_eof"
+    eof_target.write_bytes((b"A" * 16) + b"OpenSSL 1.0.2k")
+    eof_found = S.extract_components_from_file(eof_target, chunk_bytes=20, overlap_bytes=16)
+    assert [(item["name"], item["version"]) for item in eof_found] == [("openssl", "1.0.2k")]
 
 
 def test_library_extraction_distinguishes_full_soname_from_abi_soname() -> None:
     extracted = S.extract_components_from_libraries(
         [
             (
-                "libssl.so.1.0.2k",
+                "libssl.so.1.0.0",
                 [
+                    "libcrypto.so.1.0.0",
+                    "libssl.so.1.0.2",
                     "libz.so.1.2.11",
                     "libcurl.so.4.8.0",
                     "libpng16.so.16.39.0",
@@ -85,7 +97,9 @@ def test_library_extraction_distinguishes_full_soname_from_abi_soname() -> None:
         ]
     )
     summary = {(c["name"], c["version"], c["source"]) for c in extracted}
-    assert ("openssl", "1.0.2k", "soname") in summary
+    # OpenSSL ABI SONAMEs (e.g. 1.0.0 from SHLIB_VERSION_NUMBER) must stay unversioned imports.
+    assert ("openssl", None, "import") in summary
+    assert not any(c["name"] == "openssl" and c["version"] is not None for c in extracted)
     assert ("zlib", "1.2.11", "soname") in summary
     # Libtool ABI versions must stay unversioned imports, not fake upstream versions.
     assert ("curl", None, "import") in summary
@@ -99,18 +113,18 @@ def test_merge_components_prefers_embedded_drops_unversioned_and_caps() -> None:
         {
             "name": "openssl",
             "display_name": "OpenSSL",
-            "version": "1.0.2k",
+            "version": "1.0.2u",
             "source": "embedded_string",
-            "evidence": "OpenSSL 1.0.2k",
+            "evidence": "OpenSSL 1.0.2u",
         }
     ]
     imported = [
         {
             "name": "openssl",
             "display_name": "OpenSSL",
-            "version": "1.0.2k",
-            "source": "soname",
-            "evidence": "soname:libssl.so.1.0.2k",
+            "version": None,
+            "source": "import",
+            "evidence": "soname:libssl.so.1.0.0",
         },
         {
             "name": "openssl",
@@ -141,9 +155,9 @@ def test_merge_components_prefers_embedded_drops_unversioned_and_caps() -> None:
         {
             "name": "openssl",
             "display_name": "OpenSSL",
-            "version": "1.0.2k",
+            "version": "1.0.2u",
             "source": "embedded_string",
-            "evidence": "OpenSSL 1.0.2k",
+            "evidence": "OpenSSL 1.0.2u",
         },
     ]
 
