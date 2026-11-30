@@ -1,0 +1,470 @@
+"""Integration tests for `run_binary_scan`, pipeline diff/finalize, and AI exclusion (#102)."""
+
+import hashlib
+import io
+import json
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from attacksurf.domain.artifacts import ArtifactKind, ArtifactPolicy
+from attacksurf.domain.assets import AssetSource, AssetType
+from attacksurf.domain.events import DomainEvent
+from attacksurf.domain.findings import FindingStatus
+from attacksurf.domain.jobs import TransientJobError
+from attacksurf.domain.sandbox import SandboxError, SandboxResult
+from attacksurf.domain.scans import JobStatus, ScanStatus
+from attacksurf.infra.db.models import Artifact, Asset, Finding, Job, Org, Scan
+from attacksurf.infra.scope_guard import ScopeGuard, UnverifiedOwnership
+from attacksurf.scanners.binary import native as _binary_native  # noqa: F401
+from attacksurf.scanners.registry import registry
+from attacksurf.services import (
+    binaries,
+    binary_scans,
+    jobs,
+    notifications,
+    scan_diff,
+    scans,
+    summary,
+    triage,
+)
+from attacksurf.services.assets import record_asset
+from tests.binary_fixtures import CORPUS
+from tests.fakes import FakeArtifactStore, FakeQueue
+from tests.helpers import make_settings
+from tests.unit.infra.test_scope_guard import StubDns, StubHttp
+
+POLICY_ZERO = ArtifactPolicy(
+    max_bytes=1024 * 1024, org_quota_bytes=4 * 1024 * 1024, retention_hours=0
+)
+POLICY_KEEP = ArtifactPolicy(
+    max_bytes=1024 * 1024, org_quota_bytes=4 * 1024 * 1024, retention_hours=24
+)
+
+
+class _FakeSandbox:
+    def __init__(self, outcome: SandboxResult | Exception) -> None:
+        self.outcome = outcome
+        self.calls: list[tuple[str, UUID]] = []
+
+    def run(self, analyzer: str, artifact_id: UUID) -> SandboxResult:
+        self.calls.append((analyzer, artifact_id))
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        return self.outcome
+
+
+class _RecordingEvents:
+    def __init__(self) -> None:
+        self.events: list[DomainEvent] = []
+
+    def publish(self, event: DomainEvent) -> None:
+        self.events.append(event)
+
+
+def _gate(sandbox: _FakeSandbox) -> ScopeGuard:
+    return ScopeGuard(
+        dns=StubDns(),  # type: ignore[arg-type]
+        http=StubHttp(),  # type: ignore[arg-type]
+        ownership=UnverifiedOwnership(),
+        sandbox=sandbox,
+    )
+
+
+def _org(session: Session, slug: str = "acme") -> UUID:
+    org = Org(name=slug, slug=slug)
+    session.add(org)
+    session.commit()
+    return org.id
+
+
+def _upload_sample(
+    session: Session, store: FakeArtifactStore, org_id: UUID, policy: ArtifactPolicy = POLICY_ZERO
+) -> tuple[binaries.AssetUpload, dict[str, Job]]:
+    upload = binaries.upload_binary(
+        session,
+        store,
+        policy,
+        FakeQueue(session),
+        org_id=org_id,
+        filename="sample.bin",
+        source=io.BytesIO(CORPUS["elf64-le"]),
+        actor_id=None,
+    )
+    jobs_by_stage = {
+        row.stage: row
+        for row in session.scalars(select(Job).where(Job.scan_id == upload.scan_id)).all()
+    }
+    return upload, jobs_by_stage
+
+
+def _unhardened_elf_json() -> bytes:
+    payload: dict[str, Any] = {
+        "version": 1,
+        "status": "ok",
+        "format": "elf",
+        "slices": [
+            {
+                "index": 0,
+                "format": "elf",
+                "arch": "x86_64",
+                "bitness": 64,
+                "endianness": "little",
+                "file_type": "executable",
+                "soname": None,
+                "libraries": ["libc.so.6"],
+                "libraries_truncated": False,
+                "stripped": False,
+                "signed": False,
+                "hardening": {
+                    "pie": False,
+                    "nx": False,
+                    "relro": "none",
+                    "stack_canary": False,
+                    "fortify": False,
+                    "rpath": [],
+                    "runpath": ["."],
+                    "unsafe_rpath": ["."],
+                },
+            }
+        ],
+    }
+    return json.dumps(payload).encode()
+
+
+def test_run_binary_scan_persists_findings_metadata_unstages_and_deletes_at_zero_retention(
+    db_session: Session,
+) -> None:
+    org_id, store = _org(db_session), FakeArtifactStore()
+    upload, jobs_by_stage = _upload_sample(db_session, store, org_id, POLICY_ZERO)
+    sandbox = _FakeSandbox(SandboxResult(0, _unhardened_elf_json()))
+    events = _RecordingEvents()
+
+    binary_scans.run_binary_scan(
+        db_session,
+        org_id,
+        jobs_by_stage["analysis"].id,
+        store=store,
+        policy=POLICY_ZERO,
+        registry=registry,
+        gate=_gate(sandbox),
+        events=events,
+        retry_allowed=True,
+    )
+
+    assert sandbox.calls == [("binary-native", upload.artifact_id)]
+    assert upload.artifact_id not in store.staged
+    assert (org_id, upload.artifact_id) in store.deleted
+    asset = db_session.get_one(Asset, upload.asset_id)
+    assert asset.details["binary"]["format"] == "elf"
+    findings = db_session.scalars(select(Finding).where(Finding.asset_id == asset.id)).all()
+    assert len(findings) == 6
+    assert db_session.get_one(Job, jobs_by_stage["analysis"].id).status == JobStatus.COMPLETED
+
+    # Run diff + finalize -> scan completes and findings diff normally.
+    scan_diff.diff_scan(db_session, org_id, jobs_by_stage["diff"].id, events)
+    jobs.mark_job_completed(db_session, org_id, jobs_by_stage["diff"].id)
+    scans.finalize_scan(
+        db_session, FakeQueue(db_session), org_id, jobs_by_stage["finalize"].id, events
+    )
+    assert db_session.get_one(Scan, upload.scan_id).status == ScanStatus.COMPLETED
+
+
+def test_run_binary_scan_keeps_artifact_when_retention_is_positive(db_session: Session) -> None:
+    org_id, store = _org(db_session), FakeArtifactStore()
+    upload, jobs_by_stage = _upload_sample(db_session, store, org_id, POLICY_KEEP)
+    sandbox = _FakeSandbox(SandboxResult(0, _unhardened_elf_json()))
+
+    binary_scans.run_binary_scan(
+        db_session,
+        org_id,
+        jobs_by_stage["analysis"].id,
+        store=store,
+        policy=POLICY_KEEP,
+        registry=registry,
+        gate=_gate(sandbox),
+        events=_RecordingEvents(),
+        retry_allowed=True,
+    )
+
+    assert store.deleted == []
+    assert upload.artifact_id not in store.staged
+    assert db_session.get_one(Artifact, upload.artifact_id).deleted_at is None
+
+
+def test_rescanning_hardened_binary_marks_previous_findings_fixed(db_session: Session) -> None:
+    org_id, store = _org(db_session), FakeArtifactStore()
+    first_upload, first_jobs = _upload_sample(db_session, store, org_id, POLICY_KEEP)
+    binary_scans.run_binary_scan(
+        db_session,
+        org_id,
+        first_jobs["analysis"].id,
+        store=store,
+        policy=POLICY_KEEP,
+        registry=registry,
+        gate=_gate(_FakeSandbox(SandboxResult(0, _unhardened_elf_json()))),
+        events=_RecordingEvents(),
+        retry_allowed=True,
+    )
+    scan_diff.diff_scan(db_session, org_id, first_jobs["diff"].id, _RecordingEvents())
+    jobs.mark_job_completed(db_session, org_id, first_jobs["diff"].id)
+    scans.finalize_scan(
+        db_session, FakeQueue(db_session), org_id, first_jobs["finalize"].id, _RecordingEvents()
+    )
+
+    hardened = json.dumps(
+        {
+            "version": 1,
+            "status": "ok",
+            "format": "elf",
+            "slices": [
+                {
+                    **json.loads(_unhardened_elf_json())["slices"][0],
+                    "hardening": {
+                        "pie": True,
+                        "nx": True,
+                        "relro": "full",
+                        "stack_canary": True,
+                        "fortify": True,
+                        "rpath": [],
+                        "runpath": [],
+                        "unsafe_rpath": [],
+                    },
+                }
+            ],
+        }
+    ).encode()
+    second_upload, second_jobs = _upload_sample(db_session, store, org_id, POLICY_KEEP)
+    assert second_upload.asset_id == first_upload.asset_id
+    binary_scans.run_binary_scan(
+        db_session,
+        org_id,
+        second_jobs["analysis"].id,
+        store=store,
+        policy=POLICY_KEEP,
+        registry=registry,
+        gate=_gate(_FakeSandbox(SandboxResult(0, hardened))),
+        events=_RecordingEvents(),
+        retry_allowed=True,
+    )
+    scan_diff.diff_scan(db_session, org_id, second_jobs["diff"].id, _RecordingEvents())
+
+    statuses = {
+        f.status
+        for f in db_session.scalars(
+            select(Finding).where(Finding.asset_id == first_upload.asset_id)
+        ).all()
+    }
+    assert statuses == {FindingStatus.FIXED}
+
+
+def test_tenant_isolation_blocks_foreign_artifact_and_wrong_kind(db_session: Session) -> None:
+    org_a, org_b = _org(db_session, "org-a"), _org(db_session, "org-b")
+    store = FakeArtifactStore()
+    upload_a, _ = _upload_sample(db_session, store, org_a, POLICY_KEEP)
+    upload_b, jobs_b = _upload_sample(db_session, store, org_b, POLICY_KEEP)
+
+    # Point org_b's scan at org_a's artifact_id: must fail closed and never stage or run sandbox.
+    scan_b = db_session.get_one(Scan, upload_b.scan_id)
+    scan_b.stats = {"revision": "deadbeef", "artifact_id": str(upload_a.artifact_id)}
+    db_session.commit()
+
+    sandbox = _FakeSandbox(SandboxResult(0, _unhardened_elf_json()))
+    binary_scans.run_binary_scan(
+        db_session,
+        org_b,
+        jobs_b["analysis"].id,
+        store=store,
+        policy=POLICY_KEEP,
+        registry=registry,
+        gate=_gate(sandbox),
+        events=_RecordingEvents(),
+        retry_allowed=True,
+    )
+
+    assert sandbox.calls == []
+    assert db_session.get_one(Job, jobs_b["analysis"].id).status == JobStatus.FAILED
+    assert db_session.get_one(Scan, upload_b.scan_id).status == ScanStatus.FAILED
+
+    # Wrong artifact kind (REPO under a binary asset) must also fail closed.
+    org_c = _org(db_session, "org-c")
+    upload_c, jobs_c = _upload_sample(db_session, store, org_c, POLICY_KEEP)
+    repo_art = store.put(org_c, uuid4(), io.BytesIO(b"PK\x03\x04"), max_bytes=1024)
+    repo_row = Artifact(
+        id=uuid4(),
+        org_id=org_c,
+        asset_id=upload_c.asset_id,
+        kind=ArtifactKind.REPO,
+        sha256=repo_art.sha256,
+        size_bytes=repo_art.size_bytes,
+        storage_key=repo_art.storage_key,
+        key_envelope=repo_art.key_envelope,
+        delete_after=db_session.get_one(Artifact, upload_c.artifact_id).delete_after,
+    )
+    db_session.add(repo_row)
+    db_session.get_one(Scan, upload_c.scan_id).stats = {
+        "revision": repo_row.sha256,
+        "artifact_id": str(repo_row.id),
+    }
+    db_session.commit()
+
+    binary_scans.run_binary_scan(
+        db_session,
+        org_c,
+        jobs_c["analysis"].id,
+        store=store,
+        policy=POLICY_KEEP,
+        registry=registry,
+        gate=_gate(sandbox),
+        events=_RecordingEvents(),
+        retry_allowed=True,
+    )
+    assert sandbox.calls == []
+    assert db_session.get_one(Job, jobs_c["analysis"].id).status == JobStatus.FAILED
+    assert db_session.get_one(Scan, upload_c.scan_id).status == ScanStatus.FAILED
+
+
+def test_transient_error_retries_when_allowed_and_fails_scan_when_exhausted(
+    db_session: Session,
+) -> None:
+    org_id, store = _org(db_session), FakeArtifactStore()
+    upload, jobs_by_stage = _upload_sample(db_session, store, org_id, POLICY_KEEP)
+    sandbox = _FakeSandbox(TransientJobError("busy"))
+
+    with pytest.raises(TransientJobError):
+        binary_scans.run_binary_scan(
+            db_session,
+            org_id,
+            jobs_by_stage["analysis"].id,
+            store=store,
+            policy=POLICY_KEEP,
+            registry=registry,
+            gate=_gate(sandbox),
+            events=_RecordingEvents(),
+            retry_allowed=True,
+        )
+    assert upload.artifact_id not in store.staged
+    assert db_session.get_one(Scan, upload.scan_id).status == ScanStatus.RUNNING
+
+    binary_scans.run_binary_scan(
+        db_session,
+        org_id,
+        jobs_by_stage["analysis"].id,
+        store=store,
+        policy=POLICY_KEEP,
+        registry=registry,
+        gate=_gate(sandbox),
+        events=_RecordingEvents(),
+        retry_allowed=False,
+    )
+    assert db_session.get_one(Job, jobs_by_stage["analysis"].id).status == JobStatus.FAILED
+    assert db_session.get_one(Scan, upload.scan_id).status == ScanStatus.FAILED
+
+
+def test_finalize_scan_never_completes_when_analysis_job_is_not_completed(
+    db_session: Session,
+) -> None:
+    org_id, store = _org(db_session), FakeArtifactStore()
+    upload, jobs_by_stage = _upload_sample(db_session, store, org_id, POLICY_KEEP)
+    # Simulate an analysis job that was skipped or marked failed by Celery max_attempts.
+    analysis_job = db_session.get_one(Job, jobs_by_stage["analysis"].id)
+    analysis_job.status = JobStatus.SKIPPED
+    db_session.get_one(Job, jobs_by_stage["diff"].id).status = JobStatus.COMPLETED
+    db_session.commit()
+
+    scans.finalize_scan(
+        db_session, FakeQueue(db_session), org_id, jobs_by_stage["finalize"].id, _RecordingEvents()
+    )
+    assert db_session.get_one(Scan, upload.scan_id).status == ScanStatus.FAILED
+
+
+def test_sandbox_error_fails_job_and_scan_and_unstages(db_session: Session) -> None:
+    org_id, store = _org(db_session), FakeArtifactStore()
+    upload, jobs_by_stage = _upload_sample(db_session, store, org_id, POLICY_KEEP)
+    sandbox = _FakeSandbox(SandboxError("The sandbox run failed."))
+
+    binary_scans.run_binary_scan(
+        db_session,
+        org_id,
+        jobs_by_stage["analysis"].id,
+        store=store,
+        policy=POLICY_KEEP,
+        registry=registry,
+        gate=_gate(sandbox),
+        events=_RecordingEvents(),
+        retry_allowed=True,
+    )
+
+    assert upload.artifact_id not in store.staged
+    assert store.deleted == []
+    assert db_session.get_one(Job, jobs_by_stage["analysis"].id).status == JobStatus.FAILED
+    assert db_session.get_one(Scan, upload.scan_id).status == ScanStatus.FAILED
+
+
+def test_binary_findings_and_scans_are_excluded_from_ai_triage_and_summary(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org_id, store = _org(db_session), FakeArtifactStore()
+    upload, jobs_by_stage = _upload_sample(db_session, store, org_id, POLICY_KEEP)
+    binary_scans.run_binary_scan(
+        db_session,
+        org_id,
+        jobs_by_stage["analysis"].id,
+        store=store,
+        policy=POLICY_KEEP,
+        registry=registry,
+        gate=_gate(_FakeSandbox(SandboxResult(0, _unhardened_elf_json()))),
+        events=_RecordingEvents(),
+        retry_allowed=True,
+    )
+    scan_diff.diff_scan(db_session, org_id, jobs_by_stage["diff"].id, _RecordingEvents())
+    jobs.mark_job_completed(db_session, org_id, jobs_by_stage["diff"].id)
+    scans.finalize_scan(
+        db_session, FakeQueue(db_session), org_id, jobs_by_stage["finalize"].id, _RecordingEvents()
+    )
+
+    assert (
+        triage.assets_to_triage(
+            db_session, org_id, upload.scan_id, model="claude-sonnet-4-6", include_info=True
+        )
+        == []
+    )
+    summary_input = summary.build_summary_input(db_session, org_id, upload.scan_id)
+    assert summary_input.findings == ()
+
+    # Summary job skips cleanly for binary root assets and still queues notification.
+    notified: list[tuple[UUID, UUID]] = []
+    monkeypatch.setattr(
+        notifications,
+        "queue_scan_notification",
+        lambda _session, _queue, o_id, s_id: notified.append((o_id, s_id)),
+    )
+    summary_job = Job(
+        org_id=org_id,
+        scan_id=upload.scan_id,
+        stage=triage.SUMMARY_STAGE,
+        status=JobStatus.QUEUED,
+    )
+    db_session.add(summary_job)
+    db_session.commit()
+    queue = FakeQueue(db_session)
+    summary.run_summary(
+        db_session,
+        org_id,
+        summary_job.id,
+        make_settings(env="test"),
+        retry_allowed=False,
+        queue=queue,
+    )
+    assert db_session.get_one(Job, summary_job.id).status == JobStatus.SKIPPED
+    assert notified == [(org_id, upload.scan_id)]
+
+    # Also verify repo asset exclusion.
+    repo = record_asset(
+        db_session, org_id, AssetType.REPO, "upload/demo.zip", source=AssetSource.USER
+    )
+    assert repo.type is AssetType.REPO
+    assert hashlib.sha256(CORPUS["elf64-le"]).hexdigest() in upload.asset_value

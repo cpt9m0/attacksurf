@@ -74,24 +74,10 @@ def run_summary(
     already stored returns without calling the LLM. `LLMUnavailable` raises while retries remain;
     every other `LLMError` fails only this job. Usage is committed on both success and failure.
     """
-    job = get_scoped(session, Job, job_id, org_id)
-    if job is None or job.scan_id is None:
-        raise JobNotFound(str(job_id))
-    scan = get_scoped(session, Scan, job.scan_id, org_id)
-    if scan is None:
-        raise JobNotFound(str(job_id))
-    if stored_summary(scan) is not None:
-        scan_id = scan.id
-        session.rollback()
-        if queue is not None:
-            notifications.queue_scan_notification(session, queue, org_id, scan_id)
+    prepared = _prepare_summary_run(session, queue, org_id=org_id, job_id=job_id)
+    if prepared is None:
         return
-    if not root_is_active(session, org_id, scan):
-        session.rollback()
-        jobs.mark_job_skipped(session, org_id, job_id, "The domain was archived.")
-        return
-    scan_id = scan.id
-    root_asset_id = scan.root_asset_id
+    scan_id, root_asset_id = prepared
     config = org_settings.enforce_triage_budget(
         session, org_id, job_id, settings, resolver=resolver
     )
@@ -236,6 +222,42 @@ def apply_notable_tags(
             asset.tags = [tag for tag in current if tag != NOTABLE_TAG]
 
 
+def _prepare_summary_run(
+    session: Session,
+    queue: TaskQueue | None,
+    *,
+    org_id: UUID,
+    job_id: UUID,
+) -> tuple[UUID, UUID] | None:
+    job = get_scoped(session, Job, job_id, org_id)
+    if job is None or job.scan_id is None:
+        raise JobNotFound(str(job_id))
+    scan = get_scoped(session, Scan, job.scan_id, org_id)
+    if scan is None:
+        raise JobNotFound(str(job_id))
+    if stored_summary(scan) is not None:
+        scan_id = scan.id
+        session.rollback()
+        if queue is not None:
+            notifications.queue_scan_notification(session, queue, org_id, scan_id)
+        return None
+    if not root_is_active(session, org_id, scan):
+        session.rollback()
+        jobs.mark_job_skipped(session, org_id, job_id, "The domain was archived.")
+        return None
+    root_asset = get_scoped(session, Asset, scan.root_asset_id, org_id)
+    if root_asset is not None and root_asset.type in (AssetType.BINARY, AssetType.REPO):
+        scan_id = scan.id
+        session.rollback()
+        jobs.mark_job_skipped(
+            session, org_id, job_id, "AI summary is not enabled for this asset type."
+        )
+        if queue is not None:
+            notifications.queue_scan_notification(session, queue, org_id, scan_id)
+        return None
+    return scan.id, scan.root_asset_id
+
+
 def _select_findings(session: Session, org_id: UUID, scan_id: UUID) -> tuple[SummaryFinding, ...]:
     rows = session.execute(
         scoped(Finding, org_id)
@@ -246,7 +268,11 @@ def _select_findings(session: Session, org_id: UUID, scan_id: UUID) -> tuple[Sum
             & (FindingObservation.org_id == Finding.org_id),
         )
         .join(Asset, (Asset.id == Finding.asset_id) & (Asset.org_id == Finding.org_id))
-        .where(FindingObservation.scan_id == scan_id, Finding.status.in_(ACTIVE_STATUSES))
+        .where(
+            FindingObservation.scan_id == scan_id,
+            Finding.status.in_(ACTIVE_STATUSES),
+            ~Asset.type.in_((AssetType.BINARY, AssetType.REPO)),
+        )
     ).all()
 
     digests = url_context_digests(session, org_id, [finding.asset_id for finding, _ in rows])

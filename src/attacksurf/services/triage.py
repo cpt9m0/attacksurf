@@ -434,7 +434,12 @@ def _untriaged(
             (FindingObservation.finding_id == Finding.id)
             & (FindingObservation.org_id == Finding.org_id),
         )
-        .where(FindingObservation.scan_id == scan_id, Finding.status.in_(ACTIVE_STATUSES))
+        .join(Asset, (Asset.id == Finding.asset_id) & (Asset.org_id == Finding.org_id))
+        .where(
+            FindingObservation.scan_id == scan_id,
+            Finding.status.in_(ACTIVE_STATUSES),
+            ~Asset.type.in_((AssetType.BINARY, AssetType.REPO)),
+        )
     )
     if not include_info:
         query = query.where(Finding.severity != Severity.INFO)

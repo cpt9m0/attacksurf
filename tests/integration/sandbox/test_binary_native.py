@@ -1,0 +1,240 @@
+"""Real-container tests for the `binary-native` analyzer image (#102).
+
+Run locally with `SANDBOX_ALLOW_RUNC=true make sandbox-test`, and in CI under `runsc`.
+"""
+
+import functools
+import json
+import os
+import re
+import subprocess
+from collections.abc import Callable, Iterator
+from pathlib import Path, PurePosixPath
+from uuid import UUID, uuid4
+
+import pytest
+
+from attacksurf.config import SandboxLauncherSettings, SandboxProxySettings
+from attacksurf.domain.assets import AssetType
+from attacksurf.domain.net import ScannerRuntime
+from attacksurf.domain.scanners import AssetRef, ScanContext, ScannerError
+from attacksurf.infra.sandbox import LauncherSandboxRunner
+from attacksurf.sandbox_launcher.catalog import CATALOG, load_catalog
+from attacksurf.sandbox_launcher.proxy import ProxyClient
+from attacksurf.sandbox_launcher.runner import run_sandbox
+from attacksurf.sandbox_launcher.server import make_server as make_launcher
+from attacksurf.sandbox_proxy.policy import SandboxPolicy, load_images
+from attacksurf.sandbox_proxy.server import make_server as make_proxy
+from attacksurf.scanners.binary.native import BinaryNative
+from tests.binary_fixtures import CORPUS
+from tests.docker_fakes import serving
+from tests.integration.sandbox.conftest import WALL_TIME_SECONDS, docker
+from tests.unit.infra.test_scope_guard import StubDns, StubHttp
+
+ROOT = Path(__file__).resolve().parents[3]
+NATIVE_FIXTURES = ROOT / "tests" / "fixtures" / "binary_native"
+
+pytestmark = [
+    pytest.mark.sandbox_runtime,
+    pytest.mark.skipif(
+        os.environ.get("RUN_SANDBOX_TESTS") != "1",
+        reason="needs Docker: RUN_SANDBOX_TESTS=1 (make sandbox-test)",
+    ),
+]
+
+
+@pytest.fixture(scope="module")
+def binary_native_image_id() -> str:
+    image = os.environ.get("SANDBOX_BINARY_NATIVE_IMAGE")
+    if not image:
+        script = [str(ROOT / "scripts" / "build-sandbox-images.sh"), "binary-native"]
+        built = subprocess.run(script, capture_output=True, text=True, check=False)  # noqa: S603
+        if built.returncode != 0:
+            pytest.fail(f"building the binary-native image failed:\n{built.stderr[-4000:]}")
+        image = built.stdout.split()[-1]
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+        pytest.fail("the binary-native image ID is not a sha256 digest")
+    return image
+
+
+@pytest.fixture(autouse=True)
+def no_binary_native_container_survives(binary_native_image_id: str) -> Iterator[None]:
+    yield
+    left = docker("ps", "-aq", "--filter", f"ancestor={binary_native_image_id}").split()
+    if left:
+        docker("rm", "--force", *left)
+        pytest.fail(f"binary-native containers were left behind (now removed): {left}")
+
+
+@pytest.fixture(scope="module")
+def binary_stage_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("binary-artifacts").resolve()
+    root.chmod(0o755)
+    return root
+
+
+@pytest.fixture(scope="module")
+def binary_runner(
+    binary_native_image_id: str,
+    binary_stage_root: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[LauncherSandboxRunner]:
+    lock = tmp_path_factory.mktemp("binary-lock") / "sandbox-images.lock"
+    lock.write_text(json.dumps({"binary-native": binary_native_image_id}))
+    settings = SandboxProxySettings()
+    images, osv_image = load_images(lock)
+    policy = SandboxPolicy(
+        images=images,
+        runtimes=settings.allowed_runtimes,
+        artifact_root=PurePosixPath(binary_stage_root),
+        osv_image=osv_image,
+    )
+    with serving(make_proxy("127.0.0.1", 0, policy, settings.sandbox_docker_socket)) as proxy_srv:
+        proxy_client = ProxyClient("127.0.0.1", proxy_srv.server_address[1])
+        runtime = (
+            "runsc"
+            if "runsc" in proxy_client.runtimes()
+            else ("runc" if SandboxLauncherSettings().sandbox_allow_runc else "")
+        )
+        if not runtime:
+            pytest.fail("no permitted runtime: install runsc, or set SANDBOX_ALLOW_RUNC=true")
+        launcher = make_launcher(
+            "127.0.0.1",
+            0,
+            catalog=load_catalog(lock, CATALOG),
+            artifact_root=binary_stage_root,
+            run=functools.partial(
+                run_sandbox, proxy_client, runtime=runtime, wall_time=WALL_TIME_SECONDS
+            ),
+            max_concurrent_runs=2,
+        )
+        with serving(launcher):
+            yield LauncherSandboxRunner(
+                f"http://127.0.0.1:{launcher.server_address[1]}", timeout_seconds=120
+            )
+
+
+@pytest.fixture
+def stage_bytes(binary_stage_root: Path) -> Callable[[bytes], UUID]:
+    def _stage(data: bytes) -> UUID:
+        artifact_id = uuid4()
+        artifact_dir = binary_stage_root / str(artifact_id)
+        artifact_dir.mkdir(mode=0o755)
+        artifact_dir.chmod(0o755)
+        target = artifact_dir / "artifact"
+        target.write_bytes(data)
+        target.chmod(0o644)
+        return artifact_id
+
+    return _stage
+
+
+def _scan_bytes(
+    binary_runner: LauncherSandboxRunner, stage_bytes: Callable[[bytes], UUID], data: bytes
+) -> tuple[set[tuple[str, str]], dict[str, object]]:
+    artifact_id = stage_bytes(data)
+    asset = AssetRef(type=AssetType.BINARY, value="sha256:" + "a" * 64)
+    ctx = ScanContext(
+        org_id=uuid4(),
+        scan_id=uuid4(),
+        root_asset=asset,
+        profile="binary_static",
+        runtime=ScannerRuntime(dns=StubDns(), http=StubHttp(), sandbox=binary_runner),  # type: ignore[arg-type]
+        artifact_id=artifact_id,
+    )
+    output = BinaryNative().run(ctx, asset)
+    return {(f.rule_id, f.location) for f in output.findings}, dict(output.observations[0].details)
+
+
+@pytest.mark.parametrize(
+    ("fixture_name", "expected_findings"),
+    [
+        ("elf_hardened", set()),
+        (
+            "elf_unhardened",
+            {
+                ("binary.hardening.no_pie", ""),
+                ("binary.hardening.no_nx", ""),
+                ("binary.hardening.no_relro", ""),
+                ("binary.hardening.no_stack_canary", ""),
+                ("binary.hardening.no_fortify", ""),
+                ("binary.hardening.unsafe_rpath", ""),
+            },
+        ),
+        ("elf_partial_relro", {("binary.hardening.partial_relro", "")}),
+        ("pe64_hardened.exe", set()),
+        (
+            "pe64_unhardened.exe",
+            {
+                ("binary.hardening.no_dynamic_base", ""),
+                ("binary.hardening.no_high_entropy_va", ""),
+                ("binary.hardening.no_nx", ""),
+                ("binary.hardening.no_cfg", ""),
+                ("binary.hardening.unsigned", ""),
+            },
+        ),
+        (
+            "pe32_unhardened.exe",
+            {
+                ("binary.hardening.no_dynamic_base", ""),
+                ("binary.hardening.no_nx", ""),
+                ("binary.hardening.no_cfg", ""),
+                ("binary.hardening.unsigned", ""),
+            },
+        ),
+        ("macho64_hardened", set()),
+        (
+            "macho64_unhardened",
+            {
+                ("binary.hardening.no_pie", ""),
+                ("binary.hardening.unsigned", ""),
+                ("binary.hardening.no_hardened_runtime", ""),
+            },
+        ),
+        (
+            "macho64_signed_debug",
+            {
+                ("binary.hardening.no_hardened_runtime", ""),
+                ("binary.hardening.get_task_allow", ""),
+            },
+        ),
+        (
+            "macho_fat_mixed",
+            {
+                ("binary.hardening.no_pie", "slice:0:x86_64"),
+                ("binary.hardening.unsigned", "slice:0:x86_64"),
+                ("binary.hardening.no_hardened_runtime", "slice:0:x86_64"),
+            },
+        ),
+    ],
+)
+def test_committed_native_fixtures_produce_expected_hardening_matrix_in_sandbox(
+    binary_runner: LauncherSandboxRunner,
+    stage_bytes: Callable[[bytes], UUID],
+    fixture_name: str,
+    expected_findings: set[tuple[str, str]],
+) -> None:
+    findings, details = _scan_bytes(
+        binary_runner, stage_bytes, (NATIVE_FIXTURES / fixture_name).read_bytes()
+    )
+    assert findings == expected_findings
+    assert "binary" in details
+
+
+@pytest.mark.parametrize("pkg_name", ["app.apk", "app.ipa"])
+def test_apk_and_ipa_return_clean_empty_slice_metadata(
+    binary_runner: LauncherSandboxRunner,
+    stage_bytes: Callable[[bytes], UUID],
+    pkg_name: str,
+) -> None:
+    findings, details = _scan_bytes(binary_runner, stage_bytes, CORPUS[pkg_name])
+    assert findings == set()
+    assert details["binary"] == {"format": pkg_name.rsplit(".", maxsplit=1)[-1], "slices": []}
+
+
+def test_text_file_is_rejected_by_binary_native_sandbox(
+    binary_runner: LauncherSandboxRunner,
+    stage_bytes: Callable[[bytes], UUID],
+) -> None:
+    with pytest.raises(ScannerError, match="unsupported_format"):
+        _scan_bytes(binary_runner, stage_bytes, CORPUS["text.txt"])

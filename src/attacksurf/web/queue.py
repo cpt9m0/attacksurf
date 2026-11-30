@@ -3,7 +3,7 @@
 from flask import Flask, current_app
 
 from attacksurf.config import Settings
-from attacksurf.domain.jobs import TaskQueue
+from attacksurf.domain.jobs import WorkflowQueue
 from attacksurf.infra.queue import CeleryTaskQueue, create_celery
 
 _QUEUE_KEY = "task_queue"
@@ -14,5 +14,5 @@ def init_queue(app: Flask, settings: Settings) -> None:
     app.extensions[_QUEUE_KEY] = CeleryTaskQueue(create_celery(settings))
 
 
-def get_task_queue() -> TaskQueue:
+def get_task_queue() -> WorkflowQueue:
     return current_app.extensions[_QUEUE_KEY]

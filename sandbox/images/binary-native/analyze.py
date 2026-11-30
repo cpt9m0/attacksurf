@@ -1,0 +1,555 @@
+"""Static binary metadata and exploit-mitigation analyzer inside the sandbox (#102).
+
+    python -m analyze /input/artifact   (or python /opt/binary-native/analyze.py /input/artifact)
+
+Never executes, emulates, or decrypts the input. Prints one JSON document to stdout:
+- Exit 0: {"version": 1, "status": "ok", "format": ..., "slices": [...]}
+- Exit 3: {"version": 1, "status": "rejected", "reason": "<code>"}
+- Exit 4: {"version": 1, "status": "error", "reason": "<code>"}
+"""
+
+import argparse
+import json
+import os
+import plistlib
+import re
+import stat
+import struct
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, BinaryIO
+
+import lief
+
+lief.logging.disable()
+
+VERSION = 1
+EXIT_OK = 0
+EXIT_REJECTED = 3
+EXIT_ERROR = 4
+
+MAX_OUTPUT_BYTES = 1024 * 1024
+MAX_FAT_ARCHS = 16
+MAX_LIBRARIES = 200
+MAX_RPATH_ENTRIES = 50
+MAX_STRING_LEN = 256
+MAX_CD_BYTES = 4 * 1024 * 1024
+MAX_CD_ENTRIES = 50_000
+
+_ELF_MAGIC = b"\x7fELF"
+_PE_OPT_MAGICS = {0x10B, 0x20B}
+_MACHO_MAGICS = {
+    b"\xfe\xed\xfa\xce",
+    b"\xce\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xcf",
+    b"\xcf\xfa\xed\xfe",
+}
+_FAT_MAGICS = {b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"}
+_ZIP_MAGIC = b"PK\x03\x04"
+_ZIP_END = struct.Struct("<4s4H2LH")
+_ZIP_ENTRY = struct.Struct("<4s6H3L5H2L")
+_ZIP_MAX_COMMENT = 0xFFFF
+_APP_DIR_RE = re.compile(rb"Payload/[^/]+\.app/")
+
+# PE IMAGE_DLLCHARACTERISTICS flags
+_PE_DYNAMIC_BASE = 0x0040
+_PE_HIGH_ENTROPY_VA = 0x0020
+_PE_NX_COMPAT = 0x0100
+_PE_GUARD_CF = 0x4000
+
+# Mach-O code signature constants
+_CS_MAGIC_SUPERBLOB = 0xFADE0CC0
+_CS_MAGIC_CODEDIRECTORY = 0xFADE0C02
+_CS_MAGIC_ENTITLEMENTS = 0xFADE7171
+_CS_RUNTIME_FLAG = 0x00010000
+_MAX_CS_BLOBS = 64
+
+_CANARY_SYMBOLS = frozenset({"__stack_chk_fail", "__stack_chk_guard", "__intel_security_cookie"})
+_UNSAFE_RPATH_PREFIXES = ("/tmp", "/var/tmp", "/dev/shm")  # noqa: S108 (RPATH pattern list)
+_PE_DOS_HEADER_BYTES = 64
+_PE_LFANEW_OFFSET = 60
+_JAVA_CLASS_MIN_MAJOR = 45
+_BITS_32 = 32
+_BITS_64 = 64
+_CS_SUPERBLOB_HEADER_BYTES = 12
+_CS_BLOB_HEADER_BYTES = 8
+_CS_CODEDIR_HEADER_BYTES = 16
+
+_ELF_ARCH_MAP = {
+    "X86_64": "x86_64",
+    "I386": "x86",
+    "AARCH64": "arm64",
+    "ARM": "arm",
+    "RISCV": "riscv",
+    "PPC": "ppc",
+    "PPC64": "ppc64",
+    "MIPS": "mips",
+    "MIPS_RS3_LE": "mips",
+    "MIPS_X": "mips",
+    "S390": "s390x",
+    "SPARC": "sparc",
+    "SPARCV9": "sparc64",
+    "LOONGARCH": "loongarch",
+}
+
+_PE_ARCH_MAP = {
+    "AMD64": "x86_64",
+    "I386": "x86",
+    "ARM64": "arm64",
+    "ARM64EC": "arm64",
+    "ARM64X": "arm64",
+    "ARM": "arm",
+    "ARMNT": "arm",
+    "IA64": "ia64",
+    "LOONGARCH64": "loongarch64",
+    "LOONGARCH32": "loongarch32",
+}
+
+_MACHO_ARCH_MAP = {
+    "X86_64": "x86_64",
+    "X86": "x86",
+    "ARM64": "arm64",
+    "ARM": "arm",
+    "POWERPC": "ppc",
+    "POWERPC64": "ppc64",
+}
+
+
+class BinaryRejected(Exception):
+    """Input is unsupported, malformed, or exceeds bounds; `reason` is a fixed code."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _open_no_follow(path: str, flags: int) -> int:
+    return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+
+def _sanitize_str(value: str, max_len: int = MAX_STRING_LEN) -> str:
+    cleaned = "".join(ch for ch in value if ch.isprintable())
+    return cleaned[:max_len]
+
+
+def _normalize_enum(value: Any, mapping: dict[str, str], default: str = "unknown") -> str:
+    name = getattr(value, "name", "")
+    if not name:
+        return default
+    return mapping.get(name, name.lower())
+
+
+def _dedupe_capped(items: list[str], limit: int) -> tuple[list[str], bool]:
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for raw in items:
+        clean = _sanitize_str(raw)
+        if not clean or clean in seen:
+            continue
+        seen.add(clean)
+        ordered.append(clean)
+    ordered.sort()
+    truncated = len(ordered) > limit
+    return ordered[:limit], truncated
+
+
+def _read_exact(source: BinaryIO, offset: int, size: int) -> bytes:
+    source.seek(offset)
+    data = source.read(size)
+    if len(data) != size:
+        raise BinaryRejected("corrupt_binary")
+    return data
+
+
+def _sniff_zip_kind(source: BinaryIO, size: int) -> str:
+    tail_start = max(0, size - _ZIP_END.size - _ZIP_MAX_COMMENT)
+    tail = _read_exact(source, tail_start, size - tail_start)
+    end = len(tail) - _ZIP_END.size + 1
+    found = -1
+    while end > 0:
+        idx = tail.rfind(b"PK\x05\x06", 0, end + 3)
+        if idx >= 0 and idx + _ZIP_END.size + _ZIP_END.unpack_from(tail, idx)[7] == len(tail):
+            found = idx
+            break
+        end = idx
+    if found < 0:
+        raise BinaryRejected("corrupt_binary")
+    _, disk, cd_disk, _, total, cd_size, cd_offset, _ = _ZIP_END.unpack_from(tail, found)
+    if disk or cd_disk or cd_offset + cd_size > tail_start + found:
+        raise BinaryRejected("corrupt_binary")
+    if cd_size > MAX_CD_BYTES or total > MAX_CD_ENTRIES:
+        raise BinaryRejected("unsupported_format")
+    directory = _read_exact(source, cd_offset, cd_size)
+    seen = pos = 0
+    apk = ipa = False
+    while seen < total and pos + _ZIP_ENTRY.size <= len(directory):
+        fields = _ZIP_ENTRY.unpack_from(directory, pos)
+        name_at = pos + _ZIP_ENTRY.size
+        pos = name_at + sum(fields[10:13])
+        if fields[0] != b"PK\x01\x02" or pos > len(directory):
+            raise BinaryRejected("corrupt_binary")
+        name = directory[name_at : name_at + fields[10]]
+        apk = apk or name == b"AndroidManifest.xml"
+        ipa = ipa or _APP_DIR_RE.match(name) is not None
+        seen += 1
+    if seen != total or pos != cd_size:
+        raise BinaryRejected("corrupt_binary")
+    if apk and ipa:
+        raise BinaryRejected("unsupported_format")
+    if apk:
+        return "apk"
+    if ipa:
+        return "ipa"
+    raise BinaryRejected("unsupported_format")
+
+
+def _sniff_format(path: Path) -> str:
+    with open(path, "rb", opener=_open_no_follow) as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("not a regular file")
+        size = info.st_size
+        magic = source.read(4)
+        if magic == _ELF_MAGIC:
+            return "elf"
+        if magic.startswith(b"MZ"):
+            if size < _PE_DOS_HEADER_BYTES:
+                raise BinaryRejected("corrupt_binary")
+            (lfanew,) = struct.unpack_from(
+                "<L", _read_exact(source, 0, _PE_DOS_HEADER_BYTES), _PE_LFANEW_OFFSET
+            )
+            coff = struct.Struct("<4sH18xH")
+            if lfanew + coff.size > size:
+                raise BinaryRejected("corrupt_binary")
+            sig, _, opt_magic = coff.unpack(_read_exact(source, lfanew, coff.size))
+            if sig != b"PE\0\0" or opt_magic not in _PE_OPT_MAGICS:
+                raise BinaryRejected("corrupt_binary")
+            return "pe"
+        if magic in _MACHO_MAGICS:
+            return "macho"
+        if magic in _FAT_MAGICS:
+            (count,) = struct.unpack(">L", _read_exact(source, 4, 4))
+            if count == 0:
+                raise BinaryRejected("corrupt_binary")
+            if count >= _JAVA_CLASS_MIN_MAJOR:  # Java class file major version shares 0xCAFEBABE
+                raise BinaryRejected("unsupported_format")
+            if count > MAX_FAT_ARCHS:
+                raise BinaryRejected("too_many_slices")
+            return "macho_fat"
+        if magic == _ZIP_MAGIC:
+            return _sniff_zip_kind(source, size)
+    raise BinaryRejected("unsupported_format")
+
+
+def _is_unsafe_rpath(entry: str) -> bool:
+    if not entry or any(seg == ".." for seg in entry.split("/")):
+        return True
+    if any(entry == prefix or entry.startswith(f"{prefix}/") for prefix in _UNSAFE_RPATH_PREFIXES):
+        return True
+    return not (
+        entry.startswith("/")
+        or entry in {"$ORIGIN", "${ORIGIN}"}
+        or entry.startswith(("$ORIGIN/", "${ORIGIN}/"))
+    )
+
+
+def _elf_relro(binary: lief.ELF.Binary) -> str | None:
+    has_dynamic = any(seg.type == lief.ELF.Segment.TYPE.DYNAMIC for seg in binary.segments)
+    if not has_dynamic:
+        return None
+    has_relro = any(seg.type == lief.ELF.Segment.TYPE.GNU_RELRO for seg in binary.segments)
+    if not has_relro:
+        return "none"
+    bind_now = False
+    for entry in binary.dynamic_entries:
+        if entry.tag == lief.ELF.DynamicEntry.TAG.BIND_NOW or (
+            isinstance(entry, lief.ELF.DynamicEntryFlags)
+            and (
+                entry.has(lief.ELF.DynamicEntryFlags.FLAG.BIND_NOW)
+                or entry.has(lief.ELF.DynamicEntryFlags.FLAG.NOW)
+            )
+        ):
+            bind_now = True
+            break
+    return "full" if bind_now else "partial"
+
+
+def _elf_dynamic_metadata(
+    binary: lief.ELF.Binary,
+) -> tuple[str | None, list[str], list[str], list[str]]:
+    soname: str | None = None
+    rpath_entries: list[str] = []
+    runpath_entries: list[str] = []
+    for entry in binary.dynamic_entries:
+        if entry.tag == lief.ELF.DynamicEntry.TAG.SONAME:
+            raw_name = getattr(entry, "name", "")
+            if isinstance(raw_name, str) and raw_name:
+                soname = _sanitize_str(raw_name) or None
+        elif isinstance(entry, lief.ELF.DynamicEntryRpath):
+            rpath_entries.extend(str(p) for p in entry.paths)
+        elif isinstance(entry, lief.ELF.DynamicEntryRunPath):
+            runpath_entries.extend(str(p) for p in entry.paths)
+    rpath = [_sanitize_str(p) for p in rpath_entries[:MAX_RPATH_ENTRIES]]
+    runpath = [_sanitize_str(p) for p in runpath_entries[:MAX_RPATH_ENTRIES]]
+    unsafe_rpath: list[str] = []
+    seen_unsafe: set[str] = set()
+    for p in [*rpath, *runpath]:
+        if _is_unsafe_rpath(p) and p not in seen_unsafe:
+            seen_unsafe.add(p)
+            unsafe_rpath.append(p)
+    return soname, rpath, runpath, unsafe_rpath
+
+
+def _elf_file_type(binary: lief.ELF.Binary) -> str:
+    ftype = binary.header.file_type
+    if ftype == lief.ELF.Header.FILE_TYPE.EXEC:
+        return "executable"
+    if ftype == lief.ELF.Header.FILE_TYPE.DYN:
+        return "executable" if binary.is_pie or binary.has_interpreter else "shared_library"
+    if ftype == lief.ELF.Header.FILE_TYPE.REL:
+        return "relocatable"
+    if ftype == lief.ELF.Header.FILE_TYPE.CORE:
+        return "core"
+    return "unknown"
+
+
+def _elf_slice(binary: lief.ELF.Binary) -> dict[str, Any]:
+    header = binary.header
+    bitness = _BITS_64 if header.identity_class == lief.ELF.Header.CLASS.ELF64 else _BITS_32
+    endianness = "big" if header.identity_data == lief.ELF.Header.ELF_DATA.MSB else "little"
+    arch = _normalize_enum(header.machine_type, _ELF_ARCH_MAP)
+    if arch == "riscv":
+        arch = "riscv64" if bitness == _BITS_64 else "riscv32"
+
+    file_type = _elf_file_type(binary)
+    soname, rpath, runpath, unsafe_rpath = _elf_dynamic_metadata(binary)
+
+    stripped = not any(sec.type == lief.ELF.Section.TYPE.SYMTAB for sec in binary.sections)
+    sym_names = [
+        sym.name.split("@", 1)[0]
+        for sym in binary.symbols
+        if isinstance(sym.name, str) and sym.name
+    ]
+    relro = _elf_relro(binary)
+    has_symbols = bool(sym_names) or relro is not None or not stripped
+    stack_canary: bool | None = (
+        any(name in _CANARY_SYMBOLS for name in sym_names) if has_symbols else None
+    )
+    fortify: bool | None = (
+        any(name.endswith("_chk") and name not in _CANARY_SYMBOLS for name in sym_names)
+        if has_symbols
+        else None
+    )
+
+    libs, libs_truncated = _dedupe_capped([str(lib) for lib in binary.libraries], MAX_LIBRARIES)
+    return {
+        "index": 0,
+        "format": "elf",
+        "arch": arch,
+        "bitness": bitness,
+        "endianness": endianness,
+        "file_type": file_type,
+        "soname": soname,
+        "libraries": libs,
+        "libraries_truncated": libs_truncated,
+        "stripped": stripped,
+        "signed": False,
+        "hardening": {
+            "pie": bool(binary.is_pie) if file_type == "executable" else None,
+            "nx": bool(binary.has_nx),
+            "relro": relro,
+            "stack_canary": stack_canary,
+            "fortify": fortify,
+            "rpath": rpath,
+            "runpath": runpath,
+            "unsafe_rpath": unsafe_rpath,
+        },
+    }
+
+
+def _pe_slice(binary: lief.PE.Binary) -> dict[str, Any]:
+    opt = binary.optional_header
+    bitness = _BITS_64 if opt.magic == lief.PE.PE_TYPE.PE32_PLUS else _BITS_32
+    arch = _normalize_enum(binary.header.machine, _PE_ARCH_MAP)
+    is_dll = binary.header.has_characteristic(lief.PE.Header.CHARACTERISTICS.DLL)
+    file_type = "dll" if is_dll else "executable"
+    dll_chars = int(opt.dll_characteristics)
+    dynamic_base = bool(dll_chars & _PE_DYNAMIC_BASE)
+    high_entropy_va: bool | None = (
+        bool(dll_chars & _PE_HIGH_ENTROPY_VA) if bitness == _BITS_64 else None
+    )
+    nx_compat = bool(dll_chars & _PE_NX_COMPAT)
+    cfg = bool(dll_chars & _PE_GUARD_CF)
+    signed = bool(binary.has_signatures)
+    stripped = binary.header.numberof_symbols == 0 and not binary.has_debug
+    libs, libs_truncated = _dedupe_capped([str(lib) for lib in binary.libraries], MAX_LIBRARIES)
+    return {
+        "index": 0,
+        "format": "pe",
+        "arch": arch,
+        "bitness": bitness,
+        "endianness": "little",
+        "file_type": file_type,
+        "soname": None,
+        "libraries": libs,
+        "libraries_truncated": libs_truncated,
+        "stripped": stripped,
+        "signed": signed,
+        "hardening": {
+            "dynamic_base": dynamic_base,
+            "high_entropy_va": high_entropy_va,
+            "nx_compat": nx_compat,
+            "cfg": cfg,
+            "signed": signed,
+        },
+    }
+
+
+def _parse_macho_signature(blob: bytes) -> tuple[bool, bool]:
+    """Return `(hardened_runtime, get_task_allow)` from a Mach-O LC_CODE_SIGNATURE SuperBlob."""
+    if len(blob) < _CS_SUPERBLOB_HEADER_BYTES:
+        return False, False
+    magic, total_len, count = struct.unpack_from(">III", blob, 0)
+    if (
+        magic != _CS_MAGIC_SUPERBLOB
+        or total_len > len(blob)
+        or count > _MAX_CS_BLOBS
+        or _CS_SUPERBLOB_HEADER_BYTES + count * _CS_BLOB_HEADER_BYTES > total_len
+    ):
+        return False, False
+
+    hardened_runtime = False
+    get_task_allow = False
+    for idx in range(count):
+        _slot_type, offset = struct.unpack_from(
+            ">II", blob, _CS_SUPERBLOB_HEADER_BYTES + idx * _CS_BLOB_HEADER_BYTES
+        )
+        if offset + _CS_BLOB_HEADER_BYTES > total_len:
+            continue
+        sub_magic, sub_len = struct.unpack_from(">II", blob, offset)
+        if sub_len < _CS_BLOB_HEADER_BYTES or offset + sub_len > total_len:
+            continue
+        if sub_magic == _CS_MAGIC_CODEDIRECTORY and offset + _CS_CODEDIR_HEADER_BYTES <= total_len:
+            _version, flags = struct.unpack_from(">II", blob, offset + _CS_BLOB_HEADER_BYTES)
+            if flags & _CS_RUNTIME_FLAG:
+                hardened_runtime = True
+        elif sub_magic == _CS_MAGIC_ENTITLEMENTS:
+            xml_bytes = blob[offset + _CS_BLOB_HEADER_BYTES : offset + sub_len]
+            try:
+                ent = plistlib.loads(xml_bytes)
+            except (plistlib.InvalidFileException, ValueError, TypeError):
+                ent = None
+            if isinstance(ent, dict) and bool(
+                ent.get("get-task-allow") or ent.get("com.apple.security.get-task-allow")
+            ):
+                get_task_allow = True
+    return hardened_runtime, get_task_allow
+
+
+def _macho_slice(binary: lief.MachO.Binary, index: int) -> dict[str, Any]:
+    header = binary.header
+    bitness = 64 if header.is_64bit else 32
+    arch = _normalize_enum(header.cpu_type, _MACHO_ARCH_MAP)
+    ftype = header.file_type
+    if ftype == lief.MachO.Header.FILE_TYPE.EXECUTE:
+        file_type = "executable"
+    elif ftype == lief.MachO.Header.FILE_TYPE.DYLIB:
+        file_type = "dylib"
+    elif ftype == lief.MachO.Header.FILE_TYPE.BUNDLE:
+        file_type = "bundle"
+    elif ftype == lief.MachO.Header.FILE_TYPE.OBJECT:
+        file_type = "object"
+    else:
+        file_type = "unknown"
+
+    signed = bool(binary.has_code_signature)
+    hardened_runtime = False
+    get_task_allow = False
+    if signed and binary.code_signature is not None:
+        blob = bytes(binary.code_signature.content)
+        hardened_runtime, get_task_allow = _parse_macho_signature(blob)
+
+    stripped = not any(not sym.is_external for sym in binary.symbols)
+    libs, libs_truncated = _dedupe_capped(
+        [str(lib.name) for lib in binary.libraries], MAX_LIBRARIES
+    )
+    endianness = (
+        "big"
+        if header.magic in {lief.MachO.MACHO_TYPES.CIGAM, lief.MachO.MACHO_TYPES.CIGAM_64}
+        else "little"
+    )
+    return {
+        "index": index,
+        "format": "macho",
+        "arch": arch,
+        "bitness": bitness,
+        "endianness": endianness,
+        "file_type": file_type,
+        "soname": None,
+        "libraries": libs,
+        "libraries_truncated": libs_truncated,
+        "stripped": stripped,
+        "signed": signed,
+        "hardening": {
+            "pie": bool(binary.is_pie) if file_type == "executable" else None,
+            "signed": signed,
+            "hardened_runtime": hardened_runtime,
+            "get_task_allow": get_task_allow,
+        },
+    }
+
+
+def analyze_binary(path: Path) -> dict[str, Any]:
+    """Analyze a single binary file statically using LIEF. Raises `BinaryRejected` or `OSError`."""
+    fmt = _sniff_format(path)
+    if fmt in {"apk", "ipa"}:
+        return {"version": VERSION, "status": "ok", "format": fmt, "slices": []}
+    if fmt == "elf":
+        parsed = lief.ELF.parse(str(path))
+        if parsed is None:
+            raise BinaryRejected("corrupt_binary")
+        return {"version": VERSION, "status": "ok", "format": "elf", "slices": [_elf_slice(parsed)]}
+    if fmt == "pe":
+        parsed = lief.PE.parse(str(path))
+        if parsed is None:
+            raise BinaryRejected("corrupt_binary")
+        return {"version": VERSION, "status": "ok", "format": "pe", "slices": [_pe_slice(parsed)]}
+    fat = lief.MachO.parse(str(path))
+    if fat is None or fat.size == 0:
+        raise BinaryRejected("corrupt_binary")
+    if fat.size > MAX_FAT_ARCHS:
+        raise BinaryRejected("too_many_slices")
+    slices = [_macho_slice(binary, index) for index, binary in enumerate(fat)]
+    top_format = "macho_fat" if fmt == "macho_fat" or len(slices) > 1 else "macho"
+    return {"version": VERSION, "status": "ok", "format": top_format, "slices": slices}
+
+
+def _emit(payload: dict[str, Any], exit_code: int) -> int:
+    encoded = json.dumps(payload, ensure_ascii=False)
+    if len(encoded.encode("utf-8")) > MAX_OUTPUT_BYTES:
+        print(json.dumps({"version": VERSION, "status": "rejected", "reason": "output_too_large"}))
+        return EXIT_REJECTED
+    print(encoded)
+    return exit_code
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="analyze", description=__doc__)
+    parser.add_argument("file", type=Path)
+    args = parser.parse_args(argv)
+    try:
+        result = analyze_binary(args.file)
+    except BinaryRejected as rejected:
+        return _emit(
+            {"version": VERSION, "status": "rejected", "reason": rejected.reason}, EXIT_REJECTED
+        )
+    except OSError:
+        return _emit({"version": VERSION, "status": "error", "reason": "io_error"}, EXIT_ERROR)
+    except Exception:
+        return _emit({"version": VERSION, "status": "error", "reason": "parse_error"}, EXIT_ERROR)
+    return _emit(result, EXIT_OK)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

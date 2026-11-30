@@ -15,6 +15,7 @@ from attacksurf.domain.artifacts import (
     ArtifactTooLarge,
     StoredArtifact,
 )
+from attacksurf.domain.jobs import JobTask
 from attacksurf.domain.llm import Completion, LLMResult, Message, TokenUsage
 
 
@@ -38,6 +39,7 @@ class FakeQueue:
         self.session = session
         self.fail = fail
         self.sent: list[tuple[str, UUID, UUID, bool]] = []
+        self.workflows: list[tuple[tuple[JobTask, ...], tuple[JobTask, ...], JobTask, bool]] = []
 
     def enqueue(self, task_name: str, *, org_id: UUID, job_id: UUID) -> str:
         committed = not self.session.in_transaction()
@@ -45,6 +47,14 @@ class FakeQueue:
         if self.fail:
             raise ConnectionError("broker unreachable")
         return "task-1"
+
+    def enqueue_workflow(
+        self, header: tuple[JobTask, ...], tail: tuple[JobTask, ...], error: JobTask
+    ) -> None:
+        committed = not self.session.in_transaction()
+        self.workflows.append((header, tail, error, committed))
+        if self.fail:
+            raise ConnectionError("broker unreachable")
 
 
 class FakeCache:

@@ -17,7 +17,7 @@ from attacksurf.domain.artifacts import (
     sniff_binary,
 )
 from attacksurf.domain.assets import BINARY_PREFIX, AssetSource, AssetType
-from attacksurf.domain.jobs import TaskQueue
+from attacksurf.domain.jobs import WorkflowQueue
 from attacksurf.scanners.profiles import BINARY_STATIC_PROFILE
 from attacksurf.services.artifacts import check_quota
 from attacksurf.services.assets import record_asset
@@ -29,8 +29,14 @@ from attacksurf.services.uploads import (
 )
 
 BINARY_SCAN_TASK = "analysis.binary_static"
+BINARY_SCANNER = "binary.native"
 _BINARY_SCAN = AnalysisRequest(
-    ArtifactKind.BINARY, BINARY_STATIC_PROFILE, BINARY_SCAN_TASK, "binary.uploaded"
+    ArtifactKind.BINARY,
+    BINARY_STATIC_PROFILE,
+    BINARY_SCAN_TASK,
+    "binary.uploaded",
+    scanner=BINARY_SCANNER,
+    pipeline=True,
 )
 _CHUNK = 1024 * 1024
 
@@ -39,7 +45,7 @@ def upload_binary(
     session: Session,
     store: ArtifactStore,
     policy: ArtifactPolicy,
-    queue: TaskQueue,
+    queue: WorkflowQueue,
     *,
     org_id: UUID,
     filename: str,

@@ -267,6 +267,8 @@ class ScanContext:
     target_is_wildcard: bool = False
     # Read-only snapshot of target `Asset.details` (e.g. `technologies` for web component checks).
     target_details: Mapping[str, JsonValue] = field(default_factory=lambda: MappingProxyType({}))
+    # Uploaded/fetched artifact ID when an analysis scanner inspects an artifact in the sandbox.
+    artifact_id: UUID | None = None
 
 
 @dataclass(frozen=True)

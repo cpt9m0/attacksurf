@@ -42,5 +42,9 @@ class PipelineQueue(Protocol):
         ...
 
 
+class WorkflowQueue(TaskQueue, PipelineQueue, Protocol):
+    """Queue port for upload and workflow services that publish single tasks or chains."""
+
+
 class AIQueue(TaskQueue, PipelineQueue, Protocol):
     """Queue port for AI coordination: publishes both single tasks and triage workflows."""

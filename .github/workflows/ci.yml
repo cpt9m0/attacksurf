@@ -119,10 +119,12 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked
-      - name: Build the fixture image
+      - name: Build the sandbox images
         run: |
           built=$(scripts/build-sandbox-images.sh fixture)
           echo "SANDBOX_FIXTURE_IMAGE=${built#fixture }" >> "$GITHUB_ENV"
+          built_native=$(scripts/build-sandbox-images.sh binary-native)
+          echo "SANDBOX_BINARY_NATIVE_IMAGE=${built_native#binary-native }" >> "$GITHUB_ENV"
       # Only meaningful while runsc is missing, so it runs before the install.
       - name: Production refuses to start without runsc
         env:

@@ -7,6 +7,7 @@ from attacksurf.ai.config import resolve_llm_config
 from attacksurf.config import Settings, get_settings
 from attacksurf.infra.logging import configure_logging, init_request_logging
 from attacksurf.infra.sentry import init_sentry
+from attacksurf.scanners.binary import native as _binary_native  # noqa: F401
 from attacksurf.scanners.dns import axfr as _dns_axfr  # noqa: F401
 from attacksurf.scanners.dns import caa as _dns_caa  # noqa: F401
 

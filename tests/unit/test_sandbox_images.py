@@ -419,3 +419,21 @@ def test_dependabot_watches_the_sandbox_images() -> None:
     entries = config.split("- package-ecosystem:")
     docker = next(entry for entry in entries if entry.split("\n", 1)[0].strip() == "docker")
     assert '"/sandbox/images/*"' in docker
+
+
+def test_binary_native_image_matches_base_runs_as_sandbox_user_and_pins_lief() -> None:
+    image_dir = IMAGES / "binary-native"
+    dockerfile = (image_dir / "Dockerfile").read_text()
+    app_base = FROM_LINE.findall((ROOT / "Dockerfile").read_text())[0]
+
+    assert FROM_LINE.findall(dockerfile) == [app_base]
+    assert re.findall(r"^USER\s+(\S+)", dockerfile, re.MULTILINE) == [SANDBOX_USER]
+    assert "--require-hashes" in dockerfile
+    assert "--only-binary=:all:" in dockerfile
+    reqs = (image_dir / "requirements.txt").read_text()
+    assert "lief==1.0.0" in reqs
+    assert "--hash=sha256:" in reqs
+    assert (image_dir / "LICENSE-LIEF.txt").is_file()
+    notice = (ROOT / "NOTICE").read_text()
+    assert "LIEF 1.0.0" in notice
+    assert "Apache-2.0" in notice

@@ -7,6 +7,7 @@ type adds its rules in its own module here (e.g. `dns.py`); `_ALL_RULES` is the 
 from collections.abc import Mapping
 from types import MappingProxyType
 
+from attacksurf.domain.rules.binary import BINARY_RULES
 from attacksurf.domain.rules.catalog import (
     MAX_RULE_ID_LENGTH,
     Rule,
@@ -20,7 +21,7 @@ from attacksurf.domain.rules.catalog import (
 from attacksurf.domain.rules.dns import DNS_RULES
 from attacksurf.domain.rules.web import WEB_RULES
 
-_ALL_RULES: tuple[Rule, ...] = (*DNS_RULES, *WEB_RULES)
+_ALL_RULES: tuple[Rule, ...] = (*DNS_RULES, *WEB_RULES, *BINARY_RULES)
 RULES: Mapping[str, Rule] = MappingProxyType(build_catalog(_ALL_RULES))
 
 

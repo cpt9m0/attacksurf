@@ -26,7 +26,7 @@ from attacksurf.services.scans import TERMINAL, load_job_scan, root_is_active
 
 # Caps the asset list stored per bucket; `total` always holds the real count.
 MAX_STATS_ASSETS = 1000
-_SCANNER_STAGES = ("discovery", "check")
+_SCANNER_STAGES = ("discovery", "check", "analysis")
 
 
 def diff_scan(session: Session, org_id: UUID, job_id: UUID, events: EventDispatcher) -> None:

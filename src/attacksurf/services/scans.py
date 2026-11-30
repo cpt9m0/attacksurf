@@ -391,12 +391,22 @@ def finalize_scan(
             Job.scan_id == scan.id,
             # `triage` stays for chains published before ADR 0029; that stage now completes
             # at once, ahead of `finalize`.
-            Job.stage.in_(("discovery", "check", "persist", "diff", "triage")),
+            Job.stage.in_(("discovery", "check", "analysis", "persist", "diff", "triage")),
             Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING)),
         )
     ).all()
     if pending:
         raise ValueError("cannot finalize pending work")
+    incomplete_analysis = session.scalars(
+        scoped(Job, org_id).where(
+            Job.scan_id == scan.id,
+            Job.stage == "analysis",
+            Job.status != JobStatus.COMPLETED,
+        )
+    ).first()
+    if incomplete_analysis is not None:
+        fail_scan(session, org_id, scan.id)
+        return
     scan.status = ScanStatus.COMPLETED
     scan.finished_at = func.now()
     for unused in session.scalars(

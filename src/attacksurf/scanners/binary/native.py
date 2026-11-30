@@ -1,0 +1,443 @@
+"""Native executable metadata and exploit-mitigation scanner (`binary.native`, #102)."""
+
+import json
+from collections.abc import Mapping
+from typing import Any, Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
+
+from attacksurf.domain.assets import AssetType
+from attacksurf.domain.findings import Confidence, EvidenceKind
+from attacksurf.domain.sandbox import SandboxResult
+from attacksurf.domain.scanners import (
+    MAX_ASSET_DETAILS_BYTES,
+    AssetObservation,
+    AssetRef,
+    RawEvidence,
+    RawFinding,
+    ScanContext,
+    ScannerError,
+    ScannerGrant,
+    ScanOutput,
+)
+from attacksurf.scanners.registry import register_scanner
+
+ANALYZER_NAME = "binary-native"
+MAX_ANALYZER_STDOUT_BYTES = 1024 * 1024
+MAX_RPATH_CONTEXT_ITEMS = 10
+_EXIT_REJECTED = 3
+_EXIT_ERROR = 4
+_BITS_64 = 64
+_REJECTED_REASONS = frozenset(
+    {"unsupported_format", "corrupt_binary", "too_many_slices", "output_too_large"}
+)
+_ERROR_REASONS = frozenset({"io_error", "parse_error"})
+
+
+class _StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class _ElfHardening(_StrictModel):
+    pie: bool | None = None
+    nx: bool
+    relro: Literal["full", "partial", "none"] | None = None
+    stack_canary: bool | None = None
+    fortify: bool | None = None
+    rpath: tuple[str, ...] = ()
+    runpath: tuple[str, ...] = ()
+    unsafe_rpath: tuple[str, ...] = ()
+
+
+class _PeHardening(_StrictModel):
+    dynamic_base: bool
+    high_entropy_va: bool | None = None
+    nx_compat: bool
+    cfg: bool
+    signed: bool
+
+
+class _MachoHardening(_StrictModel):
+    pie: bool | None = None
+    signed: bool
+    hardened_runtime: bool
+    get_task_allow: bool
+
+
+class _SliceReport(_StrictModel):
+    index: int = Field(ge=0, le=15)
+    format: Literal["elf", "pe", "macho"]
+    arch: str = Field(min_length=1, max_length=64)
+    bitness: Literal[32, 64]
+    endianness: Literal["little", "big"]
+    file_type: str = Field(min_length=1, max_length=64)
+    soname: str | None = Field(default=None, max_length=256)
+    libraries: tuple[str, ...] = Field(default=(), max_length=200)
+    libraries_truncated: bool = False
+    stripped: bool
+    signed: bool
+    hardening: dict[str, JsonValue]
+
+
+class _NativeOk(_StrictModel):
+    version: Literal[1]
+    status: Literal["ok"]
+    format: Literal["elf", "pe", "macho", "macho_fat", "apk", "ipa"]
+    slices: tuple[_SliceReport, ...] = Field(max_length=16)
+
+    @model_validator(mode="after")
+    def validate_format_slices(self) -> Self:
+        if self.format in {"apk", "ipa"}:
+            if self.slices:
+                raise ValueError("mobile package format must have empty slices")
+            return self
+        if self.format == "macho_fat":
+            if not self.slices or any(sl.format != "macho" for sl in self.slices):
+                raise ValueError("macho_fat must contain only macho slices")
+            return self
+        if len(self.slices) != 1 or self.slices[0].format != self.format:
+            raise ValueError("native format must contain exactly one matching slice")
+        return self
+
+
+class _NativeFailure(_StrictModel):
+    version: Literal[1]
+    status: Literal["rejected", "error"]
+    reason: str = Field(min_length=1, max_length=64)
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate key")
+    return result
+
+
+def _parse_analyzer_output(result: SandboxResult) -> _NativeOk:
+    if result.timed_out:
+        raise ScannerError("Binary analysis timed out.")
+    if result.output_exceeded or len(result.stdout) > MAX_ANALYZER_STDOUT_BYTES:
+        raise ScannerError("Binary analyzer output exceeded the size limit.")
+    try:
+        parsed = json.loads(result.stdout.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        raise ScannerError("Binary analyzer returned an invalid result.") from None
+    if not isinstance(parsed, Mapping):
+        raise ScannerError("Binary analyzer returned an invalid result.")
+
+    status = parsed.get("status")
+    if status == "ok" and result.exit_code == 0:
+        try:
+            return _NativeOk.model_validate(parsed)
+        except ValidationError:
+            raise ScannerError("Binary analyzer returned an invalid result.") from None
+    if status == "rejected" and result.exit_code == _EXIT_REJECTED:
+        try:
+            failure = _NativeFailure.model_validate(parsed)
+        except ValidationError:
+            raise ScannerError("Binary analyzer returned an invalid result.") from None
+        if failure.reason in _REJECTED_REASONS:
+            raise ScannerError(f"Binary rejected by analyzer ({failure.reason}).")
+    if status == "error" and result.exit_code == _EXIT_ERROR:
+        try:
+            failure = _NativeFailure.model_validate(parsed)
+        except ValidationError:
+            raise ScannerError("Binary analyzer returned an invalid result.") from None
+        if failure.reason in _ERROR_REASONS:
+            raise ScannerError(f"Binary analysis failed ({failure.reason}).")
+    raise ScannerError("Binary analyzer returned an invalid result.")
+
+
+def _slice_location(top_format: str, sl: _SliceReport) -> str:
+    if top_format == "macho_fat":
+        return f"slice:{sl.index}:{sl.arch}"
+    return ""
+
+
+def _base_evidence(sl: _SliceReport) -> dict[str, JsonValue]:
+    return {
+        "slice_index": sl.index,
+        "format": sl.format,
+        "arch": sl.arch,
+        "bitness": sl.bitness,
+        "file_type": sl.file_type,
+    }
+
+
+def _finding(
+    *,
+    rule_id: str,
+    location: str,
+    target_value: str,
+    sl: _SliceReport,
+    extra_evidence: Mapping[str, JsonValue],
+    extra_context: Mapping[str, str] | None = None,
+) -> RawFinding:
+    context = {"target": target_value, **(extra_context or {})}
+    return RawFinding(
+        rule_id=rule_id,
+        location=location,
+        confidence=Confidence.HIGH,
+        remediation_context=context,
+        evidence=(
+            RawEvidence(
+                kind=EvidenceKind.RAW,
+                data={**_base_evidence(sl), **extra_evidence},
+            ),
+        ),
+    )
+
+
+def _check_elf(findings: list[RawFinding], sl: _SliceReport, loc: str, target: str) -> None:
+    try:
+        h = _ElfHardening.model_validate(sl.hardening)
+    except ValidationError:
+        raise ScannerError("Binary analyzer returned an invalid result.") from None
+    is_relocatable = sl.file_type == "relocatable"
+    if sl.file_type == "executable" and h.pie is False:
+        findings.append(
+            _finding(
+                rule_id="binary.hardening.no_pie",
+                location=loc,
+                target_value=target,
+                sl=sl,
+                extra_evidence={"pie": False},
+            )
+        )
+    if sl.file_type in {"executable", "shared_library"} and h.nx is False:
+        findings.append(
+            _finding(
+                rule_id="binary.hardening.no_nx",
+                location=loc,
+                target_value=target,
+                sl=sl,
+                extra_evidence={"nx": False},
+            )
+        )
+    if not is_relocatable and h.relro == "none":
+        findings.append(
+            _finding(
+                rule_id="binary.hardening.no_relro",
+                location=loc,
+                target_value=target,
+                sl=sl,
+                extra_evidence={"relro": "none"},
+            )
+        )
+    elif not is_relocatable and h.relro == "partial":
+        findings.append(
+            _finding(
+                rule_id="binary.hardening.partial_relro",
+                location=loc,
+                target_value=target,
+                sl=sl,
+                extra_evidence={"relro": "partial"},
+            )
+        )
+    if not is_relocatable and h.stack_canary is False:
+        findings.append(
+            _finding(
+                rule_id="binary.hardening.no_stack_canary",
+                location=loc,
+                target_value=target,
+                sl=sl,
+                extra_evidence={"stack_canary": False},
+            )
+        )
+    if not is_relocatable and h.fortify is False:
+        findings.append(
+            _finding(
+                rule_id="binary.hardening.no_fortify",
+                location=loc,
+                target_value=target,
+                sl=sl,
+                extra_evidence={"fortify": False},
+            )
+        )
+    if h.unsafe_rpath:
+        paths_preview = ", ".join(h.unsafe_rpath[:MAX_RPATH_CONTEXT_ITEMS])
+        findings.append(
+            _finding(
+                rule_id="binary.hardening.unsafe_rpath",
+                location=loc,
+                target_value=target,
+                sl=sl,
+                extra_evidence={
+                    "unsafe_rpath": list(h.unsafe_rpath),
+                    "rpath": list(h.rpath),
+                    "runpath": list(h.runpath),
+                },
+                extra_context={"paths": paths_preview},
+            )
+        )
+
+
+def _check_pe(findings: list[RawFinding], sl: _SliceReport, loc: str, target: str) -> None:
+    try:
+        h = _PeHardening.model_validate(sl.hardening)
+    except ValidationError:
+        raise ScannerError("Binary analyzer returned an invalid result.") from None
+    if not h.dynamic_base:
+        findings.append(
+            _finding(
+                rule_id="binary.hardening.no_dynamic_base",
+                location=loc,
+                target_value=target,
+                sl=sl,
+                extra_evidence={"dynamic_base": False},
+            )
+        )
+    if sl.bitness == _BITS_64 and h.high_entropy_va is False:
+        findings.append(
+            _finding(
+                rule_id="binary.hardening.no_high_entropy_va",
+                location=loc,
+                target_value=target,
+                sl=sl,
+                extra_evidence={"high_entropy_va": False},
+            )
+        )
+    if not h.nx_compat:
+        findings.append(
+            _finding(
+                rule_id="binary.hardening.no_nx",
+                location=loc,
+                target_value=target,
+                sl=sl,
+                extra_evidence={"nx_compat": False},
+            )
+        )
+    if not h.cfg:
+        findings.append(
+            _finding(
+                rule_id="binary.hardening.no_cfg",
+                location=loc,
+                target_value=target,
+                sl=sl,
+                extra_evidence={"cfg": False},
+            )
+        )
+    if not h.signed:
+        findings.append(
+            _finding(
+                rule_id="binary.hardening.unsigned",
+                location=loc,
+                target_value=target,
+                sl=sl,
+                extra_evidence={"signed": False},
+            )
+        )
+
+
+def _check_macho(findings: list[RawFinding], sl: _SliceReport, loc: str, target: str) -> None:
+    try:
+        h = _MachoHardening.model_validate(sl.hardening)
+    except ValidationError:
+        raise ScannerError("Binary analyzer returned an invalid result.") from None
+    if sl.file_type == "executable" and h.pie is False:
+        findings.append(
+            _finding(
+                rule_id="binary.hardening.no_pie",
+                location=loc,
+                target_value=target,
+                sl=sl,
+                extra_evidence={"pie": False},
+            )
+        )
+    if not h.signed:
+        findings.append(
+            _finding(
+                rule_id="binary.hardening.unsigned",
+                location=loc,
+                target_value=target,
+                sl=sl,
+                extra_evidence={"signed": False},
+            )
+        )
+    if not h.hardened_runtime:
+        findings.append(
+            _finding(
+                rule_id="binary.hardening.no_hardened_runtime",
+                location=loc,
+                target_value=target,
+                sl=sl,
+                extra_evidence={"hardened_runtime": False, "signed": h.signed},
+            )
+        )
+    if h.get_task_allow:
+        findings.append(
+            _finding(
+                rule_id="binary.hardening.get_task_allow",
+                location=loc,
+                target_value=target,
+                sl=sl,
+                extra_evidence={"get_task_allow": True},
+            )
+        )
+
+
+def _build_details(output: _NativeOk) -> dict[str, JsonValue]:
+    slices: list[dict[str, JsonValue]] = [sl.model_dump(mode="json") for sl in output.slices]
+    details: dict[str, JsonValue] = {"format": output.format, "slices": slices}  # type: ignore[dict-item]
+
+    def encoded_len() -> int:
+        return len(json.dumps({"binary": details}, ensure_ascii=False, allow_nan=False).encode())
+
+    while encoded_len() > MAX_ASSET_DETAILS_BYTES:
+        largest = max(
+            (sl for sl in slices if sl["libraries"]),
+            key=lambda sl: len(sl["libraries"]),  # type: ignore[arg-type]
+            default=None,
+        )
+        if largest is None:
+            # Drop hardening raw lists if still oversized without libraries
+            for sl in slices:
+                hardening = sl.get("hardening")
+                if isinstance(hardening, dict):
+                    for key in ("rpath", "runpath", "unsafe_rpath"):
+                        val = hardening.get(key)
+                        if isinstance(val, list) and val:
+                            hardening[key] = val[:5]
+            if encoded_len() <= MAX_ASSET_DETAILS_BYTES:
+                break
+            return {"format": output.format, "slices": [], "truncated": True}
+        libs = largest["libraries"]
+        if isinstance(libs, list):
+            largest["libraries"] = libs[: len(libs) // 2]
+            largest["libraries_truncated"] = True
+    return details
+
+
+@register_scanner
+class BinaryNative:
+    """Parse ELF, PE, and Mach-O metadata and exploit mitigations via LIEF in the sandbox."""
+
+    name = "binary.native"
+    asset_types = frozenset({AssetType.BINARY})
+    queue = "analysis"
+    requires_verification = False
+    timeout_seconds = 180.0
+    grant = ScannerGrant(sandbox_analyzers=frozenset({ANALYZER_NAME}))
+
+    def run(self, ctx: ScanContext, asset: AssetRef) -> ScanOutput:
+        if ctx.runtime is None or ctx.artifact_id is None:
+            raise ScannerError("Binary sandbox runtime or artifact is not configured.")
+        result = ctx.runtime.sandbox.run(ANALYZER_NAME, ctx.artifact_id)
+        output = _parse_analyzer_output(result)
+
+        findings: list[RawFinding] = []
+        for sl in output.slices:
+            loc = _slice_location(output.format, sl)
+            if sl.format == "elf":
+                _check_elf(findings, sl, loc, asset.value)
+            elif sl.format == "pe":
+                _check_pe(findings, sl, loc, asset.value)
+            else:
+                _check_macho(findings, sl, loc, asset.value)
+
+        observation = AssetObservation(
+            asset=asset,
+            details={"binary": _build_details(output)},
+            active=None,
+        )
+        return ScanOutput(findings=tuple(findings), observations=(observation,))

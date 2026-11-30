@@ -13,6 +13,7 @@ in this catalog (`src/attacksurf/domain/rules/`).
 | `dns_passive` | UI, API, CLI | `dns.discovery.ct` | `dns.resolve`, `dns.email`, `dns.takeover`, `dns.takeover.http`, `dns.dnssec`, `dns.ns`, `dns.mx`, `dns.caa`, `dns.whois`, `dns.axfr` | `1000` assets / root |
 | `web_active` | UI, API, CLI | `web.probe` | `web.components`, `web.tls`, `web.headers`, `web.cors`, `web.exposures`, `web.wordpress` | `1000` assets / root |
 | `dns_scheduled` | Scheduled rescans only (internal) | — | `dns.resolve`, `dns.email`, `dns.dnssec` | `1000` assets / root |
+| `binary_static` | Binary upload (`POST /assets/upload-binary`, internal) | — | `binary.native` | — |
 
 > [!NOTE]
 > `dns_scheduled` is absent from user-selectable `PROFILES` so scheduled rescans run read-only DNS
@@ -48,10 +49,11 @@ job status when active scans are disabled or the target is unverified.
 | `web.cors` | `url` | **Yes** (`TARGET`) | 15 s | `TARGET` HTTP (16 KiB GET, `follow_redirects=False`, allowed web ports), 4 DNS lookups | Issues one `GET` with `Origin: https://cors-probe.invalid` and flags reflected foreign `Access-Control-Allow-Origin` paired with `Access-Control-Allow-Credentials: true`. |
 | `web.exposures` | `url` | **Yes** (`TARGET`) | 120 s | `TARGET` HTTP (`GET`/`HEAD` on fixed `http_paths` allowlist + 1 soft-404 baseline, `follow_redirects=False`, allowed web ports), 40 DNS lookups | Calibrates a random soft-404 baseline and probes a fixed set of 33 sensitive/admin/API/security.txt paths with strict content validators (`HEAD`-only on backups & `/actuator/heapdump`, key names only on `.env*`, credential redaction on `.git/config`). |
 | `web.wordpress` | `url` | **Yes** (`TARGET`) | 60 s | `TARGET` HTTP (`GET` on fixed 6-path WP allowlist + 1 soft-404 baseline, `follow_redirects=False`, allowed web ports), 16 DNS lookups | Runs only when `web.probe` detects WordPress: matches core (`/feed/` / generator) and passive `?ver=` plugins/themes against local NVD intel, and checks XML-RPC, REST user enumeration (count only), `/wp-content/debug.log` (structural metadata only), and `/wp-content/uploads/` indexing. |
+| `binary.native` | `binary` | No | 180 s | Networkless sandbox analyzer `binary-native` (120 s wall time, no HTTP/DNS/TLS/RDAP grants) | Runs LIEF statically inside the isolated sandbox to extract ELF, PE, and Mach-O (incl. universal/fat) metadata, linked libraries, and exploit mitigations (PIE, NX/DEP, RELRO, stack canary, FORTIFY_SOURCE, RPATH/RUNPATH, ASLR/HIGHENTROPYVA, CFG, signatures, Hardened Runtime, `get-task-allow`). |
 
 ---
 
-## Detection Rules (54)
+## Detection Rules (67)
 
 ### DNS Records (`dns.resolve`)
 
@@ -161,6 +163,24 @@ job status when active scans are disabled or the target is unverified.
 | `web.wordpress.user_listing` | `low` | WordPress REST API publicly lists user accounts | [WordPress REST FAQ](https://developer.wordpress.org/rest-api/frequently-asked-questions/), [CWE-200](https://cwe.mitre.org/data/definitions/200.html) |
 | `web.wordpress.debug_log` | `high` | WordPress debug log file is publicly accessible | [Debugging in WordPress](https://developer.wordpress.org/advanced-administration/debug/debug-wordpress/), [CWE-532](https://cwe.mitre.org/data/definitions/532.html) |
 | `web.exposure.directory_listing` | `medium` | Web directory listing is enabled | [CWE-548](https://cwe.mitre.org/data/definitions/548.html), [OWASP WSTG-CONF-04](https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/04-Review_Old_Backup_and_Unreferenced_Files_for_Sensitive_Information) |
+
+### Binary Hardening (`binary.native`)
+
+| Rule ID | Default severity | Title | References |
+|---|---|---|---|
+| `binary.hardening.no_pie` | `low` | Binary is not compiled as Position-Independent Executable (PIE) | [OWASP MASVS](https://owasp.org/www-project-mobile-app-security/) |
+| `binary.hardening.no_nx` | `low` | Binary lacks Non-Executable Stack / DEP (NX) protection | [Executable space protection](https://en.wikipedia.org/wiki/Executable_space_protection) |
+| `binary.hardening.no_relro` | `low` | ELF binary has no RELRO protection | [Hardening ELF binaries (RELRO)](https://www.redhat.com/en/blog/hardening-elf-binaries-using-relocation-read-only-relro) |
+| `binary.hardening.partial_relro` | `info` | ELF binary has only partial RELRO protection | [Hardening ELF binaries (RELRO)](https://www.redhat.com/en/blog/hardening-elf-binaries-using-relocation-read-only-relro) |
+| `binary.hardening.no_stack_canary` | `low` | ELF binary has no stack canary protection | [GCC Instrumentation Options](https://gcc.gnu.org/onlinedocs/gcc/Instrumentation-Options.html) |
+| `binary.hardening.no_fortify` | `info` | ELF binary does not use FORTIFY_SOURCE protections | [GNU Libc Source Fortification](https://www.gnu.org/software/libc/manual/html_node/Source-Fortification.html) |
+| `binary.hardening.unsafe_rpath` | `low` | ELF binary defines an unsafe RPATH or RUNPATH | [CWE-426](https://cwe.mitre.org/data/definitions/426.html) |
+| `binary.hardening.no_dynamic_base` | `low` | PE binary does not enable ASLR (DYNAMICBASE) | [MSVC /DYNAMICBASE](https://learn.microsoft.com/en-us/cpp/build/reference/dynamicbase-use-address-space-layout-randomization) |
+| `binary.hardening.no_high_entropy_va` | `info` | 64-bit PE binary does not enable High-Entropy ASLR | [MSVC /HIGHENTROPYVA](https://learn.microsoft.com/en-us/cpp/build/reference/highentropyva-support-64-bit-aslr) |
+| `binary.hardening.no_cfg` | `info` | PE binary does not enable Control Flow Guard (CFG) | [Control Flow Guard](https://learn.microsoft.com/en-us/windows/win32/secbp/control-flow-guard) |
+| `binary.hardening.unsigned` | `info` | Binary is not digitally signed | [CWE-345](https://cwe.mitre.org/data/definitions/345.html) |
+| `binary.hardening.no_hardened_runtime` | `low` | Mach-O binary does not enable Hardened Runtime | [Apple Hardened Runtime](https://developer.apple.com/documentation/security/hardened-runtime) |
+| `binary.hardening.get_task_allow` | `low` | Mach-O binary enables `get-task-allow` entitlement | [Apple get-task-allow](https://developer.apple.com/documentation/bundleresources/entitlements/com_apple_security_get-task-allow) |
 
 ---
 
