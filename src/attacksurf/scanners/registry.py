@@ -38,6 +38,16 @@ class ScannerRegistry:
                     raise ValueError(f"{label} requires requires_verification")
                 if scanner.queue != "active":
                     raise ValueError(f"{label} must use the active queue")
+        if scanner.queue == "analysis" and (
+            scanner.grant.http is not HttpPermission.NONE
+            or scanner.grant.http_hosts
+            or scanner.grant.dns_lookups > 0
+            or scanner.grant.authoritative_dns
+            or scanner.grant.zone_transfer
+            or scanner.grant.rdap
+            or scanner.grant.tls
+        ):
+            raise ValueError("analysis scanners must not declare network grants")
         self._scanners[scanner.name] = scanner
         return scanner
 
@@ -48,13 +58,18 @@ class ScannerRegistry:
             raise ValueError(f"unknown scanner {name!r}") from None
 
     def validate(self, profile: ScanProfile) -> None:
-        for names in (profile.discover, profile.checks):
+        queues: set[str] = set()
+        for stage, names in (("discover", profile.discover), ("checks", profile.checks)):
             if len(names) != len(set(names)):
                 raise ValueError("duplicate scanner in profile stage")
             for name in names:
                 # `get` also enforces the full plugin contract (grant, asset types, timeout).
-                if self.get(name).queue not in {"passive", "active"}:
-                    raise ValueError("only passive and active scanner workers are available")
+                scanner = self.get(name)
+                if scanner.queue == "analysis" and stage == "discover":
+                    raise ValueError("analysis scanners cannot be used in discover stage")
+                queues.add(scanner.queue)
+        if "analysis" in queues and queues != {"analysis"}:
+            raise ValueError("analysis profiles cannot mix network and analysis scanners")
         if profile.max_discovered_assets is not None and profile.max_discovered_assets < 1:
             raise ValueError("max_discovered_assets must be positive")
 

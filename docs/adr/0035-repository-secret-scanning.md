@@ -2,7 +2,9 @@
 
 - Status: accepted; amends [0016](0016-analysis-sandbox.md), [0017](0017-repository-fetching.md),
   [0027](0027-finding-lifecycle-and-scan-diff.md) and
-  [0031](0031-open-analysis-queue-before-analyzers.md)
+  [0031](0031-open-analysis-queue-before-analyzers.md); amended by
+  [0036](0036-binary-static-analysis.md) (`ScopeGuard.check` admits `binary` assets for
+  networkless `analysis` scanners and `analysis.binary_static` runs in dev)
 - Date: 2026-11-29
 
 ## Context

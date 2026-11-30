@@ -108,6 +108,11 @@ def run_sandbox(
     kill; `ValueError` from the create-body builder passes through (a caller bug).
     """
     began = time.monotonic()
+    effective_wall_time = (
+        min(wall_time, float(analyzer.spec.wall_time_seconds))
+        if analyzer.spec.wall_time_seconds is not None
+        else wall_time
+    )
     body = build_create_body(analyzer, artifact_dir, runtime)
     waiter: _Waiter | None = None
     container_id: str | None = None
@@ -115,8 +120,8 @@ def run_sandbox(
     failure: Exception | None = None
     try:
         container_id = proxy.create(body)
-        waiter = _Waiter(proxy, container_id, wall_time + KILL_GRACE_SECONDS)
-        outcome = _supervise(proxy, container_id, waiter, wall_time)
+        waiter = _Waiter(proxy, container_id, effective_wall_time + KILL_GRACE_SECONDS)
+        outcome = _supervise(proxy, container_id, waiter, effective_wall_time)
     except (ProxyError, MalformedStream, OSError) as error:
         failure = error
     finally:

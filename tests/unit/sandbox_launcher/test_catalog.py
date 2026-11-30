@@ -55,8 +55,16 @@ def write_lock(tmp_path: Path, content: str) -> Path:
     return path
 
 
-def test_catalog_starts_empty() -> None:
-    assert CATALOG == ()
+def test_catalog_contains_binary_native_with_bounded_wall_time() -> None:
+    assert [spec.name for spec in CATALOG] == ["binary-native"]
+    spec = CATALOG[0]
+    assert spec.command == (
+        "/usr/local/bin/python",
+        "/opt/binary-native/analyze.py",
+        "/input/artifact",
+    )
+    assert spec.wall_time_seconds == 120
+    assert spec.limits == SandboxLimits()
 
 
 def test_the_committed_images_lock_runs_no_analyzer() -> None:
@@ -232,3 +240,9 @@ def test_spec_rejects_an_empty_command(command: tuple[str, ...]) -> None:
 def test_spec_rejects_non_string_command_items() -> None:
     with pytest.raises(ValueError, match="command"):
         AnalyzerSpec(name="echo", command=("/analyze", 3))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("bad_wall", [0, -1, True, 841])
+def test_spec_rejects_out_of_bounds_wall_time(bad_wall: object) -> None:
+    with pytest.raises(ValueError, match="wall_time_seconds"):
+        AnalyzerSpec(name="echo", command=("/analyze",), wall_time_seconds=bad_wall)  # type: ignore[arg-type]

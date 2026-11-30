@@ -6,6 +6,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
 ## [Unreleased]
 
 ### Added
+- Native binary parsing and exploit-mitigation scanner (`#102`): added the sandboxed `binary-native`
+  analyzer image (hash-pinned `lief==1.0.0`, Apache-2.0, documented in `NOTICE`), `binary.native`
+  scanner plugin (`scanners/binary/native.py`) in `WORKER_PROFILES["binary_static"]`, 13
+  `binary.hardening.*` rules (ELF PIE/NX/RELRO/canary/FORTIFY/unsafe RPATH, PE
+  DYNAMICBASE/HIGH_ENTROPY_VA/NX_COMPAT/CFG/unsigned, Mach-O PIE/unsigned/Hardened
+  Runtime/`get-task-allow`, per-slice for fat binaries), `analysis.binary_static` task +
+  `services.binary_scans.run_binary_scan` workflow (`analysis.binary_static -> passive.diff ->
+  passive.finalize`, ADR 0036), `ScopeGuard` `binary` admission for networkless `analysis` scanners, AI
+  triage/summary exclusion for `binary`/`repo` assets until `#98`, and committed ELF/PE/Mach-O
+  hardening fixtures verified under `sandbox_runtime`.
 - Sandbox runtime and isolation checks (#84): a digest-pinned fixture analyzer image, fixture
   analyzers for dev and CI only (`SANDBOX_FIXTURE_ANALYZERS`, refused in prod), end-to-end tests
   with real containers (`make sandbox-test`), a CI job that installs gVisor to run them, an image

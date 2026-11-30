@@ -243,12 +243,29 @@ class ScopeGuard(ScannerGate):
             if port not in allowed:
                 raise ScopeError("The URL port is outside the scanner's allowed web ports.")
             del host
+        elif asset.type is AssetType.BINARY:
+            grant = scanner.grant
+            has_network = (
+                grant.http is not HttpPermission.NONE
+                or bool(grant.http_hosts)
+                or grant.dns_lookups > 0
+                or grant.authoritative_dns
+                or grant.zone_transfer
+                or grant.rdap
+                or grant.tls
+            )
+            if scanner.queue != "analysis" or has_network:
+                raise ScopePolicyError(
+                    "Binary assets may only be scanned by network-isolated analysis scanners."
+                )
         else:
             raise ScopeError("This asset type can't be scanned over the network.")
 
     def _target_host(self, asset: AssetRef) -> str:
         if asset.type is AssetType.URL:
             return self._check_host(request_host(asset.value))
+        if asset.type is AssetType.BINARY:
+            return asset.value
         return asset.value
 
     def _check_host(self, host: str) -> str:

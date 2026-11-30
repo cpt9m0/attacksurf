@@ -541,7 +541,7 @@ flowchart LR
 | `ai` | LLM calls: connection tests, triage runs, exposure summaries (one call per job) | monthly token budget per org; never fails a scan |
 | `fetch` *(later)* | git smart-HTTP fetches | egress to allowlisted forges through ScopeGuard; no access to `sandbox-launcher`; never parses repository content (ADR 0017) |
 | `active` | verified active checks (`dns.takeover.http`, `dns.axfr`, upcoming website checks) | dedicated `worker-active` on isolated `active-egress` network, per-`(org, host)` Redis rate/concurrency limits, identifying `User-Agent`, gated by `ACTIVE_SCANS_ENABLED` (`false` default; #70, ADR 0033) |
-| `analysis` *(dev only until #92)* | code/binary analysis (`sandbox_proxy/`, `sandbox_launcher/`, the `sandbox_tools/` archive extractor and binary format detector, and the worker-side client `infra/sandbox.py` are implemented; the dev `worker-analysis` consumes the queue but no `analysis.*` task is registered until #87/#101, so it drops what it receives; no analyzer image exists, `sandbox-images.lock` is empty; prod runs none of it) | worker never parses artifacts; `sandbox-launcher` runs each job in a fresh gVisor container: no network, no credentials, read-only input, CPU/memory/pids/time/disk limits (ADR 0016) |
+| `analysis` *(dev only until #92)* | code/binary analysis (`sandbox_proxy/`, `sandbox_launcher/`, `sandbox_tools/`, `infra/sandbox.py`, the `binary-native` LIEF image, and `analysis.binary_static` / `binary.native` are implemented; `analysis.code_scan` is not registered until #212; `sandbox-images.lock` stays empty and prod runs none of it until #215) | worker never parses artifacts; `sandbox-launcher` runs each job in a fresh gVisor container: no network, no credentials, read-only input, CPU/memory/pids/time/disk limits (ADR 0016) |
 
 - `infra/queue.py`: `create_celery(settings)` (Redis broker + result backend from `REDIS_URL`,
   JSON only, `acks_late` + `reject_on_worker_lost`, prefetch 1, results ignored unless a
@@ -610,11 +610,15 @@ Server-rendered Jinja templates + HTMX for partial updates (polling for job prog
   size still fits the org quota (`services.artifacts.check_quota`, so a refusal leaves no
   asset), upserts
   the binary asset `sha256:<digest>` with `details["upload"] = {filename, format_hint}`, then
-  stores the `Artifact` (deleted again if its digest differs from the asset's) and queues a
-  `Scan` with profile `binary_static` (`BINARY_STATIC_PROFILE`, not in `PROFILES`) and the job
-  `analysis.binary_static`, audited as `binary.uploaded`. The hint is only a guess: the real
-  format is decided in the sandbox by `sandbox_tools.detect`. Like the `code` scan it stays
-  `queued` until #101.
+  stores the `Artifact` (deleted again if its digest differs from the asset's) and queues the
+  `binary_static` (`BINARY_STATIC_PROFILE`, in `WORKER_PROFILES` only) workflow
+  `analysis.binary_static → passive.diff → passive.finalize` (with `passive.fail_scan` on error),
+  audited as `binary.uploaded`. `analysis.binary_static` (`services.binary_scans.run_binary_scan`)
+  verifies tenant/asset/kind ownership, stages the plaintext briefly for `binary-native` (LIEF in
+  the sandbox), persists `Asset.details["binary"]` and `binary.hardening.*` findings atomically,
+  unstages in `finally`, and deletes the artifact when `ARTIFACT_RETENTION_HOURS=0` (#102,
+  ADR 0036).
+  Binary findings and scans are excluded from AI triage/summaries until #98/#109/#110.
 - Scans UI (#21): `GET /scans` lists scans with `root`/`status` filters and a start form over
   the org's active roots; `POST /scans` queues `dns_passive` for any org member (PRG with
   flashes; a duplicate start redirects to the running scan); `GET /scans/<id>` shows the scan

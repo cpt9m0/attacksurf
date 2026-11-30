@@ -171,3 +171,8 @@ def test_production_redis_bounds_memory(services: dict[str, Any]) -> None:
     redis_entrypoint = " ".join(services["redis"]["entrypoint"])
     assert "--maxmemory 192mb" in redis_entrypoint
     assert "--maxmemory-policy noeviction" in redis_entrypoint
+
+
+def test_production_runs_no_sandbox_or_analysis_worker(services: dict[str, Any]) -> None:
+    assert "worker-analysis" not in services
+    assert not [name for name in services if name.startswith("sandbox-")]

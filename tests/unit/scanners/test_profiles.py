@@ -2,6 +2,7 @@
 analysis scanner."""
 
 from attacksurf.domain.scope import HttpPermission
+from attacksurf.scanners.binary import native as _binary_native  # noqa: F401
 from attacksurf.scanners.dns import axfr as _axfr  # noqa: F401
 from attacksurf.scanners.dns import caa as _caa  # noqa: F401
 from attacksurf.scanners.dns import discovery as _discovery  # noqa: F401
@@ -13,7 +14,12 @@ from attacksurf.scanners.dns import resolve as _resolve  # noqa: F401
 from attacksurf.scanners.dns import takeover as _takeover  # noqa: F401
 from attacksurf.scanners.dns import takeover_http as _takeover_http  # noqa: F401
 from attacksurf.scanners.dns import whois as _whois  # noqa: F401
-from attacksurf.scanners.profiles import MAX_DISCOVERED_ASSETS, PROFILES, WORKER_PROFILES
+from attacksurf.scanners.profiles import (
+    BINARY_STATIC_PROFILE,
+    MAX_DISCOVERED_ASSETS,
+    PROFILES,
+    WORKER_PROFILES,
+)
 from attacksurf.scanners.registry import registry
 from attacksurf.scanners.web import components as _web_components  # noqa: F401
 from attacksurf.scanners.web import exposures as _web_exposures  # noqa: F401
@@ -111,6 +117,20 @@ def test_scheduled_profile_is_dns_only_and_not_public() -> None:
         assert not scanner.grant.zone_transfer
         assert not scanner.grant.sandbox_analyzers
         assert not scanner.grant.rdap
+
+
+def test_binary_static_profile_is_analysis_only_and_not_public() -> None:
+    profile = WORKER_PROFILES[BINARY_STATIC_PROFILE]
+
+    registry.validate(profile)
+    assert BINARY_STATIC_PROFILE not in PROFILES
+    assert not profile.discover
+    assert profile.checks == ("binary.native",)
+    scanner = registry.get("binary.native")
+    assert scanner.queue == "analysis"
+    assert scanner.grant.http is HttpPermission.NONE
+    assert scanner.grant.dns_lookups == 0
+    assert scanner.grant.sandbox_analyzers == frozenset({"binary-native"})
 
 
 def test_no_profile_selects_an_analysis_scanner() -> None:

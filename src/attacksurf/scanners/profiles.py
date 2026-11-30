@@ -54,4 +54,8 @@ WORKER_PROFILES = PROFILES | {
         # cap as `dns_passive`: None would disable it in `persist_scan_output`.
         max_discovered_assets=MAX_DISCOVERED_ASSETS,
     ),
+    BINARY_STATIC_PROFILE: ScanProfile(
+        name=BINARY_STATIC_PROFILE,
+        checks=("binary.native",),
+    ),
 }

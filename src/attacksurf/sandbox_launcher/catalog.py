@@ -15,6 +15,7 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 
 ANALYZER_NAME = re.compile(r"[a-z][a-z0-9-]{0,62}")
+MAX_WALL_TIME_SECONDS = 840
 
 _DIGEST = re.compile(r"([^@\s:]+(:\d+)?(/[^@\s:]+)*@)?sha256:[0-9a-f]{64}")
 
@@ -59,6 +60,7 @@ class AnalyzerSpec:
     name: str
     command: tuple[str, ...]
     limits: SandboxLimits = SandboxLimits()
+    wall_time_seconds: int | None = None
 
     def __post_init__(self) -> None:
         if not ANALYZER_NAME.fullmatch(self.name):
@@ -66,6 +68,12 @@ class AnalyzerSpec:
         command = self.command
         if not command or not all(isinstance(item, str) and item for item in command):
             raise ValueError("analyzer command must be a non-empty list of non-empty strings")
+        if self.wall_time_seconds is not None and (
+            isinstance(self.wall_time_seconds, bool)
+            or not isinstance(self.wall_time_seconds, int)
+            or not 0 < self.wall_time_seconds <= MAX_WALL_TIME_SECONDS
+        ):
+            raise ValueError("wall_time_seconds is out of bounds")
 
 
 @dataclass(frozen=True)
@@ -76,8 +84,13 @@ class Analyzer:
     image: str
 
 
-# Empty until an analyzer ships (#92 onward).
-CATALOG: tuple[AnalyzerSpec, ...] = ()
+CATALOG: tuple[AnalyzerSpec, ...] = (
+    AnalyzerSpec(
+        name="binary-native",
+        command=("/usr/local/bin/python", "/opt/binary-native/analyze.py", "/input/artifact"),
+        wall_time_seconds=120,
+    ),
+)
 
 # Test-only analyzers for the sandbox runtime tests (ADR 0016): one harmless image, one fixed
 # command per behavior it can show. They are never part of `CATALOG`; `__main__.select_specs` adds

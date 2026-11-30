@@ -114,8 +114,19 @@ def test_profiles_reject_duplicate_scanners_and_unconsumed_queues() -> None:
         queue = "analysis"
 
     registry.register(AnalysisScanner)
-    with pytest.raises(ValueError, match="only passive and active"):
-        registry.validate(ScanProfile("test", checks=(AnalysisScanner.name,)))
+    registry.validate(ScanProfile("test", checks=(AnalysisScanner.name,)))
+    with pytest.raises(ValueError, match="discover stage"):
+        registry.validate(ScanProfile("test", discover=(AnalysisScanner.name,)))
+    with pytest.raises(ValueError, match="mix network and analysis"):
+        registry.validate(ScanProfile("test", checks=(EmptyScanner.name, AnalysisScanner.name)))
+
+    class NetworkAnalysisScanner(EmptyScanner):
+        name = "test.network_analysis"
+        queue = "analysis"
+        grant = ScannerGrant(dns_lookups=1)
+
+    with pytest.raises(ValueError, match="network grants"):
+        registry.register(NetworkAnalysisScanner)
 
     with pytest.raises(ValueError, match="max_discovered_assets"):
         registry.validate(ScanProfile("test", checks=(EmptyScanner.name,), max_discovered_assets=0))

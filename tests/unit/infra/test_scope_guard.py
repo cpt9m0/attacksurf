@@ -365,6 +365,48 @@ def test_non_network_asset_types_are_rejected() -> None:
         )
 
 
+def test_binary_asset_allowed_for_network_isolated_analysis_scanner() -> None:
+    binary_scanner = scanner(
+        asset_types=frozenset({AssetType.BINARY}),
+        queue="analysis",
+        grant=ScannerGrant(sandbox_analyzers=frozenset({"binary-native"})),
+    )
+    runtime = make_guard()[0].check(
+        context(), target("sha256:" + "a" * 64, AssetType.BINARY), binary_scanner
+    )
+    assert runtime is not None
+
+
+@pytest.mark.parametrize(
+    ("queue_name", "grant"),
+    [
+        ("passive", ScannerGrant()),
+        ("active", ScannerGrant()),
+        ("analysis", ScannerGrant(dns_lookups=1)),
+        (
+            "analysis",
+            ScannerGrant(
+                http=HttpPermission.SERVICES, http_hosts=frozenset({"crt.sh"}), dns_lookups=1
+            ),
+        ),
+        ("analysis", ScannerGrant(rdap=True, dns_lookups=2)),
+        ("analysis", ScannerGrant(authoritative_dns=True, dns_lookups=3)),
+    ],
+)
+def test_binary_asset_rejects_non_analysis_or_network_grants(
+    queue_name: str, grant: ScannerGrant
+) -> None:
+    bad_scanner = scanner(
+        asset_types=frozenset({AssetType.BINARY}),
+        queue=queue_name,
+        grant=grant,
+    )
+    with pytest.raises(ScopePolicyError, match="network-isolated analysis"):
+        make_guard()[0].check(
+            context(), target("sha256:" + "a" * 64, AssetType.BINARY), bad_scanner
+        )
+
+
 def test_services_grant_is_planned_without_network_io() -> None:
     dns = StubDns()
     scope, _ = make_guard(dns=dns)

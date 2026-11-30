@@ -12,7 +12,8 @@ import pytest
 from structlog.testing import capture_logs
 
 from attacksurf.config import SANDBOX_MAX_WALL_TIME_SECONDS
-from attacksurf.sandbox_launcher.catalog import Analyzer
+from attacksurf.sandbox_launcher import runner as runner_mod
+from attacksurf.sandbox_launcher.catalog import Analyzer, AnalyzerSpec
 from attacksurf.sandbox_launcher.proxy import CONTROL_TIMEOUT_SECONDS, ProxyClient, ProxyError
 from attacksurf.sandbox_launcher.runner import (
     KILL_GRACE_SECONDS,
@@ -408,3 +409,25 @@ def test_outcome_repr_hides_stdout() -> None:
     outcome = RunOutcome(0, MARKER, False, False)
 
     assert MARKER.decode() not in repr(outcome)
+
+
+def test_run_clamps_wall_time_to_analyzer_spec(
+    client: ProxyClient, docker: FakeDocker, artifact_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen_timeouts: list[float] = []
+    orig_waiter = runner_mod._Waiter
+
+    def spy_waiter(proxy: Any, container_id: str, timeout: float) -> Any:
+        seen_timeouts.append(timeout)
+        return orig_waiter(proxy, container_id, timeout)
+
+    monkeypatch.setattr(runner_mod, "_Waiter", spy_waiter)
+    docker.run = FakeRun(chunks=[frame(1, b"ok")])
+    tool = Analyzer(
+        AnalyzerSpec(name="echo", command=("/analyze", "/input"), wall_time_seconds=12),
+        analyzer().image,
+    )
+
+    run(client, artifact_dir, tool=tool, wall_time=60.0)
+
+    assert seen_timeouts == [12.0 + KILL_GRACE_SECONDS]

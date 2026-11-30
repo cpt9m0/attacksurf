@@ -151,8 +151,7 @@ services:
       <<: *worker-health
       test: ["CMD-SHELL", "celery -A attacksurf.workers.app inspect ping -d active@$$HOSTNAME --timeout 5"]
   # Opt-in (`sandbox` profile). Consumes `analysis` (ADR 0031) and is the only app service that
-  # knows the launcher. Until #87/#101 register the analysis tasks, Celery drops the upload jobs
-  # it receives and their rows stay `queued`.
+  # knows the launcher. Runs `analysis.binary_static` (#102); `analysis.code_scan` waits for #212.
   worker-analysis:
     <<: *worker
     profiles: [sandbox]

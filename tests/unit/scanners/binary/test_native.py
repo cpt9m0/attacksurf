@@ -1,0 +1,453 @@
+"""Unit tests for the `binary.native` scanner plugin (#102)."""
+
+import json
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from tests.unit.infra.test_scope_guard import StubDns, StubHttp
+
+from attacksurf.domain.assets import AssetType
+from attacksurf.domain.net import ScannerRuntime
+from attacksurf.domain.sandbox import SandboxResult
+from attacksurf.domain.scanners import (
+    MAX_ASSET_DETAILS_BYTES,
+    MAX_EVIDENCE_BYTES,
+    AssetRef,
+    ScanContext,
+    ScannerError,
+)
+from attacksurf.scanners.binary.native import BinaryNative
+
+SHA256_VAL = "sha256:" + "a" * 64
+
+
+class FakeSandboxRunner:
+    def __init__(self, result: SandboxResult) -> None:
+        self.result = result
+        self.calls: list[tuple[str, object]] = []
+
+    def run(self, analyzer: str, artifact_id: object) -> SandboxResult:
+        self.calls.append((analyzer, artifact_id))
+        return self.result
+
+
+def _ctx(result: SandboxResult | None = None, *, with_artifact: bool = True) -> ScanContext:
+    sandbox = FakeSandboxRunner(result or SandboxResult(0, b"{}"))
+    runtime = ScannerRuntime(dns=StubDns(), http=StubHttp(), sandbox=sandbox)  # type: ignore[arg-type]
+    return ScanContext(
+        org_id=uuid4(),
+        scan_id=uuid4(),
+        root_asset=AssetRef(type=AssetType.BINARY, value=SHA256_VAL),
+        profile="binary_static",
+        runtime=runtime,
+        artifact_id=uuid4() if with_artifact else None,
+    )
+
+
+def _ok_payload(fmt: str, slices: list[dict[str, Any]]) -> bytes:
+    return json.dumps({"version": 1, "status": "ok", "format": fmt, "slices": slices}).encode()
+
+
+def _elf_slice(
+    *,
+    file_type: str = "executable",
+    pie: bool | None = True,
+    nx: bool = True,
+    relro: str | None = "full",
+    stack_canary: bool | None = True,
+    fortify: bool | None = True,
+    rpath: list[str] | None = None,
+    runpath: list[str] | None = None,
+    unsafe_rpath: list[str] | None = None,
+    libraries: list[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "index": 0,
+        "format": "elf",
+        "arch": "x86_64",
+        "bitness": 64,
+        "endianness": "little",
+        "file_type": file_type,
+        "soname": None,
+        "libraries": libraries or ["libc.so.6"],
+        "libraries_truncated": False,
+        "stripped": True,
+        "signed": False,
+        "hardening": {
+            "pie": pie,
+            "nx": nx,
+            "relro": relro,
+            "stack_canary": stack_canary,
+            "fortify": fortify,
+            "rpath": rpath or [],
+            "runpath": unsafe_rpath or [] if runpath is None else runpath,
+            "unsafe_rpath": unsafe_rpath or [],
+        },
+    }
+
+
+def _pe_slice(
+    *,
+    bitness: int = 64,
+    dynamic_base: bool = True,
+    high_entropy_va: bool | None = True,
+    nx_compat: bool = True,
+    cfg: bool = True,
+    signed: bool = True,
+) -> dict[str, Any]:
+    return {
+        "index": 0,
+        "format": "pe",
+        "arch": "x86_64" if bitness == 64 else "x86",
+        "bitness": bitness,
+        "endianness": "little",
+        "file_type": "executable",
+        "soname": None,
+        "libraries": [],
+        "libraries_truncated": False,
+        "stripped": True,
+        "signed": signed,
+        "hardening": {
+            "dynamic_base": dynamic_base,
+            "high_entropy_va": high_entropy_va,
+            "nx_compat": nx_compat,
+            "cfg": cfg,
+            "signed": signed,
+        },
+    }
+
+
+def _macho_slice(
+    *,
+    index: int = 0,
+    arch: str = "arm64",
+    file_type: str = "executable",
+    pie: bool | None = True,
+    signed: bool = True,
+    hardened_runtime: bool = True,
+    get_task_allow: bool = False,
+) -> dict[str, Any]:
+    return {
+        "index": index,
+        "format": "macho",
+        "arch": arch,
+        "bitness": 64,
+        "endianness": "little",
+        "file_type": file_type,
+        "soname": None,
+        "libraries": [],
+        "libraries_truncated": False,
+        "stripped": True,
+        "signed": signed,
+        "hardening": {
+            "pie": pie,
+            "signed": signed,
+            "hardened_runtime": hardened_runtime,
+            "get_task_allow": get_task_allow,
+        },
+    }
+
+
+def test_elf_hardened_produces_zero_findings_and_metadata_observation() -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    out = BinaryNative().run(_ctx(SandboxResult(0, _ok_payload("elf", [_elf_slice()]))), asset)
+
+    assert out.findings == ()
+    assert len(out.observations) == 1
+    assert out.observations[0].details["binary"]["format"] == "elf"  # type: ignore[index]
+
+
+def test_elf_unhardened_emits_all_expected_findings() -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    sl = _elf_slice(
+        pie=False,
+        nx=False,
+        relro="none",
+        stack_canary=False,
+        fortify=False,
+        unsafe_rpath=[".", "/tmp/evil"],  # noqa: S108
+    )
+    out = BinaryNative().run(_ctx(SandboxResult(0, _ok_payload("elf", [sl]))), asset)
+
+    assert {f.rule_id for f in out.findings} == {
+        "binary.hardening.no_pie",
+        "binary.hardening.no_nx",
+        "binary.hardening.no_relro",
+        "binary.hardening.no_stack_canary",
+        "binary.hardening.no_fortify",
+        "binary.hardening.unsafe_rpath",
+    }
+    assert all(f.location == "" for f in out.findings)
+
+
+def test_elf_partial_relro_static_and_relocatable_edge_cases() -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    partial = BinaryNative().run(
+        _ctx(SandboxResult(0, _ok_payload("elf", [_elf_slice(relro="partial")]))), asset
+    )
+    assert [f.rule_id for f in partial.findings] == ["binary.hardening.partial_relro"]
+
+    static_elf = BinaryNative().run(
+        _ctx(
+            SandboxResult(
+                0, _ok_payload("elf", [_elf_slice(relro=None, stack_canary=None, fortify=None)])
+            )
+        ),
+        asset,
+    )
+    assert static_elf.findings == ()
+
+    relocatable = BinaryNative().run(
+        _ctx(
+            SandboxResult(
+                0,
+                _ok_payload(
+                    "elf",
+                    [
+                        _elf_slice(
+                            file_type="relocatable",
+                            pie=False,
+                            nx=False,
+                            relro="none",
+                            stack_canary=False,
+                            fortify=False,
+                        )
+                    ],
+                ),
+            )
+        ),
+        asset,
+    )
+    assert relocatable.findings == ()
+
+
+def test_pe_hardened_and_unhardened_64_vs_32() -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    assert (
+        BinaryNative().run(_ctx(SandboxResult(0, _ok_payload("pe", [_pe_slice()]))), asset).findings
+        == ()
+    )
+
+    unhardened64 = BinaryNative().run(
+        _ctx(
+            SandboxResult(
+                0,
+                _ok_payload(
+                    "pe",
+                    [
+                        _pe_slice(
+                            bitness=64,
+                            dynamic_base=False,
+                            high_entropy_va=False,
+                            nx_compat=False,
+                            cfg=False,
+                            signed=False,
+                        )
+                    ],
+                ),
+            )
+        ),
+        asset,
+    )
+    assert {f.rule_id for f in unhardened64.findings} == {
+        "binary.hardening.no_dynamic_base",
+        "binary.hardening.no_high_entropy_va",
+        "binary.hardening.no_nx",
+        "binary.hardening.no_cfg",
+        "binary.hardening.unsigned",
+    }
+
+    unhardened32 = BinaryNative().run(
+        _ctx(
+            SandboxResult(
+                0,
+                _ok_payload(
+                    "pe",
+                    [
+                        _pe_slice(
+                            bitness=32,
+                            dynamic_base=False,
+                            high_entropy_va=None,
+                            nx_compat=False,
+                            cfg=False,
+                            signed=False,
+                        )
+                    ],
+                ),
+            )
+        ),
+        asset,
+    )
+    assert {f.rule_id for f in unhardened32.findings} == {
+        "binary.hardening.no_dynamic_base",
+        "binary.hardening.no_nx",
+        "binary.hardening.no_cfg",
+        "binary.hardening.unsigned",
+    }
+
+
+def test_macho_fat_mixed_slices_use_per_slice_locations() -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    slices = [
+        _macho_slice(index=0, arch="x86_64", pie=False, signed=False, hardened_runtime=False),
+        _macho_slice(index=1, arch="arm64", pie=True, signed=True, hardened_runtime=True),
+    ]
+    out = BinaryNative().run(_ctx(SandboxResult(0, _ok_payload("macho_fat", slices))), asset)
+
+    assert {(f.location, f.rule_id) for f in out.findings} == {
+        ("slice:0:x86_64", "binary.hardening.no_pie"),
+        ("slice:0:x86_64", "binary.hardening.unsigned"),
+        ("slice:0:x86_64", "binary.hardening.no_hardened_runtime"),
+    }
+
+
+def test_macho_debug_and_dylib() -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    debug = BinaryNative().run(
+        _ctx(
+            SandboxResult(
+                0,
+                _ok_payload("macho", [_macho_slice(hardened_runtime=False, get_task_allow=True)]),
+            )
+        ),
+        asset,
+    )
+    assert {f.rule_id for f in debug.findings} == {
+        "binary.hardening.no_hardened_runtime",
+        "binary.hardening.get_task_allow",
+    }
+
+    dylib = BinaryNative().run(
+        _ctx(SandboxResult(0, _ok_payload("macho", [_macho_slice(file_type="dylib", pie=False)]))),
+        asset,
+    )
+    assert dylib.findings == ()
+
+
+def test_apk_and_ipa_are_accepted_with_empty_slices() -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    out = BinaryNative().run(_ctx(SandboxResult(0, _ok_payload("apk", []))), asset)
+    assert out.findings == ()
+    assert out.observations[0].details == {"binary": {"format": "apk", "slices": []}}
+
+
+def test_large_library_list_is_trimmed_to_fit_observation_cap() -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    libs = [f"libexample_{i:03d}_" + ("x" * 120) + ".so.1" for i in range(200)]
+    out = BinaryNative().run(
+        _ctx(SandboxResult(0, _ok_payload("elf", [_elf_slice(libraries=libs)]))), asset
+    )
+    encoded = json.dumps(out.observations[0].details).encode("utf-8")
+    assert len(encoded) <= MAX_ASSET_DETAILS_BYTES
+    binary_details = out.observations[0].details["binary"]
+    assert isinstance(binary_details, dict)
+    slices = binary_details["slices"]
+    assert isinstance(slices, list)
+    assert isinstance(slices[0], dict)
+    assert slices[0]["libraries_truncated"] is True
+
+
+def test_missing_runtime_or_artifact_raises_scanner_error() -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    with pytest.raises(ScannerError, match="not configured"):
+        BinaryNative().run(_ctx(with_artifact=False), asset)
+
+
+@pytest.mark.parametrize(
+    ("result", "match"),
+    [
+        (SandboxResult(None, b"", timed_out=True), "timed out"),
+        (SandboxResult(None, b"", output_exceeded=True), "size limit"),
+        (SandboxResult(0, b"x" * (1024 * 1024 + 1)), "size limit"),
+        (SandboxResult(0, b"not json"), "invalid result"),
+        (SandboxResult(0, b'{"a": 1, "a": 2}'), "invalid result"),
+        (SandboxResult(0, b'{"version": 1, "status": "ok", "format": "elf"}'), "invalid result"),
+        (SandboxResult(0, _ok_payload("elf", [])), "invalid result"),
+        (SandboxResult(0, _ok_payload("pe", [_elf_slice()])), "invalid result"),
+        (SandboxResult(0, _ok_payload("apk", [_elf_slice()])), "invalid result"),
+        (SandboxResult(0, _ok_payload("macho_fat", [_elf_slice()])), "invalid result"),
+        (
+            SandboxResult(
+                3,
+                json.dumps(
+                    {"version": 1, "status": "rejected", "reason": "corrupt_binary"}
+                ).encode(),
+            ),
+            "rejected.*corrupt_binary",
+        ),
+        (
+            SandboxResult(
+                4, json.dumps({"version": 1, "status": "error", "reason": "parse_error"}).encode()
+            ),
+            "failed.*parse_error",
+        ),
+        (
+            SandboxResult(
+                0,
+                json.dumps(
+                    {"version": 1, "status": "rejected", "reason": "corrupt_binary"}
+                ).encode(),
+            ),
+            "invalid result",
+        ),
+        (
+            SandboxResult(
+                3,
+                json.dumps({"version": 1, "status": "rejected", "reason": "unknown_code"}).encode(),
+            ),
+            "invalid result",
+        ),
+    ],
+)
+def test_invalid_or_failed_sandbox_results_raise_fixed_scanner_errors(
+    result: SandboxResult, match: str
+) -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    with pytest.raises(ScannerError, match=match):
+        BinaryNative().run(_ctx(result), asset)
+
+
+def test_multibyte_unicode_rpaths_are_bounded_to_evidence_limit() -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    long_unicode_paths = [f"./{i:02d}/" + ("\u4e2d" * 243) for i in range(50)]
+    out = BinaryNative().run(
+        _ctx(
+            SandboxResult(
+                0,
+                _ok_payload(
+                    "elf",
+                    [
+                        _elf_slice(
+                            pie=False,
+                            rpath=long_unicode_paths,
+                            runpath=long_unicode_paths,
+                            unsafe_rpath=long_unicode_paths,
+                        )
+                    ],
+                ),
+            )
+        ),
+        asset,
+    )
+
+    by_rule = {f.rule_id: f for f in out.findings}
+    assert {"binary.hardening.no_pie", "binary.hardening.unsafe_rpath"} <= set(by_rule)
+    rpath_data = by_rule["binary.hardening.unsafe_rpath"].evidence[0].data
+    assert (
+        len(json.dumps(rpath_data, ensure_ascii=False, allow_nan=False).encode())
+        <= MAX_EVIDENCE_BYTES
+    )
+    assert rpath_data["truncated"] is True
+    assert rpath_data["unsafe_rpath"]
+
+    small = BinaryNative().run(
+        _ctx(
+            SandboxResult(
+                0,
+                _ok_payload("elf", [_elf_slice(rpath=["/opt/lib"], unsafe_rpath=["."])]),
+            )
+        ),
+        asset,
+    )
+    assert "truncated" not in small.findings[0].evidence[0].data

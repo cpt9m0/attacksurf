@@ -1,0 +1,5 @@
+# Pinned binary wheel hashes for lief==1.0.0 (Apache-2.0, zero runtime deps).
+# Verified against PyPI JSON API (lief 1.0.0 released 2026-07-12).
+lief==1.0.0 \
+    --hash=sha256:41ff868f5328fc8e5237a9e1f4718590e0ee9180c1422b3e4948b7116ba4517c \
+    --hash=sha256:a9e4b9e165bde0163624e159c8c7a096e3d6f671371c70d008baac7ac1f04f0d

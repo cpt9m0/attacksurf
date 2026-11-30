@@ -9,6 +9,7 @@ from celery.signals import beat_init, setup_logging, worker_init, worker_process
 from attacksurf.infra.logging import configure_logging
 from attacksurf.infra.queue import celery_config
 from attacksurf.infra.sentry import init_sentry
+from attacksurf.scanners.binary import native as _binary_native  # noqa: F401
 from attacksurf.scanners.dns import axfr as _dns_axfr  # noqa: F401
 from attacksurf.scanners.dns import caa as _dns_caa  # noqa: F401
 
@@ -32,6 +33,7 @@ from attacksurf.workers import runtime
 
 TASK_MODULES = (
     "attacksurf.workers.tasks.ai",
+    "attacksurf.workers.tasks.analysis",
     "attacksurf.workers.tasks.notifications",
     "attacksurf.workers.tasks.system",
     "attacksurf.workers.tasks.pipeline",

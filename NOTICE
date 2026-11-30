@@ -1,0 +1,9 @@
+attacksurf
+Copyright (C) 2026 attacksurf contributors
+Licensed under the GNU Affero General Public License v3.0 or later (LICENSE).
+
+This project's sandbox analyzer images bundle third-party components under their
+respective open-source licenses:
+
+- LIEF 1.0.0 (https://github.com/lief-project/LIEF)
+  License: Apache-2.0 (bundled in `binary-native` at `/usr/share/licenses/lief/LICENSE`)

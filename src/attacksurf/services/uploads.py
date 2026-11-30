@@ -4,7 +4,7 @@ display, and the stored artifact with its queued analysis scan."""
 import re
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import IO, Any
+from typing import IO, Any, cast
 from uuid import UUID
 
 import structlog
@@ -18,7 +18,7 @@ from attacksurf.domain.artifacts import (
     ArtifactStore,
 )
 from attacksurf.domain.ids import uuid7
-from attacksurf.domain.jobs import TaskQueue
+from attacksurf.domain.jobs import JobTask, PipelineQueue, TaskQueue, WorkflowQueue
 from attacksurf.domain.scans import ScanNotQueued, ScanStatus, ScanTrigger
 from attacksurf.infra.db.models import Scan
 from attacksurf.services import jobs
@@ -40,14 +40,15 @@ class AssetUpload:
 
 @dataclass(frozen=True)
 class AnalysisRequest:
-    """Which scan an upload asks for. In dev the opt-in `worker-analysis` consumes the queue but
-    has no analysis tasks until #87/#101; prod has no consumer until #92 (ADR 0031). The job
-    stays queued."""
+    """Which scan an upload asks for. Code uploads stay queued until #212 lands; binary uploads
+    queue the `analysis.binary_static -> passive.diff -> passive.finalize` pipeline (#102)."""
 
     kind: ArtifactKind
     profile: str
     task_name: str
     audit_action: str
+    scanner: str | None = None
+    pipeline: bool = False
 
 
 def display_name(filename: str) -> str:
@@ -64,7 +65,7 @@ def store_and_queue_analysis(
     session: Session,
     store: ArtifactStore,
     policy: ArtifactPolicy,
-    queue: TaskQueue,
+    queue: TaskQueue | WorkflowQueue,
     request: AnalysisRequest,
     *,
     org_id: UUID,
@@ -131,15 +132,45 @@ def store_and_queue_analysis(
             },
         )
         # Commits everything above, then sends.
-        jobs.create_job(
-            session,
-            queue,
-            org_id=org_id,
-            scan_id=scan_id,
-            stage="analysis",
-            task_name=request.task_name,
-            asset_id=asset_id,
-        )
+        if request.pipeline:
+            if not callable(getattr(queue, "enqueue_workflow", None)):
+                raise TypeError("pipeline upload requires a WorkflowQueue")
+            pipeline_queue = cast(PipelineQueue, queue)
+            analysis_job = jobs.record_job(
+                session,
+                org_id=org_id,
+                scan_id=scan_id,
+                stage="analysis",
+                scanner=request.scanner,
+                asset_id=asset_id,
+            )
+            diff_job = jobs.record_job(session, org_id=org_id, scan_id=scan_id, stage="diff")
+            finalize_job = jobs.record_job(
+                session, org_id=org_id, scan_id=scan_id, stage="finalize"
+            )
+            error_job = jobs.record_job(session, org_id=org_id, scan_id=scan_id, stage="failure")
+            jobs.enqueue_workflow(
+                session,
+                pipeline_queue,
+                (),
+                (
+                    JobTask(request.task_name, org_id, analysis_job.id),
+                    JobTask("passive.diff", org_id, diff_job.id),
+                    JobTask("passive.finalize", org_id, finalize_job.id),
+                ),
+                JobTask("passive.fail_scan", org_id, error_job.id),
+            )
+        else:
+            jobs.create_job(
+                session,
+                queue,
+                org_id=org_id,
+                scan_id=scan_id,
+                stage="analysis",
+                scanner=request.scanner,
+                task_name=request.task_name,
+                asset_id=asset_id,
+            )
     except Exception as exc:
         log.warning(
             "analysis scan not queued",
