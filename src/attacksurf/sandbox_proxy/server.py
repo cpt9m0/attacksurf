@@ -72,8 +72,9 @@ class _TrackedContainers:
             previous = load_state(state_path)
             self._strays.update(previous.strays)
             self._strays.update(previous.containers)
-            self._strays.update(previous.pending)
-            if previous.containers or previous.pending:
+            self._pending.update(previous.pending)
+            self._uncertain.update(previous.pending)
+            if previous.containers:
                 self._persist_locked()
 
     def _persist_locked(self) -> None:
@@ -268,10 +269,13 @@ class ProxyServer(ThreadingHTTPServer):
     def _sweep_unresolved(self, now: float) -> None:
         for name, deadline in self.containers.unresolved_with_deadlines():
             status = self._force_delete(name)
-            if status == HTTPStatus.NO_CONTENT or (
+            if status is None:
+                continue
+            if HTTPStatus.OK <= status < HTTPStatus.MULTIPLE_CHOICES or (
                 status == HTTPStatus.NOT_FOUND and now >= deadline
             ):
                 self.containers.release(name)
+                log.info("sandbox_proxy_unresolved_removed", name=name, status=status)
 
     def _sweep_tracked(self, now: float) -> None:
         for cid, rec in self.containers.tracked():

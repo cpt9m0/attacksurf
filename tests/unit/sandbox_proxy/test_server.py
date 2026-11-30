@@ -1048,3 +1048,89 @@ def test_client_cannot_call_container_inspect_json(proxy: int, docker: FakeDocke
 
     assert status == 403
     assert docker.calls == []
+
+
+def test_proxy_restart_retains_pending_create_names_after_startup_404_until_deadline(
+    docker: FakeDocker, tmp_path: Path
+) -> None:
+    state_file = tmp_path / "proxy-state.json"
+    pending_name = "attacksurf-" + "a" * 32
+    now = [1000.0]
+    deadline = 1500.0
+    state_file.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "containers": {},
+                "pending": {pending_name: deadline},
+                "strays": [],
+            }
+        )
+    )
+    docker.remove_status = 404
+
+    with serving(
+        make_server(
+            "127.0.0.1",
+            0,
+            _policy(),
+            str(docker.server_address),
+            state_path=state_file,
+            sweep_interval=0,
+            clock=lambda: now[0],
+        )
+    ) as srv:
+        # Startup DELETE returned 404 before deadline: name and original deadline must remain
+        # tracked in case the in-flight Docker create finishes later.
+        assert srv.containers.unresolved_with_deadlines() == ((pending_name, deadline),)
+        assert json.loads(state_file.read_text())["pending"] == {pending_name: deadline}
+
+        # Once Docker finishes creating it and returns 204, the next sweep deletes and forgets it.
+        docker.calls.clear()
+        docker.remove_status = 204
+        srv.sweep_once()
+
+        assert srv.containers.unresolved_with_deadlines() == ()
+        assert json.loads(state_file.read_text())["pending"] == {}
+        assert ("DELETE", f"/containers/{pending_name}?force=1") in [
+            (m, t) for m, t, _, _ in docker.calls
+        ]
+
+
+def test_proxy_restart_releases_pending_create_after_preserved_deadline_on_404(
+    docker: FakeDocker, tmp_path: Path
+) -> None:
+    state_file = tmp_path / "proxy-state.json"
+    pending_name = "attacksurf-" + "b" * 32
+    now = [1000.0]
+    deadline = 1100.0
+    state_file.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "containers": {},
+                "pending": {pending_name: deadline},
+                "strays": [],
+            }
+        )
+    )
+    docker.remove_status = 404
+
+    with serving(
+        make_server(
+            "127.0.0.1",
+            0,
+            _policy(),
+            str(docker.server_address),
+            state_path=state_file,
+            sweep_interval=0,
+            clock=lambda: now[0],
+        )
+    ) as srv:
+        assert srv.containers.unresolved_with_deadlines() == ((pending_name, deadline),)
+
+        now[0] = 1100.0
+        srv.sweep_once()
+
+        assert srv.containers.unresolved_with_deadlines() == ()
+        assert json.loads(state_file.read_text())["pending"] == {}
