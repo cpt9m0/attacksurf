@@ -90,6 +90,17 @@ CATALOG: tuple[AnalyzerSpec, ...] = (
         command=("/usr/local/bin/python", "/opt/binary-native/analyze.py", "/input/artifact"),
         wall_time_seconds=120,
     ),
+    AnalyzerSpec(
+        name="gitleaks",
+        command=(
+            "/usr/local/bin/python",
+            "-I",
+            "-m",
+            "attacksurf.sandbox_tools.secrets",
+            "/input/artifact",
+        ),
+        wall_time_seconds=180,
+    ),
 )
 
 # Test-only analyzers for the sandbox runtime tests (ADR 0016): one harmless image, one fixed

@@ -71,6 +71,7 @@ x-sandbox: &sandbox
     # Dev hosts rarely have gVisor; a host with `runsc` still uses it. Refused when ENV=prod.
     SANDBOX_ALLOW_RUNC: ${SANDBOX_ALLOW_RUNC:-true}
     SANDBOX_ARTIFACT_ROOT: ${SANDBOX_ARTIFACT_ROOT:-/tmp/attacksurf-sandbox}
+    SANDBOX_IMAGES_LOCK: ${SANDBOX_IMAGES_LOCK:-sandbox-images.lock}
 
 services:
   web:
@@ -151,7 +152,7 @@ services:
       <<: *worker-health
       test: ["CMD-SHELL", "celery -A attacksurf.workers.app inspect ping -d active@$$HOSTNAME --timeout 5"]
   # Opt-in (`sandbox` profile). Consumes `analysis` (ADR 0031) and is the only app service that
-  # knows the launcher. Runs `analysis.binary_static` (#102); `analysis.code_scan` waits for #212.
+  # knows the launcher. Runs `analysis.binary_static` (#102) and `analysis.code_scan` (#212).
   worker-analysis:
     <<: *worker
     profiles: [sandbox]
@@ -201,6 +202,7 @@ services:
     command: ["python", "-m", "attacksurf.sandbox_proxy"]
     volumes:
       - ./src:/app/src:ro
+      - ./.sandbox:/app/.sandbox:ro
       - /var/run/docker.sock:/var/run/docker.sock
     # The image's HEALTHCHECK probes port 5000. The proxy has no health route, so a TCP connect
     # shows it is listening without sending anything to Docker.
@@ -222,6 +224,7 @@ services:
       SANDBOX_FIXTURE_ANALYZERS: ${SANDBOX_FIXTURE_ANALYZERS:-false}
     volumes:
       - ./src:/app/src:ro
+      - ./.sandbox:/app/.sandbox:ro
       - ${SANDBOX_ARTIFACT_ROOT:-/tmp/attacksurf-sandbox}:${SANDBOX_ARTIFACT_ROOT:-/tmp/attacksurf-sandbox}:ro
     depends_on:
       sandbox-proxy:

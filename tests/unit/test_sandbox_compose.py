@@ -24,11 +24,14 @@ SANDBOX_SERVICES = (PROXY, LAUNCHER, WORKER)
 
 # Exact, so any new variable shows up as a change here. Never add the database or Redis URL or an
 # encryption key: these two services must not hold app secrets.
-PROXY_SETTINGS = frozenset({"ENV", "SANDBOX_ALLOW_RUNC", "SANDBOX_ARTIFACT_ROOT"})
+PROXY_SETTINGS = frozenset(
+    {"ENV", "SANDBOX_ALLOW_RUNC", "SANDBOX_ARTIFACT_ROOT", "SANDBOX_IMAGES_LOCK"}
+)
 LAUNCHER_SETTINGS = PROXY_SETTINGS | {"SANDBOX_FIXTURE_ANALYZERS"}
 
 DOCKER_SOCKET = "/var/run/docker.sock"
 SOURCE_TARGET = "/app/src"
+SANDBOX_LOCK_TARGET = "/app/.sandbox"
 ARTIFACT_STORE_TARGET = "/var/lib/attacksurf/artifact-store"
 
 Mount = tuple[str, str, str, bool]
@@ -96,6 +99,10 @@ def source_mount(*, read_only: bool) -> Mount:
     return ("bind", str(ROOT / "src"), SOURCE_TARGET, read_only)
 
 
+def local_lock_mount() -> Mount:
+    return ("bind", str(ROOT / ".sandbox"), SANDBOX_LOCK_TARGET, True)
+
+
 def test_only_the_sandbox_proxy_mounts_the_docker_socket(services: dict[str, Any]) -> None:
     holders = {
         name
@@ -146,7 +153,7 @@ def test_launcher_mounts_the_artifact_root_read_only_at_the_same_path(
     launcher = services[LAUNCHER]
     # The same path inside and out: Docker resolves the analyzer's bind source on the host.
     root = launcher["environment"]["SANDBOX_ARTIFACT_ROOT"]
-    expected = {source_mount(read_only=True), ("bind", root, root, True)}
+    expected = {source_mount(read_only=True), local_lock_mount(), ("bind", root, root, True)}
 
     found = mounts(launcher)
 
@@ -157,7 +164,11 @@ def test_launcher_mounts_the_artifact_root_read_only_at_the_same_path(
 
 
 def test_proxy_mounts_only_the_socket_and_read_only_source(services: dict[str, Any]) -> None:
-    expected = {source_mount(read_only=True), ("bind", DOCKER_SOCKET, DOCKER_SOCKET, False)}
+    expected = {
+        source_mount(read_only=True),
+        local_lock_mount(),
+        ("bind", DOCKER_SOCKET, DOCKER_SOCKET, False),
+    }
 
     found = mounts(services[PROXY])
 
@@ -215,3 +226,7 @@ def test_sandbox_services_publish_no_ports_and_are_opt_in(
 
     assert not publishes_ports, f"{name} must not publish host ports"
     assert profiles == ["sandbox"], f"{name} has profiles {profiles}"
+
+
+def test_committed_sandbox_images_lock_stays_empty_until_prod() -> None:
+    assert json.loads((ROOT / "sandbox-images.lock").read_text()) == {}

@@ -16,7 +16,9 @@ from attacksurf.sandbox_launcher.catalog import (
     SandboxLimits,
     load_catalog,
 )
+from attacksurf.sandbox_launcher.runner import KILL_GRACE_SECONDS
 from attacksurf.sandbox_proxy import policy
+from attacksurf.scanners.registry import MAX_TIMEOUT_SECONDS
 
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURE_DIR = ROOT / "sandbox" / "images" / "fixture"
@@ -55,16 +57,33 @@ def write_lock(tmp_path: Path, content: str) -> Path:
     return path
 
 
-def test_catalog_contains_binary_native_with_bounded_wall_time() -> None:
-    assert [spec.name for spec in CATALOG] == ["binary-native"]
-    spec = CATALOG[0]
-    assert spec.command == (
+def test_catalog_contains_binary_native_and_gitleaks_with_bounded_wall_times() -> None:
+    assert [spec.name for spec in CATALOG] == ["binary-native", "gitleaks"]
+    native = CATALOG[0]
+    assert native.command == (
         "/usr/local/bin/python",
         "/opt/binary-native/analyze.py",
         "/input/artifact",
     )
-    assert spec.wall_time_seconds == 120
-    assert spec.limits == SandboxLimits()
+    assert native.wall_time_seconds == 120
+    assert native.limits == SandboxLimits()
+
+    gitleaks = CATALOG[1]
+    assert gitleaks.command == (
+        "/usr/local/bin/python",
+        "-I",
+        "-m",
+        "attacksurf.sandbox_tools.secrets",
+        "/input/artifact",
+    )
+    assert gitleaks.wall_time_seconds == 180
+    assert gitleaks.limits == SandboxLimits()
+
+
+def test_every_catalog_wall_time_plus_grace_fits_scanner_ceiling() -> None:
+    for spec in CATALOG:
+        assert spec.wall_time_seconds is not None
+        assert spec.wall_time_seconds + KILL_GRACE_SECONDS <= MAX_TIMEOUT_SECONDS
 
 
 def test_the_committed_images_lock_runs_no_analyzer() -> None:
@@ -121,7 +140,11 @@ def test_fixture_specs_cover_every_probe_mode() -> None:
 def test_fixture_probe_path_matches_the_image() -> None:
     dockerfile = (FIXTURE_DIR / "Dockerfile").read_text()
 
-    assert re.search(rf"^COPY\s+\S+\s+probe\.py\s+{re.escape(FIXTURE_PROBE)}$", dockerfile, re.M)
+    assert re.search(
+        rf"^COPY\s+\S+\s+sandbox/images/fixture/probe\.py\s+{re.escape(FIXTURE_PROBE)}$",
+        dockerfile,
+        re.M,
+    )
 
 
 def test_load_catalog_with_no_specs_returns_nothing(tmp_path: Path) -> None:

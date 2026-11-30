@@ -7,12 +7,14 @@ on:
   pull_request:
     paths:
       - sandbox/images/**
+      - src/attacksurf/sandbox_tools/**
       - scripts/build-sandbox-images.sh
       - .github/workflows/sandbox-images.yml
   push:
     branches: [main]
     paths:
       - sandbox/images/**
+      - src/attacksurf/sandbox_tools/**
       - scripts/build-sandbox-images.sh
       - .github/workflows/sandbox-images.yml
   workflow_dispatch:

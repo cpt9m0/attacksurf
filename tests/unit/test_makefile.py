@@ -74,7 +74,9 @@ def test_make_sandbox_images_runs_the_build_script() -> None:
     )
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == ["./scripts/build-sandbox-images.sh"]
+    assert result.stdout.splitlines() == [
+        "./scripts/build-sandbox-images.sh --write-lock .sandbox/images.lock"
+    ]
 
 
 def test_make_sandbox_test_runs_only_the_runtime_tests() -> None:

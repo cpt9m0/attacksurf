@@ -1,0 +1,4 @@
+*
+!sandbox/images/binary-native/
+!sandbox/images/binary-native/**
+**/__pycache__

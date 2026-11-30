@@ -17,6 +17,7 @@ VERSION_COMMENT = re.compile(r"\s+# v\d+(\.\d+)*")
 REFUSAL_TEST = "test_launcher_refuses_to_start_in_prod_without_runsc"
 IMAGE_PATHS = [
     "sandbox/images/**",
+    "src/attacksurf/sandbox_tools/**",
     "scripts/build-sandbox-images.sh",
     ".github/workflows/sandbox-images.yml",
 ]

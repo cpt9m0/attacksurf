@@ -10,6 +10,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 # 0755, not 0644: BuildKit applies the mode to the directories it creates too, and the sandbox
 # user needs to traverse /opt/fixture.
-COPY --chmod=0755 probe.py /opt/fixture/probe.py
+COPY --chmod=0755 sandbox/images/fixture/probe.py /opt/fixture/probe.py
 # The launcher sets the same user on every run; this is the fallback for a run by hand.
 USER 65532:65532

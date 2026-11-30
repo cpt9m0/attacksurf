@@ -15,4 +15,5 @@ htmlcov/
 dist/
 .claude/settings.local.json
 .import_linter_cache/
+.sandbox/
 screenshots/
