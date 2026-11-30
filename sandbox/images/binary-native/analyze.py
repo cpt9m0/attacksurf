@@ -23,6 +23,12 @@ from typing import Any, BinaryIO
 
 import lief
 
+_ANALYZER_DIR = str(Path(__file__).resolve().parent)
+if _ANALYZER_DIR not in sys.path:
+    sys.path.insert(0, _ANALYZER_DIR)
+
+import signatures  # noqa: E402
+
 lief.logging.disable()
 
 VERSION = 1
@@ -336,7 +342,7 @@ def _elf_file_type(binary: lief.ELF.Binary) -> str:
     return "unknown"
 
 
-def _elf_slice(binary: lief.ELF.Binary) -> dict[str, Any]:
+def _elf_slice(binary: lief.ELF.Binary) -> tuple[dict[str, Any], list[str]]:
     header = binary.header
     bitness = _BITS_64 if header.identity_class == lief.ELF.Header.CLASS.ELF64 else _BITS_32
     endianness = "big" if header.identity_data == lief.ELF.Header.ELF_DATA.MSB else "little"
@@ -364,7 +370,8 @@ def _elf_slice(binary: lief.ELF.Binary) -> dict[str, Any]:
         else None
     )
 
-    libs, libs_truncated = _dedupe_capped([str(lib) for lib in binary.libraries], MAX_LIBRARIES)
+    raw_libs = [str(lib) for lib in binary.libraries]
+    libs, libs_truncated = _dedupe_capped(raw_libs, MAX_LIBRARIES)
     return {
         "index": 0,
         "format": "elf",
@@ -387,10 +394,10 @@ def _elf_slice(binary: lief.ELF.Binary) -> dict[str, Any]:
             "runpath": runpath,
             "unsafe_rpath": unsafe_rpath,
         },
-    }
+    }, raw_libs
 
 
-def _pe_slice(binary: lief.PE.Binary) -> dict[str, Any]:
+def _pe_slice(binary: lief.PE.Binary) -> tuple[dict[str, Any], list[str]]:
     opt = binary.optional_header
     bitness = _BITS_64 if opt.magic == lief.PE.PE_TYPE.PE32_PLUS else _BITS_32
     arch = _normalize_enum(binary.header.machine, _PE_ARCH_MAP)
@@ -405,7 +412,8 @@ def _pe_slice(binary: lief.PE.Binary) -> dict[str, Any]:
     cfg = bool(dll_chars & _PE_GUARD_CF)
     signed = bool(binary.has_signatures)
     stripped = binary.header.numberof_symbols == 0 and not binary.has_debug
-    libs, libs_truncated = _dedupe_capped([str(lib) for lib in binary.libraries], MAX_LIBRARIES)
+    raw_libs = [str(lib) for lib in binary.libraries]
+    libs, libs_truncated = _dedupe_capped(raw_libs, MAX_LIBRARIES)
     return {
         "index": 0,
         "format": "pe",
@@ -425,7 +433,7 @@ def _pe_slice(binary: lief.PE.Binary) -> dict[str, Any]:
             "cfg": cfg,
             "signed": signed,
         },
-    }
+    }, raw_libs
 
 
 def _parse_macho_signature(blob: bytes) -> tuple[bool, bool]:
@@ -469,7 +477,7 @@ def _parse_macho_signature(blob: bytes) -> tuple[bool, bool]:
     return hardened_runtime, get_task_allow
 
 
-def _macho_slice(binary: lief.MachO.Binary, index: int) -> dict[str, Any]:
+def _macho_slice(binary: lief.MachO.Binary, index: int) -> tuple[dict[str, Any], list[str]]:
     header = binary.header
     bitness = 64 if header.is_64bit else 32
     arch = _normalize_enum(header.cpu_type, _MACHO_ARCH_MAP)
@@ -493,9 +501,8 @@ def _macho_slice(binary: lief.MachO.Binary, index: int) -> dict[str, Any]:
         hardened_runtime, get_task_allow = _parse_macho_signature(blob)
 
     stripped = not any(not sym.is_external for sym in binary.symbols)
-    libs, libs_truncated = _dedupe_capped(
-        [str(lib.name) for lib in binary.libraries], MAX_LIBRARIES
-    )
+    raw_libs = [str(lib.name) for lib in binary.libraries]
+    libs, libs_truncated = _dedupe_capped(raw_libs, MAX_LIBRARIES)
     endianness = (
         "big"
         if header.magic in {lief.MachO.MACHO_TYPES.CIGAM, lief.MachO.MACHO_TYPES.CIGAM_64}
@@ -519,32 +526,52 @@ def _macho_slice(binary: lief.MachO.Binary, index: int) -> dict[str, Any]:
             "hardened_runtime": hardened_runtime,
             "get_task_allow": get_task_allow,
         },
-    }
+    }, raw_libs
+
+
+def _parse_slices(
+    path: Path, fmt: str
+) -> tuple[str, list[dict[str, Any]], list[tuple[str | None, list[str]]]]:
+    if fmt == "elf":
+        parsed = lief.ELF.parse(str(path))
+        if parsed is None:
+            raise BinaryRejected("corrupt_binary")
+        sl, raw_libs = _elf_slice(parsed)
+        return "elf", [sl], [(sl.get("soname"), raw_libs)]
+    if fmt == "pe":
+        parsed = lief.PE.parse(str(path))
+        if parsed is None:
+            raise BinaryRejected("corrupt_binary")
+        sl, raw_libs = _pe_slice(parsed)
+        return "pe", [sl], [(None, raw_libs)]
+    fat = lief.MachO.parse(str(path))
+    if fat is None or fat.size == 0:
+        raise BinaryRejected("corrupt_binary")
+    if fat.size > MAX_FAT_ARCHS:
+        raise BinaryRejected("too_many_slices")
+    parsed_slices = [_macho_slice(binary, index) for index, binary in enumerate(fat)]
+    slices = [sl for sl, _ in parsed_slices]
+    slice_libs: list[tuple[str | None, list[str]]] = [(None, libs) for _, libs in parsed_slices]
+    top_format = "macho_fat" if fmt == "macho_fat" or len(slices) > 1 else "macho"
+    return top_format, slices, slice_libs
 
 
 def analyze_binary(path: Path) -> dict[str, Any]:
     """Analyze a single binary file statically using LIEF. Raises `BinaryRejected` or `OSError`."""
     fmt = _sniff_format(path)
     if fmt in {"apk", "ipa"}:
-        return {"version": VERSION, "status": "ok", "format": fmt, "slices": []}
-    if fmt == "elf":
-        parsed = lief.ELF.parse(str(path))
-        if parsed is None:
-            raise BinaryRejected("corrupt_binary")
-        return {"version": VERSION, "status": "ok", "format": "elf", "slices": [_elf_slice(parsed)]}
-    if fmt == "pe":
-        parsed = lief.PE.parse(str(path))
-        if parsed is None:
-            raise BinaryRejected("corrupt_binary")
-        return {"version": VERSION, "status": "ok", "format": "pe", "slices": [_pe_slice(parsed)]}
-    fat = lief.MachO.parse(str(path))
-    if fat is None or fat.size == 0:
-        raise BinaryRejected("corrupt_binary")
-    if fat.size > MAX_FAT_ARCHS:
-        raise BinaryRejected("too_many_slices")
-    slices = [_macho_slice(binary, index) for index, binary in enumerate(fat)]
-    top_format = "macho_fat" if fmt == "macho_fat" or len(slices) > 1 else "macho"
-    return {"version": VERSION, "status": "ok", "format": top_format, "slices": slices}
+        return {"version": VERSION, "status": "ok", "format": fmt, "slices": [], "components": []}
+    top_format, slices, slice_libs = _parse_slices(path, fmt)
+    imported = signatures.extract_components_from_libraries(slice_libs)
+    embedded = signatures.extract_components_from_file(path)
+    components = signatures.merge_components(embedded, imported)
+    return {
+        "version": VERSION,
+        "status": "ok",
+        "format": top_format,
+        "slices": slices,
+        "components": components,
+    }
 
 
 def _emit(payload: dict[str, Any], exit_code: int) -> int:

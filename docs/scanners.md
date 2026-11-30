@@ -49,11 +49,11 @@ job status when active scans are disabled or the target is unverified.
 | `web.cors` | `url` | **Yes** (`TARGET`) | 15 s | `TARGET` HTTP (16 KiB GET, `follow_redirects=False`, allowed web ports), 4 DNS lookups | Issues one `GET` with `Origin: https://cors-probe.invalid` and flags reflected foreign `Access-Control-Allow-Origin` paired with `Access-Control-Allow-Credentials: true`. |
 | `web.exposures` | `url` | **Yes** (`TARGET`) | 120 s | `TARGET` HTTP (`GET`/`HEAD` on fixed `http_paths` allowlist + 1 soft-404 baseline, `follow_redirects=False`, allowed web ports), 40 DNS lookups | Calibrates a random soft-404 baseline and probes a fixed set of 33 sensitive/admin/API/security.txt paths with strict content validators (`HEAD`-only on backups & `/actuator/heapdump`, key names only on `.env*`, credential redaction on `.git/config`). |
 | `web.wordpress` | `url` | **Yes** (`TARGET`) | 60 s | `TARGET` HTTP (`GET` on fixed 6-path WP allowlist + 1 soft-404 baseline, `follow_redirects=False`, allowed web ports), 16 DNS lookups | Runs only when `web.probe` detects WordPress: matches core (`/feed/` / generator) and passive `?ver=` plugins/themes against local NVD intel, and checks XML-RPC, REST user enumeration (count only), `/wp-content/debug.log` (structural metadata only), and `/wp-content/uploads/` indexing. |
-| `binary.native` | `binary` | No | 180 s | Networkless sandbox analyzer `binary-native` (120 s wall time, no HTTP/DNS/TLS/RDAP grants) | Runs LIEF statically inside the isolated sandbox to extract ELF, PE, and Mach-O (incl. universal/fat) metadata, linked libraries, and exploit mitigations (PIE, NX/DEP, RELRO, stack canary, FORTIFY_SOURCE, RPATH/RUNPATH, ASLR/HIGHENTROPYVA, CFG, signatures, Hardened Runtime, `get-task-allow`). |
+| `binary.native` | `binary` | No | 180 s | Networkless sandbox analyzer `binary-native` (120 s wall time, no HTTP/DNS/TLS/RDAP grants) | Runs LIEF and signature extraction statically inside the isolated sandbox to extract ELF, PE, and Mach-O (incl. universal/fat) metadata, linked libraries, exploit mitigations (PIE, NX/DEP, RELRO, stack canary, FORTIFY_SOURCE, RPATH/RUNPATH, ASLR/HIGHENTROPYVA, CFG, signatures, Hardened Runtime, `get-task-allow`), and third-party components (`embedded_string`/`soname`/`import`) matched against local #74 CVE/KEV/EPSS intel. |
 
 ---
 
-## Detection Rules (67)
+## Detection Rules (68)
 
 ### DNS Records (`dns.resolve`)
 
@@ -181,6 +181,7 @@ job status when active scans are disabled or the target is unverified.
 | `binary.hardening.unsigned` | `info` | Binary is not digitally signed | [CWE-345](https://cwe.mitre.org/data/definitions/345.html) |
 | `binary.hardening.no_hardened_runtime` | `low` | Mach-O binary does not enable Hardened Runtime | [Apple Hardened Runtime](https://developer.apple.com/documentation/security/hardened-runtime) |
 | `binary.hardening.get_task_allow` | `low` | Mach-O binary enables `get-task-allow` entitlement | [Apple get-task-allow](https://developer.apple.com/documentation/bundleresources/entitlements/com_apple_security_get-task-allow) |
+| `binary.components.known_vulnerable` | `medium` | Native binary embeds or links a component with known vulnerabilities | [NVD](https://nvd.nist.gov/), [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog), [FIRST EPSS](https://www.first.org/epss/) |
 
 ---
 

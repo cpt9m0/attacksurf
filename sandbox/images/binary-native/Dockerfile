@@ -13,9 +13,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --no-deps --require-hashes --only-binary=:all: -r /tmp/requirements.txt && \
     rm -f /tmp/requirements.txt && \
-    mkdir -p -m 0755 /usr/share/licenses/lief
+    mkdir -p -m 0755 /usr/share/licenses/lief /opt/binary-native
 
 COPY --chmod=0644 LICENSE-LIEF.txt /usr/share/licenses/lief/LICENSE
+COPY --chmod=0644 signatures.py /opt/binary-native/signatures.py
 COPY --chmod=0755 analyze.py /opt/binary-native/analyze.py
 
 USER 65532:65532

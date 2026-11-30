@@ -21,6 +21,7 @@ EXPECTED_IDS = frozenset(
         "binary.hardening.unsigned",
         "binary.hardening.no_hardened_runtime",
         "binary.hardening.get_task_allow",
+        "binary.components.known_vulnerable",
     }
 )
 
@@ -30,7 +31,10 @@ def test_binary_rules_are_registered_in_catalog() -> None:
     for rule_id in EXPECTED_IDS:
         assert is_valid_rule_id(rule_id)
         rule = get_rule(rule_id, RULES)
-        assert rule.default_severity in {Severity.LOW, Severity.INFO}
+        if rule_id == "binary.components.known_vulnerable":
+            assert rule.default_severity is Severity.MEDIUM
+        else:
+            assert rule.default_severity in {Severity.LOW, Severity.INFO}
 
 
 def test_unsafe_rpath_remediation_keeps_literal_origin() -> None:
@@ -46,5 +50,17 @@ def test_unsafe_rpath_remediation_keeps_literal_origin() -> None:
 @pytest.mark.parametrize("rule_id", sorted(EXPECTED_IDS))
 def test_every_binary_rule_renders_target_placeholder(rule_id: str) -> None:
     rule = get_rule(rule_id, RULES)
-    rendered = rule.render_remediation({"target": "sha256:deadbeef", "paths": "."})
+    rendered = rule.render_remediation(
+        {
+            "target": "sha256:deadbeef",
+            "paths": ".",
+            "product": "OpenSSL",
+            "version": "1.0.2k",
+            "cve_summary": "CVE-2022-0778",
+        }
+    )
     assert "sha256:deadbeef" in rendered
+    if rule_id == "binary.components.known_vulnerable":
+        assert "OpenSSL" in rendered
+        assert "1.0.2k" in rendered
+        assert "CVE-2022-0778" in rendered

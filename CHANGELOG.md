@@ -6,6 +6,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
 ## [Unreleased]
 
 ### Added
+- Native binary component inventory & CVE matching (`#104`): added curated imported-library,
+  versioned-SONAME, and bounded streaming embedded-banner extractors in
+  `sandbox/images/binary-native/signatures.py` (OpenSSL, zlib, libcurl, SQLite, libpng, BusyBox,
+  and common native libraries), stored normalized `Asset.details["components"]` within the 16 KiB
+  observation budget, added `binary.components.known_vulnerable` backed by local NVD/KEV/EPSS
+  intelligence (`#74`, shared `scanners/vuln_matching.py`), and added committed
+  `elf_openssl_1_0_2k` verification fixtures.
 - Native binary parsing and exploit-mitigation scanner (`#102`): added the sandboxed `binary-native`
   analyzer image (hash-pinned `lief==1.0.0`, Apache-2.0, documented in `NOTICE`), `binary.native`
   scanner plugin (`scanners/binary/native.py`) in `WORKER_PROFILES["binary_static"]`, 13

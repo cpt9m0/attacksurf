@@ -3,21 +3,31 @@
 import hashlib
 import io
 import json
+from datetime import UTC, date, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import Engine, delete, event, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from attacksurf.domain.artifacts import ArtifactKind, ArtifactPolicy
 from attacksurf.domain.assets import AssetSource, AssetType
 from attacksurf.domain.events import DomainEvent
-from attacksurf.domain.findings import FindingStatus
+from attacksurf.domain.findings import Confidence, FindingStatus, Severity
 from attacksurf.domain.jobs import TransientJobError
 from attacksurf.domain.sandbox import SandboxError, SandboxResult
 from attacksurf.domain.scans import JobStatus, ScanStatus
-from attacksurf.infra.db.models import Artifact, Asset, Finding, Job, Org, Scan
+from attacksurf.infra.db.models import (
+    Artifact,
+    Asset,
+    Finding,
+    Job,
+    Org,
+    Scan,
+    VulnCpeRange,
+    VulnCve,
+)
 from attacksurf.infra.scope_guard import ScopeGuard, UnverifiedOwnership
 from attacksurf.scanners.binary import native as _binary_native  # noqa: F401
 from attacksurf.scanners.registry import registry
@@ -30,6 +40,7 @@ from attacksurf.services import (
     scans,
     summary,
     triage,
+    vulnintel,
 )
 from attacksurf.services.assets import record_asset
 from tests.binary_fixtures import CORPUS
@@ -524,4 +535,169 @@ def test_prepare_run_locks_scan_and_preserves_concurrent_cancellation(
     finally:
         with Session(db_engine) as cleanup:
             cleanup.execute(delete(Org).where(Org.id == org_id))
+            cleanup.commit()
+
+
+def test_run_binary_scan_matches_db_vuln_intel_and_resolves_on_upgrade(
+    db_engine: Engine,
+) -> None:
+    store = FakeArtifactStore()
+    cve_ids = ("CVE-2022-99078", "CVE-2017-99031")
+    now = datetime.now(UTC)
+    org_id: UUID | None = None
+    try:
+        with Session(db_engine) as setup:
+            setup.add_all(
+                [
+                    VulnCve(
+                        cve_id=cve_ids[0],
+                        description="OpenSSL KEV test vulnerability.",
+                        published_at=datetime(2022, 3, 15, tzinfo=UTC),
+                        last_modified_at=now,
+                        cvss_v3_score=7.5,
+                        in_kev=True,
+                        kev_date_added=date(2022, 3, 25),
+                        epss_score=0.88,
+                        epss_percentile=0.97,
+                        created_at=now,
+                        updated_at=now,
+                    ),
+                    VulnCve(
+                        cve_id=cve_ids[1],
+                        description="OpenSSL 1.0.2k test vulnerability.",
+                        published_at=datetime(2017, 1, 26, tzinfo=UTC),
+                        last_modified_at=now,
+                        cvss_v3_score=5.3,
+                        in_kev=False,
+                        epss_score=0.31,
+                        epss_percentile=0.82,
+                        created_at=now,
+                        updated_at=now,
+                    ),
+                ]
+            )
+            setup.flush()
+            setup.add_all(
+                [
+                    VulnCpeRange(
+                        cve_id=cid,
+                        vendor="openssl",
+                        product="openssl",
+                        version_start_including="1.0.2",
+                        version_end_excluding="1.0.2l",
+                    )
+                    for cid in cve_ids
+                ]
+            )
+            org_id = _org(setup, slug=f"vintel-{uuid4().hex[:8]}")
+            first_upload, first_jobs = _upload_sample(setup, store, org_id, POLICY_KEEP)
+
+        base_elf = json.loads(_unhardened_elf_json())
+        base_elf["slices"][0]["hardening"] = {
+            "pie": True,
+            "nx": True,
+            "relro": "full",
+            "stack_canary": True,
+            "fortify": True,
+            "rpath": [],
+            "runpath": [],
+            "unsafe_rpath": [],
+        }
+        vuln_payload = json.dumps(
+            {
+                **base_elf,
+                "components": [
+                    {
+                        "name": "openssl",
+                        "display_name": "OpenSSL",
+                        "version": "1.0.2k",
+                        "source": "embedded_string",
+                        "evidence": "OpenSSL 1.0.2k  26 Jan 2017",
+                    }
+                ],
+            }
+        ).encode()
+        factory = sessionmaker(db_engine)
+
+        def db_gate(sb: _FakeSandbox) -> ScopeGuard:
+            return ScopeGuard(
+                dns=StubDns(),  # type: ignore[arg-type]
+                http=StubHttp(),  # type: ignore[arg-type]
+                ownership=UnverifiedOwnership(),
+                sandbox=sb,
+                vuln_intel=vulnintel.DbVulnIntelLookup(factory),
+            )
+
+        with Session(db_engine) as s1:
+            assert org_id is not None
+            binary_scans.run_binary_scan(
+                s1,
+                org_id,
+                first_jobs["analysis"].id,
+                store=store,
+                policy=POLICY_KEEP,
+                registry=registry,
+                gate=db_gate(_FakeSandbox(SandboxResult(0, vuln_payload))),
+                events=_RecordingEvents(),
+                retry_allowed=True,
+            )
+            scan_diff.diff_scan(s1, org_id, first_jobs["diff"].id, _RecordingEvents())
+            jobs.mark_job_completed(s1, org_id, first_jobs["diff"].id)
+            scans.finalize_scan(
+                s1, FakeQueue(s1), org_id, first_jobs["finalize"].id, _RecordingEvents()
+            )
+            asset = s1.get_one(Asset, first_upload.asset_id)
+            assert asset.details["components"][0]["name"] == "OpenSSL"
+            assert asset.details["components"][0]["version"] == "1.0.2k"
+            finding = s1.scalars(
+                select(Finding).where(
+                    Finding.asset_id == first_upload.asset_id,
+                    Finding.rule_id == "binary.components.known_vulnerable",
+                )
+            ).one()
+            assert finding.location == "openssl"
+            assert finding.confidence is Confidence.MEDIUM
+            assert finding.severity is Severity.CRITICAL
+
+        with Session(db_engine) as s2:
+            assert org_id is not None
+            second_upload, second_jobs = _upload_sample(s2, store, org_id, POLICY_KEEP)
+            assert second_upload.asset_id == first_upload.asset_id
+            upgraded_payload = json.dumps(
+                {
+                    **base_elf,
+                    "components": [
+                        {
+                            "name": "openssl",
+                            "display_name": "OpenSSL",
+                            "version": "3.0.15",
+                            "source": "embedded_string",
+                            "evidence": "OpenSSL 3.0.15",
+                        }
+                    ],
+                }
+            ).encode()
+            binary_scans.run_binary_scan(
+                s2,
+                org_id,
+                second_jobs["analysis"].id,
+                store=store,
+                policy=POLICY_KEEP,
+                registry=registry,
+                gate=db_gate(_FakeSandbox(SandboxResult(0, upgraded_payload))),
+                events=_RecordingEvents(),
+                retry_allowed=True,
+            )
+            scan_diff.diff_scan(s2, org_id, second_jobs["diff"].id, _RecordingEvents())
+            jobs.mark_job_completed(s2, org_id, second_jobs["diff"].id)
+            scans.finalize_scan(
+                s2, FakeQueue(s2), org_id, second_jobs["finalize"].id, _RecordingEvents()
+            )
+            assert s2.get_one(Finding, finding.id).status is FindingStatus.FIXED
+    finally:
+        with Session(db_engine) as cleanup:
+            if org_id is not None:
+                cleanup.execute(delete(Org).where(Org.id == org_id))
+            cleanup.execute(delete(VulnCpeRange).where(VulnCpeRange.cve_id.in_(cve_ids)))
+            cleanup.execute(delete(VulnCve).where(VulnCve.cve_id.in_(cve_ids)))
             cleanup.commit()

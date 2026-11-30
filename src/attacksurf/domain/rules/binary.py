@@ -198,6 +198,28 @@ GET_TASK_ALLOW = Rule(
     ),
 )
 
+KNOWN_VULNERABLE_COMPONENT = Rule(
+    id="binary.components.known_vulnerable",
+    title="Native binary embeds or links a component with known vulnerabilities",
+    description=(
+        "An embedded version string or versioned library SONAME inside the binary matches known "
+        "CVEs in the local NVD, CISA KEV, and FIRST EPSS vulnerability catalog. Confidence is "
+        "medium for embedded version banners and low for SONAME-derived versions, as distribution "
+        "packages may backport fixes."
+    ),
+    default_severity=Severity.MEDIUM,
+    remediation=(
+        "Verify whether $product $version used in $target is patched against $cve_summary, "
+        "prioritising any CISA KEV entries, and rebuild or relink against a supported fixed "
+        "release."
+    ),
+    references=(
+        "https://nvd.nist.gov/",
+        "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
+        "https://www.first.org/epss/",
+    ),
+)
+
 BINARY_RULES: tuple[Rule, ...] = (
     NO_PIE,
     NO_NX,
@@ -212,4 +234,5 @@ BINARY_RULES: tuple[Rule, ...] = (
     UNSIGNED,
     NO_HARDENED_RUNTIME,
     GET_TASK_ALLOW,
+    KNOWN_VULNERABLE_COMPONENT,
 )

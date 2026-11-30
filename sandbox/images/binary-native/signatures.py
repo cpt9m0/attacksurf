@@ -1,0 +1,572 @@
+"""Signature-based third-party component extractor for native binaries (#104).
+
+Standard-library only so it runs cleanly inside the isolated `binary-native` container.
+Extracts components from:
+1. Imported library names and full versioned SONAMEs identified by LIEF.
+2. Curated embedded upstream version banners read in bounded, overlapping file chunks.
+"""
+
+import os
+import re
+import stat
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+CHUNK_BYTES: Final = 1024 * 1024
+OVERLAP_BYTES: Final = 512
+MAX_SCAN_BYTES: Final = 128 * 1024 * 1024
+MAX_COMPONENTS: Final = 100
+MAX_VERSIONS_PER_COMPONENT: Final = 4
+MAX_ANCHOR_EVALS_PER_SIG: Final = 2000
+MAX_EVIDENCE_LEN: Final = 128
+
+_BOUNDARY = rb"(?=[\s\x00,;:/)\]'\"-]|$)"
+_SOURCE_RANK: Final[dict[str, int]] = {"import": 0, "soname": 1, "embedded_string": 2}
+
+
+@dataclass(frozen=True)
+class EmbeddedSignature:
+    """Signature for an embedded upstream version banner inside a binary's byte stream."""
+
+    name: str
+    display_name: str
+    anchors: tuple[bytes, ...]
+    pattern: re.Pattern[bytes]
+    lookbehind: int = 0
+    window: int = 160
+
+
+@dataclass(frozen=True)
+class ImportSignature:
+    """Signature for an imported shared library name / SONAME."""
+
+    name: str
+    display_name: str
+    library_re: re.Pattern[str]
+    soname_version_re: re.Pattern[str] | None = None
+
+
+EMBEDDED_SIGNATURES: tuple[EmbeddedSignature, ...] = (
+    EmbeddedSignature(
+        name="openssl",
+        display_name="OpenSSL",
+        anchors=(b"OpenSSL ",),
+        pattern=re.compile(
+            rb"OpenSSL (?P<version>\d+\.\d+\.\d+[a-z]?(?:-(?:alpha|beta|pre|rc)\d*)?)"
+            rb"(?:-fips)?" + _BOUNDARY
+        ),
+    ),
+    EmbeddedSignature(
+        name="zlib",
+        display_name="zlib",
+        anchors=(b"inflate ", b"deflate "),
+        pattern=re.compile(
+            rb"(?:inflate|deflate)\s+(?P<version>\d+\.\d+\.\d+(?:\.\d+)?)\s+Copyright"
+        ),
+    ),
+    EmbeddedSignature(
+        name="curl",
+        display_name="libcurl",
+        anchors=(b"libcurl/",),
+        pattern=re.compile(rb"libcurl/(?P<version>\d+\.\d+\.\d+)" + _BOUNDARY),
+    ),
+    EmbeddedSignature(
+        name="sqlite",
+        display_name="SQLite",
+        anchors=(b"SQLite",),
+        pattern=re.compile(
+            rb"SQLite(?:\s+version)?\s+(?P<version>3\.\d+\.\d+(?:\.\d+)?)" + _BOUNDARY
+        ),
+    ),
+    EmbeddedSignature(
+        name="libpng",
+        display_name="libpng",
+        anchors=(b"libpng version ",),
+        pattern=re.compile(
+            rb"libpng version\s+(?P<version>\d+\.\d+\.\d+(?:(?:alpha|beta|rc)\d*)?)" + _BOUNDARY
+        ),
+    ),
+    EmbeddedSignature(
+        name="busybox",
+        display_name="BusyBox",
+        anchors=(b"BusyBox v",),
+        pattern=re.compile(rb"BusyBox\s+v(?P<version>\d+\.\d+\.\d+)" + _BOUNDARY),
+    ),
+    EmbeddedSignature(
+        name="libxml2",
+        display_name="libxml2",
+        anchors=(b"libxml2",),
+        pattern=re.compile(rb"libxml2(?:\s+version:?\s*|/)(?P<version>2\.\d+\.\d+)" + _BOUNDARY),
+    ),
+    EmbeddedSignature(
+        name="expat",
+        display_name="Expat",
+        anchors=(b"expat_",),
+        pattern=re.compile(rb"expat_(?P<version>\d+\.\d+\.\d+)" + _BOUNDARY),
+    ),
+    EmbeddedSignature(
+        name="libssh2",
+        display_name="libssh2",
+        anchors=(b"libssh2",),
+        pattern=re.compile(rb"libssh2[/_ ](?P<version>1\.\d+\.\d+)" + _BOUNDARY),
+    ),
+    EmbeddedSignature(
+        name="libssh",
+        display_name="libssh",
+        anchors=(b"libssh-", b"libssh/"),
+        pattern=re.compile(rb"libssh[/_-](?P<version>0\.\d+\.\d+)" + _BOUNDARY),
+    ),
+    EmbeddedSignature(
+        name="bzip2",
+        display_name="bzip2",
+        anchors=(b"bzip2",),
+        pattern=re.compile(
+            rb"bzip2[^\x00]{0,60}?[Vv]ersion\s+(?P<version>1\.\d+\.\d+)" + _BOUNDARY
+        ),
+    ),
+    EmbeddedSignature(
+        name="xz",
+        display_name="XZ Utils",
+        anchors=(b"liblzma ", b"liblzma/", b"XZ Utils "),
+        pattern=re.compile(rb"(?:liblzma|XZ Utils)[/\s]+(?P<version>5\.\d+\.\d+)" + _BOUNDARY),
+    ),
+    EmbeddedSignature(
+        name="zstd",
+        display_name="Zstandard",
+        anchors=(b"zstd ", b"Zstandard "),
+        pattern=re.compile(rb"(?:zstd|Zstandard)\s+v?(?P<version>1\.\d+\.\d+)" + _BOUNDARY),
+    ),
+    EmbeddedSignature(
+        name="libjpeg_turbo",
+        display_name="libjpeg-turbo",
+        anchors=(b"libjpeg-turbo ",),
+        pattern=re.compile(rb"libjpeg-turbo\s+version\s+(?P<version>\d+\.\d+\.\d+)" + _BOUNDARY),
+    ),
+    EmbeddedSignature(
+        name="libtiff",
+        display_name="libtiff",
+        anchors=(b"LIBTIFF,",),
+        pattern=re.compile(rb"LIBTIFF,\s*Version\s+(?P<version>\d+\.\d+\.\d+)" + _BOUNDARY),
+    ),
+    EmbeddedSignature(
+        name="pcre2",
+        display_name="PCRE2",
+        anchors=(b"PCRE2 ",),
+        pattern=re.compile(rb"PCRE2\s+(?P<version>10\.\d+(?:\.\d+)?)" + _BOUNDARY),
+    ),
+    EmbeddedSignature(
+        name="nghttp2",
+        display_name="nghttp2",
+        anchors=(b"nghttp2/",),
+        pattern=re.compile(rb"nghttp2/(?P<version>1\.\d+\.\d+)" + _BOUNDARY),
+    ),
+    EmbeddedSignature(
+        name="mbedtls",
+        display_name="Mbed TLS",
+        anchors=(b"mbed TLS ", b"Mbed TLS ", b"mbedtls "),
+        pattern=re.compile(rb"[Mm]bed\s*TLS\s+(?P<version>\d+\.\d+\.\d+)" + _BOUNDARY),
+    ),
+    EmbeddedSignature(
+        name="wolfssl",
+        display_name="wolfSSL",
+        anchors=(b"wolfSSL ", b"wolfSSL/"),
+        pattern=re.compile(rb"wolfSSL[/\s]+(?P<version>\d+\.\d+\.\d+)" + _BOUNDARY),
+    ),
+    EmbeddedSignature(
+        name="freetype",
+        display_name="FreeType",
+        anchors=(b"FreeType ",),
+        pattern=re.compile(rb"FreeType\s+(?P<version>2\.\d+\.\d+)" + _BOUNDARY),
+    ),
+    EmbeddedSignature(
+        name="lua",
+        display_name="Lua",
+        anchors=(b"Lua 5.",),
+        pattern=re.compile(rb"Lua\s+(?P<version>5\.\d+\.\d+)" + _BOUNDARY),
+    ),
+    EmbeddedSignature(
+        name="libarchive",
+        display_name="libarchive",
+        anchors=(b"libarchive ",),
+        pattern=re.compile(rb"libarchive\s+(?P<version>3\.\d+\.\d+)" + _BOUNDARY),
+    ),
+    EmbeddedSignature(
+        name="gnutls",
+        display_name="GnuTLS",
+        anchors=(b"GnuTLS ",),
+        pattern=re.compile(rb"GnuTLS\s+(?P<version>3\.\d+\.\d+)" + _BOUNDARY),
+    ),
+    EmbeddedSignature(
+        name="c_ares",
+        display_name="c-ares",
+        anchors=(b"c-ares ", b"c-ares/"),
+        pattern=re.compile(rb"c-ares[/\s]+(?P<version>1\.\d+\.\d+)" + _BOUNDARY),
+    ),
+    EmbeddedSignature(
+        name="libwebp",
+        display_name="libwebp",
+        anchors=(b"libwebp ", b"libwebp/", b"webp/"),
+        pattern=re.compile(rb"(?:libwebp|webp)[/\s]+(?P<version>\d+\.\d+\.\d+)" + _BOUNDARY),
+    ),
+    EmbeddedSignature(
+        name="dropbear",
+        display_name="Dropbear SSH",
+        anchors=(b"Dropbear", b"dropbear_"),
+        pattern=re.compile(
+            rb"(?:Dropbear[^\x00]{0,32}?v|dropbear_)(?P<version>20\d{2}\.\d+)" + _BOUNDARY
+        ),
+    ),
+    EmbeddedSignature(
+        name="openssh",
+        display_name="OpenSSH",
+        anchors=(b"OpenSSH_",),
+        pattern=re.compile(rb"OpenSSH_(?P<version>\d+\.\d+(?:p\d+)?)" + _BOUNDARY),
+    ),
+    EmbeddedSignature(
+        name="glibc",
+        display_name="GNU C Library",
+        anchors=(b"GNU C Library",),
+        pattern=re.compile(
+            rb"GNU C Library[^\x00]{0,64}?version\s+(?P<version>2\.\d+(?:\.\d+)?)" + _BOUNDARY
+        ),
+    ),
+    EmbeddedSignature(
+        name="musl",
+        display_name="musl",
+        anchors=(b"musl libc",),
+        pattern=re.compile(
+            rb"musl libc[^\x00]{0,48}?Version\s+(?P<version>1\.\d+\.\d+)" + _BOUNDARY
+        ),
+    ),
+)
+
+IMPORT_SIGNATURES: tuple[ImportSignature, ...] = (
+    ImportSignature(
+        name="openssl",
+        display_name="OpenSSL",
+        library_re=re.compile(r"^(?:lib)?(?:ssl|crypto)(?:[-.]|\.(?:so|dylib|dll)|$)"),
+        soname_version_re=re.compile(r"^lib(?:ssl|crypto)\.so\.(\d+\.\d+\.\d+[a-z]?)$"),
+    ),
+    ImportSignature(
+        name="zlib",
+        display_name="zlib",
+        library_re=re.compile(r"^(?:libz|zlib1?)(?:\.(?:so|dylib|dll)|\.|$)"),
+        soname_version_re=re.compile(r"^libz\.so\.(\d+\.\d+\.\d+)$"),
+    ),
+    ImportSignature(
+        name="curl",
+        display_name="libcurl",
+        library_re=re.compile(r"^libcurl(?:[-.]|\.(?:so|dylib|dll)|$)"),
+    ),
+    ImportSignature(
+        name="sqlite",
+        display_name="SQLite",
+        library_re=re.compile(r"^(?:lib)?sqlite3(?:[-.]|\.(?:so|dylib|dll)|$)"),
+        soname_version_re=re.compile(r"^libsqlite3\.so\.(3\.\d+\.\d+)$"),
+    ),
+    ImportSignature(
+        name="libpng",
+        display_name="libpng",
+        library_re=re.compile(r"^libpng\d*(?:[-.]|\.(?:so|dylib|dll)|$)"),
+    ),
+    ImportSignature(
+        name="libxml2",
+        display_name="libxml2",
+        library_re=re.compile(r"^libxml2(?:[-.]|\.(?:so|dylib|dll)|$)"),
+        soname_version_re=re.compile(r"^libxml2\.so\.(2\.\d+\.\d+)$"),
+    ),
+    ImportSignature(
+        name="expat",
+        display_name="Expat",
+        library_re=re.compile(r"^libexpat(?:[-.]|\.(?:so|dylib|dll)|$)"),
+    ),
+    ImportSignature(
+        name="libssh2",
+        display_name="libssh2",
+        library_re=re.compile(r"^libssh2(?:[-.]|\.(?:so|dylib|dll)|$)"),
+    ),
+    ImportSignature(
+        name="libssh",
+        display_name="libssh",
+        library_re=re.compile(r"^libssh(?:[-.]|\.(?:so|dylib|dll)|$)"),
+    ),
+    ImportSignature(
+        name="bzip2",
+        display_name="bzip2",
+        library_re=re.compile(r"^libbz2(?:[-.]|\.(?:so|dylib|dll)|$)"),
+        soname_version_re=re.compile(r"^libbz2\.so\.(1\.0\.\d+)$"),
+    ),
+    ImportSignature(
+        name="xz",
+        display_name="XZ Utils",
+        library_re=re.compile(r"^liblzma(?:[-.]|\.(?:so|dylib|dll)|$)"),
+        soname_version_re=re.compile(r"^liblzma\.so\.(5\.\d+\.\d+)$"),
+    ),
+    ImportSignature(
+        name="zstd",
+        display_name="Zstandard",
+        library_re=re.compile(r"^libzstd(?:[-.]|\.(?:so|dylib|dll)|$)"),
+        soname_version_re=re.compile(r"^libzstd\.so\.(1\.\d+\.\d+)$"),
+    ),
+    ImportSignature(
+        name="libjpeg_turbo",
+        display_name="libjpeg-turbo",
+        library_re=re.compile(r"^lib(?:jpeg|turbojpeg)(?:[-.]|\.(?:so|dylib|dll)|$)"),
+    ),
+    ImportSignature(
+        name="libtiff",
+        display_name="libtiff",
+        library_re=re.compile(r"^libtiff(?:[-.]|\.(?:so|dylib|dll)|$)"),
+    ),
+    ImportSignature(
+        name="pcre2",
+        display_name="PCRE2",
+        library_re=re.compile(r"^libpcre2(?:[-.]|\.(?:so|dylib|dll)|$)"),
+    ),
+    ImportSignature(
+        name="nghttp2",
+        display_name="nghttp2",
+        library_re=re.compile(r"^libnghttp2(?:[-.]|\.(?:so|dylib|dll)|$)"),
+    ),
+    ImportSignature(
+        name="mbedtls",
+        display_name="Mbed TLS",
+        library_re=re.compile(r"^libmbed(?:tls|crypto|x509)(?:[-.]|\.(?:so|dylib|dll)|$)"),
+    ),
+    ImportSignature(
+        name="wolfssl",
+        display_name="wolfSSL",
+        library_re=re.compile(r"^libwolfssl(?:[-.]|\.(?:so|dylib|dll)|$)"),
+    ),
+    ImportSignature(
+        name="freetype",
+        display_name="FreeType",
+        library_re=re.compile(r"^(?:lib)?freetype\d*(?:[-.]|\.(?:so|dylib|dll)|$)"),
+    ),
+    ImportSignature(
+        name="lua",
+        display_name="Lua",
+        library_re=re.compile(r"^liblua[\d.]*(?:[-.]|\.(?:so|dylib|dll)|$)"),
+    ),
+    ImportSignature(
+        name="libarchive",
+        display_name="libarchive",
+        library_re=re.compile(r"^libarchive(?:[-.]|\.(?:so|dylib|dll)|$)"),
+    ),
+    ImportSignature(
+        name="gnutls",
+        display_name="GnuTLS",
+        library_re=re.compile(r"^libgnutls(?:[-.]|\.(?:so|dylib|dll)|$)"),
+    ),
+    ImportSignature(
+        name="c_ares",
+        display_name="c-ares",
+        library_re=re.compile(r"^libcares(?:[-.]|\.(?:so|dylib|dll)|$)"),
+    ),
+    ImportSignature(
+        name="libwebp",
+        display_name="libwebp",
+        library_re=re.compile(r"^libwebp(?:[-.]|\.(?:so|dylib|dll)|$)"),
+    ),
+    ImportSignature(
+        name="glibc",
+        display_name="GNU C Library",
+        library_re=re.compile(r"^libc\.so\.\d+"),
+    ),
+    ImportSignature(
+        name="musl",
+        display_name="musl",
+        library_re=re.compile(r"^ld-musl-|^libc\.musl-"),
+    ),
+)
+
+
+def _open_no_follow(path: str, flags: int) -> int:
+    return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+
+def _clean_text(value: str, limit: int = MAX_EVIDENCE_LEN) -> str:
+    cleaned = "".join(ch for ch in value if ch.isprintable())
+    return cleaned[:limit]
+
+
+def _scan_signature_in_buffer(
+    buf: bytes,
+    sig: EmbeddedSignature,
+    versions: set[str],
+    results: list[dict[str, str | None]],
+    evals: int,
+) -> int:
+    for anchor in sig.anchors:
+        pos = 0
+        while evals < MAX_ANCHOR_EVALS_PER_SIG and len(versions) < MAX_VERSIONS_PER_COMPONENT:
+            idx = buf.find(anchor, pos)
+            if idx < 0:
+                break
+            evals += 1
+            start = max(0, idx - sig.lookbehind)
+            end = min(len(buf), idx + sig.window)
+            match = sig.pattern.search(buf[start:end])
+            if match is not None:
+                version = _clean_text(match.group("version").decode("ascii", errors="ignore"), 64)
+                if version and version not in versions:
+                    versions.add(version)
+                    evidence = _clean_text(match.group(0).decode("utf-8", errors="replace"))
+                    results.append(
+                        {
+                            "name": sig.name,
+                            "display_name": sig.display_name,
+                            "version": version,
+                            "source": "embedded_string",
+                            "evidence": evidence,
+                        }
+                    )
+            pos = idx + len(anchor)
+    return evals
+
+
+def extract_components_from_file(
+    path: Path,
+    *,
+    signatures: Sequence[EmbeddedSignature] = EMBEDDED_SIGNATURES,
+    chunk_bytes: int = CHUNK_BYTES,
+    overlap_bytes: int = OVERLAP_BYTES,
+    max_scan_bytes: int = MAX_SCAN_BYTES,
+) -> list[dict[str, str | None]]:
+    """Stream `path` in bounded overlapping chunks and match embedded component banners."""
+    results: list[dict[str, str | None]] = []
+    seen_versions: dict[str, set[str]] = {sig.name: set() for sig in signatures}
+    eval_counts: dict[str, int] = {sig.name: 0 for sig in signatures}
+
+    with open(path, "rb", opener=_open_no_follow) as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("not a regular file")
+        tail = b""
+        remaining = max_scan_bytes
+        while remaining > 0:
+            chunk = source.read(min(chunk_bytes, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+            buf = tail + chunk
+            for sig in signatures:
+                versions = seen_versions[sig.name]
+                if len(versions) >= MAX_VERSIONS_PER_COMPONENT:
+                    continue
+                eval_counts[sig.name] = _scan_signature_in_buffer(
+                    buf, sig, versions, results, eval_counts[sig.name]
+                )
+            tail = buf[-overlap_bytes:] if len(buf) > overlap_bytes else buf
+    return results
+
+
+def _basename(entry: str) -> str:
+    return entry.replace("\\", "/").rsplit("/", 1)[-1].lower()
+
+
+def extract_components_from_libraries(
+    slices: Iterable[tuple[str | None, Sequence[str]]],
+    *,
+    signatures: Sequence[ImportSignature] = IMPORT_SIGNATURES,
+) -> list[dict[str, str | None]]:
+    """Map slice `soname` and imported `libraries` to normalized component records."""
+    results: list[dict[str, str | None]] = []
+    for soname, libs in slices:
+        entries: list[tuple[bool, str]] = []
+        if soname:
+            entries.append((True, soname))
+        for lib in libs:
+            if lib:
+                entries.append((False, lib))
+        for is_soname, raw in entries:
+            base = _basename(raw)
+            if not base:
+                continue
+            for sig in signatures:
+                if sig.library_re.match(base) is None:
+                    continue
+                version: str | None = None
+                if sig.soname_version_re is not None:
+                    ver_match = sig.soname_version_re.match(base)
+                    if ver_match is not None:
+                        version = _clean_text(ver_match.group(1), 64) or None
+                prefix = "soname:" if (is_soname or version is not None) else "import:"
+                source = "soname" if version is not None else "import"
+                results.append(
+                    {
+                        "name": sig.name,
+                        "display_name": sig.display_name,
+                        "version": version,
+                        "source": source,
+                        "evidence": _clean_text(f"{prefix}{raw}"),
+                    }
+                )
+                break
+    return results
+
+
+def merge_components(
+    embedded: Sequence[dict[str, str | None]],
+    imported: Sequence[dict[str, str | None]],
+    *,
+    max_components: int = MAX_COMPONENTS,
+    max_versions_per_component: int = MAX_VERSIONS_PER_COMPONENT,
+) -> list[dict[str, str | None]]:
+    """Deduplicate component detections, prefer versioned/higher-confidence sources, and cap."""
+    best: dict[tuple[str, str | None], dict[str, str | None]] = {}
+    for entry in (*embedded, *imported):
+        name = entry.get("name")
+        if not name:
+            continue
+        key = (name, entry.get("version"))
+        existing = best.get(key)
+        if (
+            existing is None
+            or _SOURCE_RANK[str(entry.get("source"))] > _SOURCE_RANK[str(existing.get("source"))]
+        ):
+            best[key] = dict(entry)
+
+    versioned_names = {name for name, version in best if version is not None}
+    filtered = [
+        entry
+        for (name, version), entry in best.items()
+        if version is not None or name not in versioned_names
+    ]
+
+    # Enforce per-component version cap (prefer highest-ranked source, then sorted version).
+    per_name_counts: dict[str, int] = {}
+    capped_per_name: list[dict[str, str | None]] = []
+    for entry in sorted(
+        filtered,
+        key=lambda item: (
+            str(item["name"]),
+            item["version"] is None,
+            -_SOURCE_RANK[str(item["source"])],
+            str(item.get("version") or ""),
+        ),
+    ):
+        name = str(entry["name"])
+        count = per_name_counts.get(name, 0)
+        if count >= max_versions_per_component:
+            continue
+        per_name_counts[name] = count + 1
+        capped_per_name.append(entry)
+
+    # Prefer versioned detections over unversioned imports if total components exceed cap,
+    # then sort deterministically for stable output and clean rescan diffs.
+    capped_total = sorted(
+        capped_per_name,
+        key=lambda item: (
+            item["version"] is None,
+            -_SOURCE_RANK[str(item["source"])],
+            str(item["name"]),
+            str(item.get("version") or ""),
+        ),
+    )[:max_components]
+    return sorted(
+        capped_total,
+        key=lambda item: (str(item["name"]), str(item.get("version") or ""), str(item["source"])),
+    )

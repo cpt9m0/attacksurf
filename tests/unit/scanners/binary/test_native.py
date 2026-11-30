@@ -1,6 +1,7 @@
 """Unit tests for the `binary.native` scanner plugin (#102)."""
 
 import json
+from datetime import UTC, date, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -8,6 +9,7 @@ import pytest
 from tests.unit.infra.test_scope_guard import StubDns, StubHttp
 
 from attacksurf.domain.assets import AssetType
+from attacksurf.domain.findings import Confidence, Severity
 from attacksurf.domain.net import ScannerRuntime
 from attacksurf.domain.sandbox import SandboxResult
 from attacksurf.domain.scanners import (
@@ -17,6 +19,7 @@ from attacksurf.domain.scanners import (
     ScanContext,
     ScannerError,
 )
+from attacksurf.domain.vulnintel import ProductVulnerability
 from attacksurf.scanners.binary.native import BinaryNative
 
 SHA256_VAL = "sha256:" + "a" * 64
@@ -32,9 +35,56 @@ class FakeSandboxRunner:
         return self.result
 
 
-def _ctx(result: SandboxResult | None = None, *, with_artifact: bool = True) -> ScanContext:
+class _FakeVulnIntel:
+    def __init__(
+        self, catalog: dict[tuple[str, str, str], tuple[ProductVulnerability, ...]] | None = None
+    ) -> None:
+        self._catalog = catalog or {}
+        self.calls: list[tuple[str, str, str]] = []
+
+    def match_product(
+        self, vendor: str, product: str, version: str
+    ) -> tuple[ProductVulnerability, ...]:
+        key = (vendor, product, version)
+        self.calls.append(key)
+        return self._catalog.get(key, ())
+
+
+def _vuln(
+    cve_id: str,
+    *,
+    cvss: float | None = 7.5,
+    in_kev: bool = False,
+    epss: float | None = 0.5,
+) -> ProductVulnerability:
+    return ProductVulnerability(
+        cve_id=cve_id,
+        description=f"Vulnerability {cve_id}",
+        published_at=datetime(2022, 3, 15, tzinfo=UTC),
+        cvss_v3_score=cvss,
+        cvss_v3_vector=None,
+        cvss_v4_score=None,
+        cvss_v4_vector=None,
+        in_kev=in_kev,
+        kev_date_added=date(2022, 4, 1) if in_kev else None,
+        epss_score=epss,
+        epss_percentile=0.9 if epss is not None else None,
+    )
+
+
+def _ctx(
+    result: SandboxResult | None = None,
+    *,
+    with_artifact: bool = True,
+    intel: _FakeVulnIntel | None = None,
+) -> ScanContext:
     sandbox = FakeSandboxRunner(result or SandboxResult(0, b"{}"))
-    runtime = ScannerRuntime(dns=StubDns(), http=StubHttp(), sandbox=sandbox)  # type: ignore[arg-type]
+    runtime = ScannerRuntime(
+        dns=StubDns(),  # type: ignore[arg-type]
+        http=StubHttp(),  # type: ignore[arg-type]
+        sandbox=sandbox,
+        vuln_intel=intel,
+    )
     return ScanContext(
         org_id=uuid4(),
         scan_id=uuid4(),
@@ -45,8 +95,16 @@ def _ctx(result: SandboxResult | None = None, *, with_artifact: bool = True) -> 
     )
 
 
-def _ok_payload(fmt: str, slices: list[dict[str, Any]]) -> bytes:
-    return json.dumps({"version": 1, "status": "ok", "format": fmt, "slices": slices}).encode()
+def _ok_payload(
+    fmt: str,
+    slices: list[dict[str, Any]],
+    *,
+    components: list[dict[str, Any]] | None = None,
+) -> bytes:
+    payload: dict[str, Any] = {"version": 1, "status": "ok", "format": fmt, "slices": slices}
+    if components is not None:
+        payload["components"] = components
+    return json.dumps(payload).encode()
 
 
 def _elf_slice(
@@ -329,7 +387,10 @@ def test_apk_and_ipa_are_accepted_with_empty_slices() -> None:
     asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
     out = BinaryNative().run(_ctx(SandboxResult(0, _ok_payload("apk", []))), asset)
     assert out.findings == ()
-    assert out.observations[0].details == {"binary": {"format": "apk", "slices": []}}
+    assert out.observations[0].details == {
+        "binary": {"format": "apk", "slices": []},
+        "components": [],
+    }
 
 
 def test_large_library_list_is_trimmed_to_fit_observation_cap() -> None:
@@ -451,3 +512,174 @@ def test_multibyte_unicode_rpaths_are_bounded_to_evidence_limit() -> None:
         asset,
     )
     assert "truncated" not in small.findings[0].evidence[0].data
+
+
+def test_component_inventory_and_cve_matching() -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    intel = _FakeVulnIntel(
+        {
+            ("openssl", "openssl", "1.0.2k"): (
+                _vuln("CVE-2017-3731", cvss=7.5, in_kev=False, epss=0.4),
+                _vuln("CVE-2022-0778", cvss=7.5, in_kev=True, epss=0.8),
+            ),
+            ("zlib", "zlib", "1.2.11"): (
+                _vuln("CVE-2022-37434", cvss=9.8, in_kev=False, epss=0.6),
+            ),
+        }
+    )
+    components = [
+        {
+            "name": "openssl",
+            "display_name": "OpenSSL",
+            "version": "1.0.2k",
+            "source": "embedded_string",
+            "evidence": "OpenSSL 1.0.2k  26 Jan 2017",
+        },
+        {
+            "name": "zlib",
+            "display_name": "zlib",
+            "version": "1.2.11",
+            "source": "soname",
+            "evidence": "soname:libz.so.1.2.11",
+        },
+        {
+            "name": "curl",
+            "display_name": "libcurl",
+            "version": None,
+            "source": "import",
+            "evidence": "import:libcurl.so.4",
+        },
+    ]
+    out = BinaryNative().run(
+        _ctx(
+            SandboxResult(0, _ok_payload("elf", [_elf_slice()], components=components)), intel=intel
+        ),
+        asset,
+    )
+
+    assert out.observations[0].details["components"] == [
+        {
+            "name": "OpenSSL",
+            "version": "1.0.2k",
+            "evidence": "OpenSSL 1.0.2k  26 Jan 2017",
+            "source": "embedded_string",
+        },
+        {
+            "name": "zlib",
+            "version": "1.2.11",
+            "evidence": "soname:libz.so.1.2.11",
+            "source": "soname",
+        },
+        {
+            "name": "libcurl",
+            "version": None,
+            "evidence": "import:libcurl.so.4",
+            "source": "import",
+        },
+    ]
+    by_loc = {f.location: f for f in out.findings}
+    assert set(by_loc) == {"openssl", "zlib"}
+
+    ssl = by_loc["openssl"]
+    assert ssl.rule_id == "binary.components.known_vulnerable"
+    assert ssl.confidence is Confidence.MEDIUM
+    # High CVSS (7.5) + CISA KEV bumps severity to CRITICAL.
+    assert ssl.severity is Severity.CRITICAL
+    assert ssl.evidence[0].data["total_cves"] == 2
+    assert isinstance(ssl.evidence[0].data["vuln_set_sha256"], str)
+    assert ssl.remediation_context["product"] == "OpenSSL"
+    assert ssl.remediation_context["version"] == "1.0.2k"
+
+    zlib_f = by_loc["zlib"]
+    assert zlib_f.confidence is Confidence.LOW
+    assert zlib_f.severity is Severity.CRITICAL
+
+
+def test_patched_component_version_produces_zero_findings() -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    components = [
+        {
+            "name": "openssl",
+            "display_name": "OpenSSL",
+            "version": "3.0.15",
+            "source": "embedded_string",
+            "evidence": "OpenSSL 3.0.15",
+        }
+    ]
+    out = BinaryNative().run(
+        _ctx(
+            SandboxResult(0, _ok_payload("elf", [_elf_slice()], components=components)),
+            intel=_FakeVulnIntel({}),
+        ),
+        asset,
+    )
+    assert out.findings == ()
+    assert len(out.observations[0].details["components"]) == 1  # type: ignore[arg-type]
+
+
+def test_oversized_component_list_is_trimmed_to_observation_cap() -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    components = [
+        {
+            "name": f"comp_{i}",
+            "display_name": f"Component {i}",
+            "version": "1.2.3",
+            "source": "embedded_string",
+            "evidence": f"comp_{i} " + ("x" * 115),
+        }
+        for i in range(100)
+    ]
+    out = BinaryNative().run(
+        _ctx(SandboxResult(0, _ok_payload("elf", [_elf_slice()], components=components))),
+        asset,
+    )
+    encoded = json.dumps(out.observations[0].details, ensure_ascii=False, allow_nan=False).encode()
+    assert len(encoded) <= MAX_ASSET_DETAILS_BYTES
+    binary_details = out.observations[0].details["binary"]
+    assert isinstance(binary_details, dict)
+    assert binary_details["components_truncated"] is True
+
+
+def test_multiple_versions_for_same_component_are_ordered_deterministically() -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    intel = _FakeVulnIntel(
+        {
+            ("openssl", "openssl", "1.0.2k"): (_vuln("CVE-2017-3731"),),
+            ("openssl", "openssl", "1.1.1w"): (_vuln("CVE-2023-5678"),),
+        }
+    )
+    soname_first = [
+        {
+            "name": "openssl",
+            "display_name": "OpenSSL",
+            "version": "1.1.1w",
+            "source": "soname",
+            "evidence": "soname:libssl.so.1.1.1w",
+        },
+        {
+            "name": "openssl",
+            "display_name": "OpenSSL",
+            "version": "1.0.2k",
+            "source": "embedded_string",
+            "evidence": "OpenSSL 1.0.2k",
+        },
+    ]
+    out_a = BinaryNative().run(
+        _ctx(
+            SandboxResult(0, _ok_payload("elf", [_elf_slice()], components=soname_first)),
+            intel=intel,
+        ),
+        asset,
+    )
+    out_b = BinaryNative().run(
+        _ctx(
+            SandboxResult(
+                0, _ok_payload("elf", [_elf_slice()], components=list(reversed(soname_first)))
+            ),
+            intel=intel,
+        ),
+        asset,
+    )
+    assert out_a.findings == out_b.findings
+    assert out_a.findings[0].confidence is Confidence.MEDIUM
+    assert out_a.findings[0].evidence[0].data["versions"] == ["1.0.2k", "1.1.1w"]

@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 from collections.abc import Callable, Iterator
+from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
 from uuid import UUID, uuid4
 
@@ -17,8 +18,10 @@ import pytest
 
 from attacksurf.config import SandboxLauncherSettings, SandboxProxySettings
 from attacksurf.domain.assets import AssetType
+from attacksurf.domain.findings import Confidence
 from attacksurf.domain.net import ScannerRuntime
 from attacksurf.domain.scanners import AssetRef, ScanContext, ScannerError
+from attacksurf.domain.vulnintel import ProductVulnerability
 from attacksurf.infra.sandbox import LauncherSandboxRunner
 from attacksurf.sandbox_launcher.catalog import CATALOG, load_catalog
 from attacksurf.sandbox_launcher.proxy import ProxyClient
@@ -303,3 +306,98 @@ def test_elf_with_duplicate_separator_unsafe_rpath_is_flagged_in_sandbox(
     assert ("binary.hardening.unsafe_rpath", "") in findings
     slice_info = details["binary"]["slices"][0]  # type: ignore[index]
     assert slice_info["hardening"]["unsafe_rpath"] == ["/var//tmp"]
+
+
+class _RecordedVulnIntel:
+    def __init__(
+        self, catalog: dict[tuple[str, str, str], tuple[ProductVulnerability, ...]]
+    ) -> None:
+        self._catalog = catalog
+
+    def match_product(
+        self, vendor: str, product: str, version: str
+    ) -> tuple[ProductVulnerability, ...]:
+        return self._catalog.get((vendor, product, version), ())
+
+
+def test_openssl_fixture_extracts_components_and_flags_cves_in_sandbox(
+    binary_runner: LauncherSandboxRunner,
+    stage_bytes: Callable[[bytes], UUID],
+) -> None:
+    artifact_id = stage_bytes((NATIVE_FIXTURES / "elf_openssl_1_0_2k").read_bytes())
+    asset = AssetRef(type=AssetType.BINARY, value="sha256:" + "b" * 64)
+    intel = _RecordedVulnIntel(
+        {
+            ("openssl", "openssl", "1.0.2k"): (
+                ProductVulnerability(
+                    cve_id="CVE-2017-3735",
+                    description="Malformed X.509 IPAddressFamily in OpenSSL 1.0.2k.",
+                    published_at=datetime(2017, 8, 28, tzinfo=UTC),
+                    cvss_v3_score=5.3,
+                    cvss_v3_vector=None,
+                    cvss_v4_score=None,
+                    cvss_v4_vector=None,
+                    in_kev=False,
+                    kev_date_added=None,
+                    epss_score=0.25,
+                    epss_percentile=0.8,
+                ),
+                ProductVulnerability(
+                    cve_id="CVE-2022-0778",
+                    description="Infinite loop in BN_mod_sqrt().",
+                    published_at=datetime(2022, 3, 15, tzinfo=UTC),
+                    cvss_v3_score=7.5,
+                    cvss_v3_vector=None,
+                    cvss_v4_score=None,
+                    cvss_v4_vector=None,
+                    in_kev=True,
+                    kev_date_added=date(2022, 3, 25),
+                    epss_score=0.85,
+                    epss_percentile=0.97,
+                ),
+            )
+        }
+    )
+    ctx = ScanContext(
+        org_id=uuid4(),
+        scan_id=uuid4(),
+        root_asset=asset,
+        profile="binary_static",
+        runtime=ScannerRuntime(
+            dns=StubDns(),  # type: ignore[arg-type]
+            http=StubHttp(),  # type: ignore[arg-type]
+            sandbox=binary_runner,
+            vuln_intel=intel,
+        ),
+        artifact_id=artifact_id,
+    )
+
+    output = BinaryNative().run(ctx, asset)
+
+    components = output.observations[0].details["components"]
+    assert isinstance(components, list)
+    assert any(
+        isinstance(c, dict)
+        and c.get("name") == "OpenSSL"
+        and c.get("version") == "1.0.2k"
+        and c.get("source") == "embedded_string"
+        for c in components
+    )
+    assert any(
+        isinstance(c, dict) and c.get("name") == "zlib" and c.get("version") == "1.2.11"
+        for c in components
+    )
+
+    vuln_findings = [
+        f for f in output.findings if f.rule_id == "binary.components.known_vulnerable"
+    ]
+    assert len(vuln_findings) == 1
+    finding = vuln_findings[0]
+    assert finding.location == "openssl"
+    assert finding.confidence is Confidence.MEDIUM
+    cves = finding.evidence[0].data["cves"]
+    assert isinstance(cves, list)
+    assert {str(c["cve_id"]) for c in cves if isinstance(c, dict)} == {
+        "CVE-2022-0778",
+        "CVE-2017-3735",
+    }
