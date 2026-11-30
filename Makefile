@@ -51,8 +51,8 @@ audit: ## Run pip-audit against locked dependencies in uv.lock
 screenshots: ## Capture light/dark desktop & mobile UI screenshots into screenshots/latest
 	uv run python scripts/capture_screenshots.py --out screenshots/latest
 
-sandbox-images: ## Build the sandbox fixture image(s) and print their IDs (needs Docker)
-	./scripts/build-sandbox-images.sh
+sandbox-images: ## Build the sandbox image(s) and update .sandbox/images.lock (needs Docker)
+	./scripts/build-sandbox-images.sh --write-lock .sandbox/images.lock
 
 # Without gVisor: SANDBOX_ALLOW_RUNC=true make sandbox-test
 sandbox-test: ## Run the sandbox runtime tests with real containers (needs Docker)

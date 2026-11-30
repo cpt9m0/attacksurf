@@ -1,0 +1,6 @@
+*
+!sandbox/images/gitleaks/
+!sandbox/images/gitleaks/**
+!src/attacksurf/sandbox_tools/
+!src/attacksurf/sandbox_tools/**
+**/__pycache__

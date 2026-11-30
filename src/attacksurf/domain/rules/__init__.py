@@ -18,10 +18,11 @@ from attacksurf.domain.rules.catalog import (
 from attacksurf.domain.rules.catalog import (
     get_rule as _get_rule,
 )
+from attacksurf.domain.rules.code import CODE_RULES
 from attacksurf.domain.rules.dns import DNS_RULES
 from attacksurf.domain.rules.web import WEB_RULES
 
-_ALL_RULES: tuple[Rule, ...] = (*DNS_RULES, *WEB_RULES, *BINARY_RULES)
+_ALL_RULES: tuple[Rule, ...] = (*DNS_RULES, *WEB_RULES, *BINARY_RULES, *CODE_RULES)
 RULES: Mapping[str, Rule] = MappingProxyType(build_catalog(_ALL_RULES))
 
 

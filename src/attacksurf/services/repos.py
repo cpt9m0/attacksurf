@@ -14,7 +14,7 @@ from attacksurf.domain.artifacts import (
     sniff_archive,
 )
 from attacksurf.domain.assets import AssetSource, AssetType, upload_repo_value
-from attacksurf.domain.jobs import TaskQueue
+from attacksurf.domain.jobs import WorkflowQueue
 from attacksurf.scanners.profiles import CODE_PROFILE
 from attacksurf.services.assets import record_asset
 from attacksurf.services.uploads import (
@@ -25,8 +25,14 @@ from attacksurf.services.uploads import (
 )
 
 CODE_SCAN_TASK = "analysis.code_scan"
+CODE_SCANNER = "code.secrets"
 _CODE_SCAN = AnalysisRequest(
-    ArtifactKind.REPO, CODE_PROFILE, CODE_SCAN_TASK, "repo.archive_uploaded"
+    ArtifactKind.REPO,
+    CODE_PROFILE,
+    CODE_SCAN_TASK,
+    "repo.archive_uploaded",
+    scanner=CODE_SCANNER,
+    pipeline=True,
 )
 
 
@@ -34,7 +40,7 @@ def upload_repo_archive(
     session: Session,
     store: ArtifactStore,
     policy: ArtifactPolicy,
-    queue: TaskQueue,
+    queue: WorkflowQueue,
     *,
     org_id: UUID,
     filename: str,

@@ -555,9 +555,15 @@ def test_sandbox_tools_import_only_the_standard_library() -> None:
     for source in Path(extractor.__file__).parent.glob("*.py"):
         for node in ast.walk(ast.parse(source.read_text())):
             if isinstance(node, ast.Import):
-                imported.update(alias.name.split(".")[0] for alias in node.names)
+                for alias in node.names:
+                    if not alias.name.startswith("attacksurf.sandbox_tools."):
+                        imported.add(alias.name.split(".")[0])
             elif isinstance(node, ast.ImportFrom):
                 assert node.level == 0
-                imported.add((node.module or "").split(".")[0])
+                module = node.module or ""
+                if module != "attacksurf.sandbox_tools" and not module.startswith(
+                    "attacksurf.sandbox_tools."
+                ):
+                    imported.add(module.split(".")[0])
 
     assert imported <= sys.stdlib_module_names

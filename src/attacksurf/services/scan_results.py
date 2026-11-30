@@ -726,6 +726,13 @@ def _digest_json(data: dict[str, Any]) -> str:
     collections are sorted before hashing; a CNAME chain's order is the path and is kept.
     """
     normalized = dict(data)
+    if "secret_hash" in normalized:
+        return _canonical_json(
+            {
+                "secret_hash": normalized["secret_hash"],
+                "gitleaks_rule": normalized.get("gitleaks_rule"),
+            }
+        )
     for key in _UNORDERED_EVIDENCE_KEYS:
         items = normalized.get(key)
         if key == "values" and normalized.get("record") == "CNAME":

@@ -63,6 +63,7 @@ from attacksurf.domain.scope import (
     check_public_hostname,
     hostname_allowed,
 )
+from attacksurf.domain.secrets import SecretHasher
 from attacksurf.infra import public_suffix
 from attacksurf.infra.authoritative_dns import AuthoritativeLookup
 from attacksurf.infra.http import bounded_limit
@@ -107,6 +108,7 @@ class ScopeGuard(ScannerGate):
         user_agent: str | None = None,
         tls: TlsConnector | None = None,
         vuln_intel: VulnIntelLookup | None = None,
+        secret_hasher: SecretHasher | None = None,
     ) -> None:
         self._dns = dns
         self._http = http
@@ -120,6 +122,7 @@ class ScopeGuard(ScannerGate):
         self._user_agent = user_agent
         self._tls = tls
         self._vuln_intel = vuln_intel
+        self._secret_hasher = secret_hasher
 
     def check(self, ctx: ScanContext, asset: AssetRef, scanner: Scanner) -> ScannerRuntime:
         """Validate and authorize one run. Raises `ScopeError`, and the job is then skipped."""
@@ -220,6 +223,7 @@ class ScopeGuard(ScannerGate):
             ),
             tls=tls_inspector,
             vuln_intel=self._vuln_intel,
+            secret_hasher=self._secret_hasher if grant.sandbox_analyzers else None,
         )
 
     def _check_target(self, asset: AssetRef, scanner: Scanner) -> None:
@@ -243,7 +247,7 @@ class ScopeGuard(ScannerGate):
             if port not in allowed:
                 raise ScopeError("The URL port is outside the scanner's allowed web ports.")
             del host
-        elif asset.type is AssetType.BINARY:
+        elif asset.type in {AssetType.BINARY, AssetType.REPO}:
             grant = scanner.grant
             has_network = (
                 grant.http is not HttpPermission.NONE
@@ -256,7 +260,8 @@ class ScopeGuard(ScannerGate):
             )
             if scanner.queue != "analysis" or has_network:
                 raise ScopePolicyError(
-                    "Binary assets may only be scanned by network-isolated analysis scanners."
+                    "Binary and repository assets may only be scanned by "
+                    "network-isolated analysis scanners."
                 )
         else:
             raise ScopeError("This asset type can't be scanned over the network.")
@@ -264,7 +269,7 @@ class ScopeGuard(ScannerGate):
     def _target_host(self, asset: AssetRef) -> str:
         if asset.type is AssetType.URL:
             return self._check_host(request_host(asset.value))
-        if asset.type is AssetType.BINARY:
+        if asset.type in {AssetType.BINARY, AssetType.REPO}:
             return asset.value
         return asset.value
 

@@ -6,6 +6,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
 ## [Unreleased]
 
 ### Added
+- Codebase hardcoded secret scanning (`#212`): added repo-root sandbox image builds with allow-list
+  `Dockerfile.dockerignore` files and local `.sandbox/images.lock` support, the stdlib-only
+  `sandbox_tools/secrets.py` wrapper, the digest/SHA-256-pinned `gitleaks` analyzer image (v8.30.1,
+  MIT, documented in `NOTICE`), `SecretHasher` / `HmacSecretHasher` (`APP_ENCRYPTION_KEY` HKDF
+  per-org keyed secret hashes so raw secrets stay in the sandbox), `ScopeGuard` `repo` admission for
+  networkless `analysis` scanners, `code.secrets.*` rules and `code.secrets` scanner in
+  `WORKER_PROFILES["code"]`, shared `services/analysis_scans.py` + `services/code_scans.py` wired
+  to `analysis.code_scan -> passive.diff -> passive.finalize` (ADR 0035), and real-container
+  `gitleaks` + secret-leak regression tests.
 - Native binary component inventory & CVE matching (`#104`): added curated imported-library,
   versioned-SONAME, and bounded streaming embedded-banner extractors in
   `sandbox/images/binary-native/signatures.py` (OpenSSL, zlib, libcurl, SQLite, libpng, BusyBox,

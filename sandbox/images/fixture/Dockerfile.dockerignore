@@ -1,0 +1,4 @@
+*
+!sandbox/images/fixture/
+!sandbox/images/fixture/**
+**/__pycache__

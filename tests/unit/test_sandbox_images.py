@@ -252,8 +252,29 @@ def test_build_script_builds_each_image_and_prints_its_id(tmp_path: Path) -> Non
     assert result.returncode == 0, result.stderr
     assert sorted(result.stdout.splitlines()) == [f"{name} {IMAGE_ID}" for name in names]
     calls = log.read_text().splitlines()
-    assert "build --tag attacksurf-sandbox-fixture:ci sandbox/images/fixture" in calls
+    assert (
+        "build --tag attacksurf-sandbox-fixture:ci -f sandbox/images/fixture/Dockerfile ." in calls
+    )
     assert "image inspect --format {{.Id}} attacksurf-sandbox-fixture:ci" in calls
+
+
+def test_build_script_writes_lock_file_when_requested(tmp_path: Path) -> None:
+    lock_path = tmp_path / "out" / "images.lock"
+    result, _log = run_build(tmp_path, "--write-lock", str(lock_path), "fixture")
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(lock_path.read_text()) == {"fixture": IMAGE_ID}
+
+
+def test_every_sandbox_image_has_allowlist_dockerignore() -> None:
+    dockerfiles = sorted(IMAGES.glob("*/Dockerfile"))
+    assert dockerfiles
+    for dockerfile in dockerfiles:
+        ignore_file = dockerfile.with_name("Dockerfile.dockerignore")
+        assert ignore_file.is_file(), f"Missing {ignore_file}"
+        lines = [line.strip() for line in ignore_file.read_text().splitlines() if line.strip()]
+        assert lines[0] == "*", f"{ignore_file} must start with `*` allow-list ignore"
+        assert any(line.startswith("!") for line in lines[1:]), ignore_file
 
 
 def test_build_script_builds_only_the_named_image(tmp_path: Path) -> None:
@@ -446,7 +467,11 @@ def test_binary_native_image_matches_base_runs_as_sandbox_user_and_pins_lief() -
     assert re.findall(r"^USER\s+(\S+)", dockerfile, re.MULTILINE) == [SANDBOX_USER]
     assert "--require-hashes" in dockerfile
     assert "--only-binary=:all:" in dockerfile
-    assert "COPY --chmod=0644 signatures.py /opt/binary-native/signatures.py" in dockerfile
+    copy_sig = (
+        "COPY --chmod=0644 sandbox/images/binary-native/signatures.py "
+        "/opt/binary-native/signatures.py"
+    )
+    assert copy_sig in dockerfile
     assert (image_dir / "signatures.py").is_file()
     reqs = (image_dir / "requirements.txt").read_text()
     assert "lief==1.0.0" in reqs
@@ -455,6 +480,25 @@ def test_binary_native_image_matches_base_runs_as_sandbox_user_and_pins_lief() -
     notice = (ROOT / "NOTICE").read_text()
     assert "LIEF 1.0.0" in notice
     assert "Apache-2.0" in notice
+
+
+def test_gitleaks_image_matches_base_runs_as_sandbox_user_and_pins_release() -> None:
+    image_dir = IMAGES / "gitleaks"
+    dockerfile = (image_dir / "Dockerfile").read_text()
+    app_base = FROM_LINE.findall((ROOT / "Dockerfile").read_text())[0]
+
+    assert FROM_LINE.findall(dockerfile) == [app_base]
+    assert re.findall(r"^USER\s+(\S+)", dockerfile, re.MULTILINE) == [SANDBOX_USER]
+    assert "TMPDIR=/scratch" in dockerfile
+    assert "ARG GITLEAKS_VERSION=8.30.1" in dockerfile
+    assert "ARG GITLEAKS_SHA256=" in dockerfile
+    assert (image_dir / "gitleaks.toml").is_file()
+    assert (image_dir / "gitleaksignore").is_file()
+    assert (image_dir / "gitleaksignore").read_text() == ""
+    assert (image_dir / "LICENSE-GITLEAKS.txt").is_file()
+    notice = (ROOT / "NOTICE").read_text()
+    assert "gitleaks 8.30.1" in notice
+    assert "MIT" in notice
 
 
 def test_binary_native_collect_rpaths_flags_unsafe_entries_past_cap(

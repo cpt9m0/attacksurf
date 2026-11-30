@@ -1,8 +1,12 @@
 """Password hashing (argon2id) and envelope encryption for data at rest (ADR 0028)."""
 
+import hashlib
+import hmac
+import re
 import secrets
 from collections.abc import Iterator, Sequence
 from typing import Protocol
+from uuid import UUID
 
 from argon2 import PasswordHasher as _Argon2
 from argon2.exceptions import InvalidHashError, VerificationError
@@ -11,9 +15,13 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.hashes import SHA256
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from attacksurf.domain.secrets import SecretHashError
+
 KEY_BYTES = 32
 CHUNK_BYTES = 64 * 1024  # plaintext per frame: what a stream holds in memory at a time
 _KEK_INFO = b"attacksurf/kek/v1/"
+_SECRET_HASH_INFO = b"attacksurf/secret-hash/v1"
+_SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
 _ENVELOPE_VERSION = b"\x01"
 _BLOB_MAGIC = b"ASAF\x01"  # format name + version; authenticated with every frame
 _PREFIX_BYTES = 7  # random per blob; with the 4-byte counter and final flag: a 12-byte nonce
@@ -138,6 +146,22 @@ class SecretCipher:
             except DecryptionError:
                 continue
         raise DecryptionError
+
+
+class HmacSecretHasher:
+    """Per-org keyed HMAC-SHA256 over unkeyed secret SHA-256 digests (ADR 0035, #212)."""
+
+    def __init__(self, app_key: bytes) -> None:
+        if len(app_key) != KEY_BYTES:
+            raise ValueError("The app key must be 32 bytes.")
+        kdf = HKDF(algorithm=SHA256(), length=KEY_BYTES, salt=None, info=_SECRET_HASH_INFO)
+        self._key = kdf.derive(app_key)
+
+    def key_hash(self, org_id: UUID, sha256_hex: str) -> str:
+        if _SHA256_HEX_RE.fullmatch(sha256_hex) is None:
+            raise SecretHashError("Invalid secret digest.")
+        msg = org_id.bytes + bytes.fromhex(sha256_hex)
+        return hmac.new(self._key, msg, hashlib.sha256).hexdigest()
 
 
 def _read_full(source: ByteSource, size: int) -> bytes:

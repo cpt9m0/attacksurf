@@ -1,0 +1,317 @@
+"""Strict contract-v1 parser and normalizer for `sandbox_tools/secrets.py` output (ADR 0035)."""
+
+import json
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
+from typing import Any, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
+
+from attacksurf.domain.findings import Confidence, EvidenceKind
+from attacksurf.domain.sandbox import SandboxResult
+from attacksurf.domain.scanners import (
+    MAX_ASSET_DETAILS_BYTES,
+    AssetObservation,
+    AssetRef,
+    RawEvidence,
+    RawFinding,
+    ScannerError,
+    ScanOutput,
+)
+from attacksurf.domain.secrets import SecretHasher, SecretHashError
+
+MAX_ANALYZER_STDOUT_BYTES = 1024 * 1024
+MAX_FINDINGS = 1000
+MAX_SKIPPED_SAMPLE = 50
+MAX_OCCURRENCES = 20
+_EXIT_REJECTED = 3
+_EXIT_ERROR = 4
+
+FALLBACK_RULE = "code.secrets.other"
+
+PREVIEW_RE = re.compile(r"^(?:\[redacted\]|…[^…]{2}|[^…]{4}…[^…]{4})$")
+RULE_RE = re.compile(r"^[a-z0-9-]{1,64}$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+_REJECTED_REASONS = frozenset(
+    {
+        "invalid_name",
+        "unsafe_path",
+        "depth_cap",
+        "ratio_cap",
+        "total_size_cap",
+        "file_size_cap",
+        "entry_count_cap",
+        "duplicate_path",
+        "write_failed",
+        "encrypted_entry",
+        "unsupported_method",
+        "corrupt_archive",
+        "header_mismatch",
+        "unsupported_type",
+        "unknown_format",
+        "too_many_findings",
+        "output_too_large",
+    }
+)
+_ERROR_REASONS = frozenset({"io_error", "tool_failed", "invalid_report"})
+
+_TEST_PATH_SEGMENTS = frozenset(
+    {
+        "test",
+        "tests",
+        "__tests__",
+        "spec",
+        "specs",
+        "fixture",
+        "fixtures",
+        "testdata",
+        "test_data",
+        "mocks",
+        "__mocks__",
+    }
+)
+
+GITLEAKS_RULE_MAP: dict[str, str] = {
+    "aws-access-token": "code.secrets.aws_access_key",
+    "aws-amazon-bedrock-api-key-long-lived": "code.secrets.aws_access_key",
+    "aws-amazon-bedrock-api-key-short-lived": "code.secrets.aws_access_key",
+    "github-pat": "code.secrets.github_token",
+    "github-fine-grained-pat": "code.secrets.github_token",
+    "github-oauth": "code.secrets.github_token",
+    "github-app-token": "code.secrets.github_token",
+    "github-refresh-token": "code.secrets.github_token",
+    "gitlab-pat": "code.secrets.gitlab_token",
+    "gitlab-pat-routable": "code.secrets.gitlab_token",
+    "gitlab-deploy-token": "code.secrets.gitlab_token",
+    "gitlab-runner-authentication-token": "code.secrets.gitlab_token",
+    "gitlab-runner-authentication-token-routable": "code.secrets.gitlab_token",
+    "gitlab-cicd-job-token": "code.secrets.gitlab_token",
+    "gitlab-incoming-mail-token": "code.secrets.gitlab_token",
+    "gitlab-feed-token": "code.secrets.gitlab_token",
+    "gitlab-feature-flag-client-token": "code.secrets.gitlab_token",
+    "gitlab-kubernetes-agent-token": "code.secrets.gitlab_token",
+    "gitlab-oauth-app-secret": "code.secrets.gitlab_token",
+    "gitlab-ptt": "code.secrets.gitlab_token",
+    "gitlab-rrt": "code.secrets.gitlab_token",
+    "gitlab-scim-token": "code.secrets.gitlab_token",
+    "gitlab-session-cookie": "code.secrets.gitlab_token",
+    "private-key": "code.secrets.private_key",
+    "slack-webhook-url": "code.secrets.slack_webhook",
+    "slack-access-token": "code.secrets.slack_token",
+    "slack-bot-token": "code.secrets.slack_token",
+    "slack-user-token": "code.secrets.slack_token",
+    "slack-app-token": "code.secrets.slack_token",
+    "slack-config-access-token": "code.secrets.slack_token",
+    "slack-config-refresh-token": "code.secrets.slack_token",
+    "slack-legacy-bot-token": "code.secrets.slack_token",
+    "slack-legacy-token": "code.secrets.slack_token",
+    "slack-legacy-workspace-token": "code.secrets.slack_token",
+    "stripe-access-token": "code.secrets.stripe_key",
+    "gcp-api-key": "code.secrets.google_api_key",
+    "generic-api-key": "code.secrets.generic_api_key",
+}
+
+
+class _StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class SkippedSampleEntry(_StrictModel):
+    path: str = Field(min_length=1, max_length=256)
+    reason: Literal["symlink", "hardlink", "device", "fifo", "unsupported_type"]
+
+
+class ExtractionPayload(_StrictModel):
+    format: Literal["zip", "tar", "tar.gz", "tar.bz2", "tar.xz"]
+    files: int = Field(ge=0)
+    total_bytes: int = Field(ge=0)
+    skipped: int = Field(ge=0)
+    skipped_sample: tuple[SkippedSampleEntry, ...] = Field(max_length=MAX_SKIPPED_SAMPLE)
+
+
+class WrapperFinding(_StrictModel):
+    rule: str = Field(pattern=RULE_RE.pattern)
+    path: str = Field(min_length=1, max_length=512)
+    line: int = Field(ge=1)
+    preview: str = Field(pattern=PREVIEW_RE.pattern)
+    sha256: str = Field(pattern=SHA256_RE.pattern)
+
+
+class SecretsOkPayload(_StrictModel):
+    version: Literal[1]
+    status: Literal["ok"]
+    extraction: ExtractionPayload
+    findings: tuple[WrapperFinding, ...] = Field(max_length=MAX_FINDINGS)
+
+
+class SecretsFailurePayload(_StrictModel):
+    version: Literal[1]
+    status: Literal["rejected", "error"]
+    reason: str = Field(min_length=1, max_length=64)
+
+
+def is_test_path(path: str) -> bool:
+    """True when `path` sits under a test/fixture/mock directory or uses a test filename."""
+    parts = [segment.lower() for segment in path.replace("\\", "/").split("/") if segment]
+    if any(segment in _TEST_PATH_SEGMENTS for segment in parts):
+        return True
+    filename = parts[-1] if parts else ""
+    return (
+        fnmatchcase(filename, "test_*")
+        or fnmatchcase(filename, "*_test.*")
+        or fnmatchcase(filename, "*.test.*")
+        or fnmatchcase(filename, "*.spec.*")
+    )
+
+
+def map_gitleaks_rule(gitleaks_rule: str) -> str:
+    return GITLEAKS_RULE_MAP.get(gitleaks_rule, FALLBACK_RULE)
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate key")
+    return result
+
+
+def _parse_contract_v1(result: SandboxResult) -> SecretsOkPayload:
+    if result.timed_out:
+        raise ScannerError("Code secret scan timed out.")
+    if result.output_exceeded or len(result.stdout) > MAX_ANALYZER_STDOUT_BYTES:
+        raise ScannerError("Code secret analyzer output exceeded the size limit.")
+    try:
+        parsed = json.loads(result.stdout.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        raise ScannerError("Code secret analyzer returned an invalid result.") from None
+    if not isinstance(parsed, Mapping):
+        raise ScannerError("Code secret analyzer returned an invalid result.")
+
+    status = parsed.get("status")
+    if status == "ok" and result.exit_code == 0:
+        try:
+            return SecretsOkPayload.model_validate(parsed)
+        except ValidationError:
+            raise ScannerError("Code secret analyzer returned an invalid result.") from None
+    if status == "rejected" and result.exit_code == _EXIT_REJECTED:
+        try:
+            failure = SecretsFailurePayload.model_validate(parsed)
+        except ValidationError:
+            raise ScannerError("Code secret analyzer returned an invalid result.") from None
+        if failure.reason in _REJECTED_REASONS:
+            raise ScannerError(f"Archive rejected by secret scanner ({failure.reason}).")
+    if status == "error" and result.exit_code == _EXIT_ERROR:
+        try:
+            failure = SecretsFailurePayload.model_validate(parsed)
+        except ValidationError:
+            raise ScannerError("Code secret analyzer returned an invalid result.") from None
+        if failure.reason in _ERROR_REASONS:
+            raise ScannerError(f"Code secret scan failed ({failure.reason}).")
+    raise ScannerError("Code secret analyzer returned an invalid result.")
+
+
+@dataclass
+class _FindingGroup:
+    preview: str
+    gitleaks_rules: set[str] = field(default_factory=set)
+    occurrences: dict[tuple[str, int], bool] = field(default_factory=dict)
+
+
+def _bounded_extraction_details(extraction: ExtractionPayload) -> dict[str, JsonValue]:
+    sample: list[JsonValue] = [
+        {"path": entry.path, "reason": entry.reason} for entry in extraction.skipped_sample
+    ]
+    truncated = False
+    while True:
+        details: dict[str, JsonValue] = {
+            "format": extraction.format,
+            "files": extraction.files,
+            "total_bytes": extraction.total_bytes,
+            "skipped": extraction.skipped,
+            "skipped_sample": sample,
+        }
+        if truncated:
+            details["skipped_sample_truncated"] = True
+        encoded = json.dumps({"secrets_scan": details}, ensure_ascii=False, allow_nan=False).encode(
+            "utf-8"
+        )
+        if len(encoded) <= MAX_ASSET_DETAILS_BYTES:
+            return details
+        if not sample:
+            return {
+                "format": extraction.format,
+                "files": extraction.files,
+                "total_bytes": extraction.total_bytes,
+                "skipped": extraction.skipped,
+                "skipped_sample": [],
+                "skipped_sample_truncated": True,
+            }
+        sample.pop()
+        truncated = True
+
+
+def parse_secrets_output(
+    result: SandboxResult,
+    *,
+    org_id: UUID,
+    target: AssetRef,
+    secret_hasher: SecretHasher,
+) -> ScanOutput:
+    """Validate wrapper output, key-hash secrets per org, group occurrences, and cap details."""
+    ok = _parse_contract_v1(result)
+
+    groups: dict[tuple[str, str], _FindingGroup] = {}
+    for item in ok.findings:
+        try:
+            keyed_hash = secret_hasher.key_hash(org_id, item.sha256)
+        except SecretHashError as exc:
+            raise ScannerError("Secret hashing is not configured.") from exc
+        catalog_rule = map_gitleaks_rule(item.rule)
+        key = (catalog_rule, keyed_hash)
+        group = groups.get(key)
+        if group is None:
+            group = _FindingGroup(preview=item.preview)
+            groups[key] = group
+        group.gitleaks_rules.add(item.rule)
+        group.occurrences[(item.path, item.line)] = is_test_path(item.path)
+
+    findings: list[RawFinding] = []
+    for (catalog_rule, keyed_hash), group in sorted(groups.items()):
+        sorted_occ = sorted(group.occurrences.items(), key=lambda pair: pair[0])
+        shown_occ: list[JsonValue] = [
+            {"path": path, "line": line, "test_path": test_flag}
+            for (path, line), test_flag in sorted_occ[:MAX_OCCURRENCES]
+        ]
+        gitleaks_rule = sorted(group.gitleaks_rules)[0]
+        test_only = all(test_flag for _, test_flag in sorted_occ)
+        evidence = RawEvidence(
+            kind=EvidenceKind.RAW,
+            data={
+                "secret_hash": keyed_hash,
+                "preview": group.preview,
+                "gitleaks_rule": gitleaks_rule,
+                "occurrences": shown_occ,
+                "occurrences_truncated": len(sorted_occ) > MAX_OCCURRENCES,
+                "test_only": test_only,
+            },
+        )
+        remediation_ctx = {"gitleaks_rule": gitleaks_rule} if catalog_rule == FALLBACK_RULE else {}
+        findings.append(
+            RawFinding(
+                rule_id=catalog_rule,
+                location=f"secret:{keyed_hash}",
+                confidence=Confidence.HIGH,
+                remediation_context=remediation_ctx,
+                evidence=(evidence,),
+            )
+        )
+
+    observation = AssetObservation(
+        asset=target,
+        details={"secrets_scan": _bounded_extraction_details(ok.extraction)},
+    )
+    return ScanOutput(findings=tuple(findings), observations=(observation,))
