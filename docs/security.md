@@ -273,7 +273,9 @@ already registered (rate-limited); login never does.
 ## Data sent to LLM providers
 
 Only normalized findings (rule, severity, asset name, trimmed evidence) and aggregate stats.
-When an admin clicks "Test connection" on `/settings`, a minimal structured health-check probe
+Code findings may additionally carry a short, redacted snippet when the org's admin turns on
+`ai_code_snippets`; the default is off (ADR 0037). When an admin clicks "Test connection" on
+`/settings`, a minimal structured health-check probe
 (`{"ok": true}`) is sent with no tenant data. Never sent: credentials, API keys, raw uploads.
 Each AI feature documents its payload here as it is added:
 
@@ -303,13 +305,31 @@ Each AI feature documents its payload here as it is added:
   optional known asset ref; chains with unknown refs are dropped before storage). All input goes
   inside one escaped `<scan_data>` block. Never sent: raw evidence, HTTP headers/cookies, database
   IDs, org or user data, other roots' assets, or other organizations' data.
- Orgs can disable AI or bring their own
+- **Code triage** (#99, ADR 0037, prompt `triage/v3`), per asset batch like triage: with the org's
+  `ai_code_snippets` **off** (default) the same payload as triage v2 — rule, title, severity,
+  confidence, location and the scanner's redacted evidence. With it on, each finding may add up to
+  5 snippets of at most 10 lines and 2,000 characters (the matched range plus ≤3 context lines
+  each side), at most 20 findings and 40,000 snippet characters per call, every snippet passed
+  through `ai/redaction.py` first: known secret patterns, `key = value` assignments, bearer tokens
+  and private-key blocks, tokens of ≥20 characters with Shannon entropy ≥3.5 bits/char, home paths
+  and email addresses are replaced with `<redacted:kind>`, and an ambiguous-entropy token drops the
+  whole snippet. Binary findings never carry bytes, disassembly or decompiled output — only the
+  analyzer's metadata, library versions, bounded banner strings and findings (ADR 0036). All of it
+  goes inside one escaped `<scan_data>` block, delimited as untrusted data.
+- **Repository summary** (#100, ADR 0037): scanner facts only — manifests/languages, frameworks,
+  entrypoints, deploy targets from CI, and the scan's findings under `F1..Fn` refs; it cites
+  finding refs and adds no new code content beyond what code triage already sends.
+Orgs can disable AI or bring their own
 provider key; monthly UTC token budgets (`LLM_MONTHLY_INSTANCE_TOKEN_BUDGET` for the instance key
 and optional per-org caps) skip AI triage and summaries gracefully once reached.
 
 What is stored about each call (`llm_usage`): provider, model, purpose, whose key paid, token
 counts, estimated cost, latency, and on failure the error's class name. Never the prompt, the
-reply, the error message, the API key or the base URL (which can embed credentials).
+reply, the error message, the API key or the base URL (which can embed credentials). A call that
+included code snippets additionally records how many snippets and characters were sent
+(`code_snippet_count`, `code_snippet_chars`, `redaction_count`) and one `ai.code_snippets_sent`
+audit row naming the finding IDs and a SHA-256 of the `<scan_data>` block — never the content
+(ADR 0037).
 
 ## Reporting a vulnerability
 

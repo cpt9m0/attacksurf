@@ -502,6 +502,13 @@ flowchart LR
 - Without an instance key and model, `create_app` logs once that AI is off for orgs without
   their own key.
 - AI consumes **normalized findings only**; scan-derived text is treated as untrusted data.
+- Code and binary content follow ADR 0037: `ai/redaction.py` runs over every snippet before the
+  prompt (secret patterns, `key = value` assignments, high-entropy tokens, home paths, e-mails;
+  an ambiguous token drops the snippet), snippets are capped (≤10 lines / 2,000 chars each, ≤5 per
+  finding, ≤40,000 chars per call), and they are only sent when the org's
+  `OrgSettings.ai_code_snippets` is on (default off, admin-only, audited). Binary findings never
+  carry bytes or disassembly. Each such call records snippet counts on `llm_usage` and an
+  `ai.code_snippets_sent` audit row with finding IDs and a SHA-256 of the `<scan_data>` block.
 - AI output is advisory: adjusted severity is shown next to the scanner's severity and never
   auto-closes findings.
 - Triage (#25, #81, ADR 0029): its reply models live in `ai/schemas.py`
