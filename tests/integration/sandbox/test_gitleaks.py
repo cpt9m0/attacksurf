@@ -154,6 +154,8 @@ def test_gitleaks_marks_repo_ignored_match_despite_repo_config_and_allow(
                 "tree/src/app.py:aws-access-token:1\nsrc/app.py:aws-access-token:1\n"
             ),
             "src/app.py": f'AWS_ACCESS_KEY_ID = "{raw_key}"  # gitleaks:allow\n',
+            "src/client.py": 'API_URL = "https://api.acme.com/customer-path"\n',
+            "tests/config.env": 'DB_HOST="test-only.internal"\n',
         }
     )
     artifact_id = stage_archive(archive)
@@ -188,6 +190,10 @@ def test_gitleaks_marks_repo_ignored_match_despite_repo_config_and_allow(
     assert details["suppressed"] == 1
     assert finding.evidence[0].data["preview"] == f"{raw_key[:4]}…{raw_key[-4:]}"
     assert raw_key not in json.dumps(finding.model_dump(mode="json"))
+    assert output.static_references is not None
+    assert [ref.value for ref in output.static_references] == ["https://api.acme.com"]
+    assert b"customer-path" not in raw_result.stdout
+    assert b"test-only.internal" not in raw_result.stdout
 
 
 def test_gitleaks_clean_tar_with_symlink_reports_skips_and_no_findings(
