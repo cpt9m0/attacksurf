@@ -9,6 +9,7 @@ and paths, applies deterministic per-rule and per-repo caps, and prints one cont
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -218,14 +219,19 @@ _AUTH_HEADER_RE = re.compile(
     r"(?i)(\bAuthorization['\"`]?\s*(?::=|=>|[:=,])\s*)"
     r'(?:"((?:Bearer|Basic|Token)\s+)((?:\\.|[^"\\\n]){8,})"'
     r"|'((?:Bearer|Basic|Token)\s+)((?:\\.|[^'\\\n]){8,})'"
-    r"|`((?:Bearer|Basic|Token)\s+)((?:\\.|[^`\\\n]){8,})`"
+    r"|`((?:Bearer|Basic|Token)\s+)((?:\\`|[^`]){8,})`"
     r"|((?:Bearer|Basic|Token)\s+)([^\s'\"`,)}\]]{8,}))"
 )
 _SECRET_ASSIGN_RE = re.compile(
     r"(?i)(\b[a-z0-9_]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|"
     r"auth[_-]?token|private[_-]?key|client[_-]?secret|db[_-]?pass)[a-z0-9_]*"
     r"['\"`]?\s*(?::=|=>|[:=])\s*)"
-    r'(?:"((?:\\.|[^"\\\n]){4,})"|\'((?:\\.|[^\'\\\n]){4,})\'|`((?:\\.|[^`\\\n]){4,})`)'
+    r'(?:"""((?:(?!"\"\")(?:\\.|[\s\S])){4,})"""'
+    r"|'''((?:(?!''')(?:\\.|[\s\S])){4,})'''"
+    r'|"((?:\\.|[^"\\\n]){4,})"'
+    r"|'((?:\\.|[^'\\\n]){4,})'"
+    r"|`((?:\\`|[^`]){4,})`"
+    r'|(?:"""|\'\'\'|`)([\s\S]{4,})\Z)'
 )
 
 
@@ -252,22 +258,43 @@ def _truncate(text: str, limit: int) -> str:
     return text[: limit - 1] + "…"
 
 
+def _redact_literal_value(value: str) -> str:
+    if "\n" in value or "\r" in value:
+        return "[redacted]"
+    return redact_preview(value)
+
+
 def _redact_auth_header(match: re.Match[str]) -> str:
     prefix = match.group(1)
     for quote, scheme_idx, token_idx in (('"', 2, 3), ("'", 4, 5), ("`", 6, 7)):
         scheme = match.group(scheme_idx)
         if scheme is not None:
-            return f"{prefix}{quote}{scheme}{redact_preview(match.group(token_idx))}{quote}"
-    return f"{prefix}{match.group(8)}{redact_preview(match.group(9))}"
+            return f"{prefix}{quote}{scheme}{_redact_literal_value(match.group(token_idx))}{quote}"
+    return f"{prefix}{match.group(8)}{_redact_literal_value(match.group(9))}"
 
 
 def _redact_secret_assign(match: re.Match[str]) -> str:
     prefix = match.group(1)
-    for quote, value_idx in (('"', 2), ("'", 3), ("`", 4)):
+    for quote, value_idx in (('"""', 2), ("'''", 3), ('"', 4), ("'", 5), ("`", 6)):
         value = match.group(value_idx)
         if value is not None:
-            return f"{prefix}{quote}{redact_preview(value)}{quote}"
+            return f"{prefix}{quote}{_redact_literal_value(value)}{quote}"
+    if match.group(7) is not None:
+        return f"{prefix}[redacted]"
     return match.group(0)
+
+
+def _bound_path(raw_path: str, display_path: str, limit: int) -> str:
+    if len(display_path) <= limit and raw_path == display_path:
+        return display_path
+    digest = hashlib.sha256(raw_path.encode("utf-8")).hexdigest()[:12]
+    tag = f"#{digest}"
+    prefix_budget = limit - len(tag) - 1
+    if prefix_budget <= 0:
+        return tag[:limit]
+    if len(display_path) > prefix_budget:
+        return f"{display_path[:prefix_budget]}…{tag}"
+    return f"{display_path}{tag}"
 
 
 def redact_snippet(text: str) -> str:
@@ -547,7 +574,7 @@ def _parse_report(
         catalog_rule, default_language, default_confidence = mapping
         end_line = max(start_line, end_line)
         rel_path = _relative_tree_path(raw_path, tree_dir)
-        display_path = _truncate(redact_snippet(rel_path), MAX_FINDING_PATH_CHARS)
+        display_path = _bound_path(rel_path, redact_snippet(rel_path), MAX_FINDING_PATH_CHARS)
         if not display_path:
             continue
         dedupe_key = (catalog_rule, display_path, start_line, end_line)

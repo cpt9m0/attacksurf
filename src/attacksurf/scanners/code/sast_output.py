@@ -1,5 +1,6 @@
 """Strict contract parser and normalizer for `sandbox_tools/sast.py` output (#94)."""
 
+import hashlib
 import json
 import re
 from collections import Counter
@@ -104,14 +105,19 @@ _AUTH_HEADER_RE = re.compile(
     r"(?i)(\bAuthorization['\"`]?\s*(?::=|=>|[:=,])\s*)"
     r'(?:"((?:Bearer|Basic|Token)\s+)((?:\\.|[^"\\\n]){8,})"'
     r"|'((?:Bearer|Basic|Token)\s+)((?:\\.|[^'\\\n]){8,})'"
-    r"|`((?:Bearer|Basic|Token)\s+)((?:\\.|[^`\\\n]){8,})`"
+    r"|`((?:Bearer|Basic|Token)\s+)((?:\\`|[^`]){8,})`"
     r"|((?:Bearer|Basic|Token)\s+)([^\s'\"`,)}\]]{8,}))"
 )
 _SECRET_ASSIGN_RE = re.compile(
     r"(?i)(\b[a-z0-9_]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|"
     r"auth[_-]?token|private[_-]?key|client[_-]?secret|db[_-]?pass)[a-z0-9_]*"
     r"['\"`]?\s*(?::=|=>|[:=])\s*)"
-    r'(?:"((?:\\.|[^"\\\n]){4,})"|\'((?:\\.|[^\'\\\n]){4,})\'|`((?:\\.|[^`\\\n]){4,})`)'
+    r'(?:"""((?:(?!"\"\")(?:\\.|[\s\S])){4,})"""'
+    r"|'''((?:(?!''')(?:\\.|[\s\S])){4,})'''"
+    r'|"((?:\\.|[^"\\\n]){4,})"'
+    r"|'((?:\\.|[^'\\\n]){4,})'"
+    r"|`((?:\\`|[^`]){4,})`"
+    r'|(?:"""|\'\'\'|`)([\s\S]{4,})\Z)'
 )
 
 
@@ -126,21 +132,29 @@ def _redact_preview(secret: str) -> str:
     return f"{head}…{tail}"
 
 
+def _redact_literal_value(value: str) -> str:
+    if "\n" in value or "\r" in value:
+        return "[redacted]"
+    return _redact_preview(value)
+
+
 def _redact_auth_header(match: re.Match[str]) -> str:
     prefix = match.group(1)
     for quote, scheme_idx, token_idx in (('"', 2, 3), ("'", 4, 5), ("`", 6, 7)):
         scheme = match.group(scheme_idx)
         if scheme is not None:
-            return f"{prefix}{quote}{scheme}{_redact_preview(match.group(token_idx))}{quote}"
-    return f"{prefix}{match.group(8)}{_redact_preview(match.group(9))}"
+            return f"{prefix}{quote}{scheme}{_redact_literal_value(match.group(token_idx))}{quote}"
+    return f"{prefix}{match.group(8)}{_redact_literal_value(match.group(9))}"
 
 
 def _redact_secret_assign(match: re.Match[str]) -> str:
     prefix = match.group(1)
-    for quote, value_idx in (('"', 2), ("'", 3), ("`", 4)):
+    for quote, value_idx in (('"""', 2), ("'''", 3), ('"', 4), ("'", 5), ("`", 6)):
         value = match.group(value_idx)
         if value is not None:
-            return f"{prefix}{quote}{_redact_preview(value)}{quote}"
+            return f"{prefix}{quote}{_redact_literal_value(value)}{quote}"
+    if match.group(7) is not None:
+        return f"{prefix}[redacted]"
     return match.group(0)
 
 
@@ -274,12 +288,25 @@ def _parse_contract(result: SandboxResult) -> SastOkPayload:
     raise ScannerError("Code SAST analyzer returned an invalid result.")
 
 
-def _bounded_location(path: str, start_line: int, end_line: int) -> str:
+def _bounded_location(raw_path: str, display_path: str, start_line: int, end_line: int) -> str:
     suffix = str(start_line) if end_line == start_line else f"{start_line}-{end_line}"
     max_path_len = MAX_LOCATION_LENGTH - len(suffix) - 1
     if max_path_len <= 1:
         return suffix[:MAX_LOCATION_LENGTH]
-    bounded_path = path if len(path) <= max_path_len else path[: max_path_len - 1] + "…"
+    if len(display_path) <= max_path_len and raw_path == display_path:
+        return f"{display_path}:{suffix}"
+    # Embed a stable digest of the full pre-redaction path whenever truncation or redaction
+    # could collapse two distinct files onto the same location / fingerprint.
+    digest = hashlib.sha256(raw_path.encode("utf-8")).hexdigest()[:12]
+    tag = f"#{digest}"
+    prefix_budget = max_path_len - len(tag) - 1
+    if prefix_budget <= 0:
+        return f"{tag}:{suffix}"[:MAX_LOCATION_LENGTH]
+    bounded_path = (
+        f"{display_path[:prefix_budget]}…{tag}"
+        if len(display_path) > prefix_budget
+        else f"{display_path}{tag}"
+    )
     return f"{bounded_path}:{suffix}"
 
 
@@ -363,7 +390,7 @@ def parse_sast_output(result: SandboxResult, *, target: AssetRef) -> ScanOutput:
     findings: list[RawFinding] = []
     for item in ok.findings:
         safe_path = redact_code_text(item.path)
-        location = _bounded_location(safe_path, item.start_line, item.end_line)
+        location = _bounded_location(item.path, safe_path, item.start_line, item.end_line)
         dedupe_key = (item.rule, location)
         if dedupe_key in seen:
             continue

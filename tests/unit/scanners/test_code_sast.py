@@ -184,6 +184,8 @@ def test_parse_sast_output_redacts_quoted_dict_credentials_and_multiline_pem() -
     bearer_secret = "opaque'bearer_secret_token_123"
     dict_pass = "Dict'Password\"Secret99!"
     go_pass = "opaque'private_password_123"
+    go_multiline_1 = "go_raw_multiline_secret_part_1"
+    go_multiline_2 = "go_raw_multiline_secret_part_2"
     pem_hdr = "-----BEGIN EC " + "PRIVATE KEY-----"
     pem_ftr = "-----END EC " + "PRIVATE KEY-----"
     pem_body = "MHcCAQEEIExamplePrivateKeyBodySecret999"
@@ -210,8 +212,13 @@ def test_parse_sast_output_redacts_quoted_dict_credentials_and_multiline_pem() -
                 language="go",
                 path="pkg/handler.go",
                 start_line=2,
-                end_line=5,
-                snippet=f'dec := gob.NewDecoder(r.Body)\npassword := "{go_pass}"\ndec.Decode(dst)',
+                end_line=7,
+                snippet=(
+                    "dec := gob.NewDecoder(r.Body)\n"
+                    f'password := "{go_pass}"\n'
+                    f"api_key := `{go_multiline_1}\n{go_multiline_2}`\n"
+                    "dec.Decode(dst)"
+                ),
             ),
         ]
     )
@@ -219,7 +226,16 @@ def test_parse_sast_output_redacts_quoted_dict_credentials_and_multiline_pem() -
 
     output = parse_sast_output(SandboxResult(0, payload), target=asset)
     serialized = json.dumps(output.model_dump(mode="json"), ensure_ascii=False)
-    for raw in (bearer_secret, "bearer_secret", "Password", go_pass, "private_password", pem_body):
+    for raw in (
+        bearer_secret,
+        "bearer_secret",
+        "Password",
+        go_pass,
+        "private_password",
+        go_multiline_1,
+        go_multiline_2,
+        pem_body,
+    ):
         assert raw not in serialized
 
 
@@ -261,6 +277,29 @@ def test_parse_sast_output_bounds_long_location_and_large_skipped_sample() -> No
     assert output.findings[0].location.endswith(":10-12")
     details = output.observations[0].details["sast_scan"]
     assert isinstance(details, dict)
+
+
+def test_parse_sast_output_keeps_long_paths_sharing_prefix_distinct() -> None:
+    prefix = "a/" * 250
+    path_a = f"{prefix}file_a.py"
+    path_b = f"{prefix}file_b.py"
+    assert len(path_a) == 509
+    assert len(path_b) == 509
+    payload = _ok_payload(
+        [
+            _sample_finding(path=path_a, start_line=10, end_line=12),
+            _sample_finding(path=path_b, start_line=10, end_line=12),
+        ]
+    )
+    asset = AssetRef(type=AssetType.REPO, value="upload/demo.zip")
+
+    output = parse_sast_output(SandboxResult(0, payload), target=asset)
+
+    assert len(output.findings) == 2
+    locations = [f.location for f in output.findings]
+    assert len(set(locations)) == 2
+    assert all(len(loc) <= MAX_LOCATION_LENGTH for loc in locations)
+    assert all(loc.endswith(":10-12") for loc in locations)
 
 
 @pytest.mark.parametrize(

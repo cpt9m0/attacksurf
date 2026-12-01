@@ -369,12 +369,16 @@ def test_redacts_quoted_dict_keys_and_multiline_pem_in_extracted_snippets(tmp_pa
 def test_redacts_go_short_declaration_secret_in_gob_span(tmp_path: Path) -> None:
     go_secret = "opaque'private_password_123"
     escaped_secret = 'nested\\"escaped_secret_456'
+    multiline_1 = "multiline_go_secret_line_one_111"
+    multiline_2 = "multiline_go_secret_line_two_222"
     go_src = (
         "func handle(r *http.Request, dst any) error {\n"
         "    dec := gob.NewDecoder(r.Body)\n"
         f'    password := "{go_secret}"\n'
         f'    api_key := "{escaped_secret}"\n'
-        "    _, _ = password, api_key\n"
+        f"    client_secret := `{multiline_1}\n"
+        f"{multiline_2}`\n"
+        "    _, _, _ = password, api_key, client_secret\n"
         "    return dec.Decode(dst)\n"
         "}\n"
     )
@@ -388,7 +392,7 @@ def test_redacts_go_short_declaration_secret_in_gob_span(tmp_path: Path) -> None
                 "check_id": "go-unsafe-deserialization",
                 "path": go_in_tree,
                 "start": {"line": 2, "col": 5},
-                "end": {"line": 6, "col": 27},
+                "end": {"line": 8, "col": 27},
                 "extra": {"message": "Unsafe gob decode", "lines": ""},
             }
         ],
@@ -406,10 +410,54 @@ def test_redacts_go_short_declaration_secret_in_gob_span(tmp_path: Path) -> None
     assert exit_code == sast_wrapper.EXIT_OK
     assert len(payload["findings"]) == 1
     serialized = json.dumps(payload, ensure_ascii=False)
-    assert go_secret not in serialized
-    assert "private_password" not in serialized
-    assert "escaped_secret" not in serialized
+    for leaked in (go_secret, "private_password", "escaped_secret", multiline_1, multiline_2):
+        assert leaked not in serialized
     assert f"{go_secret[:4]}…{go_secret[-4:]}" in payload["findings"][0]["snippet"]
+    assert "client_secret := `[redacted]`" in payload["findings"][0]["snippet"]
+
+
+def test_long_paths_sharing_prefix_remain_distinct(tmp_path: Path) -> None:
+    prefix = "/".join([f"pkg_{i}_{'a' * 100}" for i in range(5)])
+    path_a = f"{prefix}/service_alpha.py"
+    path_b = f"{prefix}/service_beta.py"
+    assert len(path_a) > sast_wrapper.MAX_FINDING_PATH_CHARS
+    artifact = tmp_path / "deep.zip"
+    artifact.write_bytes(_zip_bytes({path_a: "x = 1\n", path_b: "x = 1\n"}))
+    scratch_dir = tmp_path / "scratch"
+    tree = scratch_dir / "src" / "tree"
+    report = {
+        "results": [
+            {
+                "check_id": "python-debug-mode",
+                "path": str(tree / path_a),
+                "start": {"line": 1, "col": 1},
+                "end": {"line": 1, "col": 6},
+                "extra": {"message": "Debug mode", "lines": "DEBUG = True"},
+            },
+            {
+                "check_id": "python-debug-mode",
+                "path": str(tree / path_b),
+                "start": {"line": 1, "col": 1},
+                "end": {"line": 1, "col": 6},
+                "extra": {"message": "Debug mode", "lines": "DEBUG = True"},
+            },
+        ],
+        "errors": [],
+    }
+    fake_bin = _write_fake_opengrep(tmp_path, report=report)
+
+    exit_code, payload = sast_wrapper.scan_archive(
+        artifact,
+        scratch_dir=scratch_dir,
+        opengrep_bin=fake_bin,
+        rules_dir=RULES_DIR,
+    )
+
+    assert exit_code == sast_wrapper.EXIT_OK
+    assert len(payload["findings"]) == 2
+    paths = [f["path"] for f in payload["findings"]]
+    assert len(set(paths)) == 2
+    assert all(len(p) <= sast_wrapper.MAX_FINDING_PATH_CHARS for p in paths)
 
 
 def test_pruned_large_file_only_archive_marks_coverage_incomplete(tmp_path: Path) -> None:
