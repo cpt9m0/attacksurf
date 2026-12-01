@@ -24,6 +24,8 @@ from attacksurf.infra.git_fetcher import DulwichGitFetcher, _GuardedHttpGitClien
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "git"
 GITHUB_SHA = "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
 SUBMODULE_SHA = "e77f3bb04bc00977d3d1977afcebfdbb8066dedf"
+TAG_COMMIT_SHA = "b1894abb50d1747bea243c3632e0988cdae25b06"
+TAG_OBJECT_SHA = "cc66ab106bbfc52615249f892f11912594d4b1b2"
 
 
 class _MemoryStream:
@@ -200,6 +202,68 @@ def test_submodule_gitlink_and_lfs_pointer_are_never_followed() -> None:
     assert commits
     gitlink_modes = [entry.mode for tree in trees for entry in tree.items() if entry.path == b"ext"]
     assert gitlink_modes == [0o160000]
+
+
+def test_annotated_tag_v2_records_peeled_commit_sha() -> None:
+    grant, _ = _grant(
+        "github.com",
+        "acme/tagged",
+        [
+            (
+                (FIXTURES / "annotated_tag_v2_info_refs.bin").read_bytes(),
+                GIT_UPLOAD_PACK_ADVERTISEMENT_CT,
+            ),
+            ((FIXTURES / "annotated_tag_v2_ls_refs.bin").read_bytes(), GIT_UPLOAD_PACK_RESULT_CT),
+            ((FIXTURES / "annotated_tag_v2_fetch.bin").read_bytes(), GIT_UPLOAD_PACK_RESULT_CT),
+        ],
+    )
+    pack = bytearray()
+
+    result = DulwichGitFetcher().fetch(
+        grant,
+        ref="refs/tags/v1.0.0",
+        depth=50,
+        write_pack=lambda chunk: pack.extend(chunk) or len(chunk),
+    )
+
+    assert result.resolved_ref == "refs/tags/v1.0.0"
+    assert result.commit_sha == TAG_COMMIT_SHA
+    assert result.commit_sha != TAG_OBJECT_SHA
+    assert pack.startswith(b"PACK")
+    pack_data = PackData.from_file(io.BytesIO(pack), SHA1, len(pack))
+    commit_shas = [
+        Commit.from_raw_chunks(Commit.type_num, unpacked.decomp_chunks).id.decode("ascii")
+        for unpacked in pack_data.iter_unpacked()
+        if unpacked.pack_type_num == Commit.type_num and unpacked.decomp_chunks is not None
+    ]
+    assert TAG_COMMIT_SHA in commit_shas
+
+
+def test_annotated_tag_v1_records_peeled_commit_sha() -> None:
+    grant, _ = _grant(
+        "gitlab.com",
+        "acme/tagged",
+        [
+            (
+                (FIXTURES / "annotated_tag_v1_info_refs.bin").read_bytes(),
+                GIT_UPLOAD_PACK_ADVERTISEMENT_CT,
+            ),
+            ((FIXTURES / "annotated_tag_v1_fetch.bin").read_bytes(), GIT_UPLOAD_PACK_RESULT_CT),
+        ],
+    )
+    pack = bytearray()
+
+    result = DulwichGitFetcher().fetch(
+        grant,
+        ref="refs/tags/v1.0.0",
+        depth=50,
+        write_pack=lambda chunk: pack.extend(chunk) or len(chunk),
+    )
+
+    assert result.resolved_ref == "refs/tags/v1.0.0"
+    assert result.commit_sha == TAG_COMMIT_SHA
+    assert result.commit_sha != TAG_OBJECT_SHA
+    assert pack.startswith(b"PACK")
 
 
 def test_unadvertised_ref_fails_before_requesting_a_pack() -> None:

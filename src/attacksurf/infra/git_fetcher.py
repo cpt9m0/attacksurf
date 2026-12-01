@@ -92,6 +92,25 @@ class _GuardedHttpGitClient(AbstractHttpGitClient):
         self._transport = transport
         self._max_body_bytes = max_body_bytes
         self._max_ref_advertisement_bytes = max_ref_advertisement_bytes
+        self.peeled_refs: dict[bytes, bytes] = {}
+
+    def _discover_references(
+        self,
+        service: bytes,
+        base_url: str,
+        protocol_version: int | None = None,
+        ref_prefix: Any = None,
+    ) -> Any:
+        refs, caps, resolved_url, symrefs, peeled = super()._discover_references(
+            service,
+            base_url,
+            protocol_version=protocol_version,
+            ref_prefix=ref_prefix,
+        )
+        # Preserve peeled targets (v2 `peeled:<oid>` / v1 `^{}`) so annotated tags record
+        # their underlying commit SHA rather than the tag object SHA.
+        self.peeled_refs = {bytes(k): bytes(v) for k, v in peeled.items()}
+        return refs, caps, resolved_url, symrefs, peeled
 
     def _http_request(
         self,
@@ -174,13 +193,22 @@ class DulwichGitFetcher:
                 if ref is None:
                     raise GitFetchError("The repository has no default branch commit to fetch.")
                 raise GitFetchError("The requested ref was not advertised by the repository.")
-            try:
-                sha_text = raw_sha.decode("ascii").lower()
-            except UnicodeDecodeError:
-                raise GitFetchError("The repository advertised an invalid commit SHA.") from None
-            if not is_valid_commit_sha(sha_text):
-                raise GitFetchError("The repository advertised an invalid commit SHA.")
-            selected_sha = sha_text
+            # Annotated tags advertise the tag object OID in `refs` and the commit OID in
+            # `peeled_refs`; validate both, request the advertised ref OID, and record the
+            # peeled commit SHA.
+            commit_bytes = client.peeled_refs.get(target_ref_bytes, raw_sha)
+            for candidate in (raw_sha, commit_bytes):
+                if candidate == ZERO_SHA:
+                    raise GitFetchError("The repository advertised an invalid commit SHA.")
+                try:
+                    decoded = candidate.decode("ascii").lower()
+                except UnicodeDecodeError:
+                    raise GitFetchError(
+                        "The repository advertised an invalid commit SHA."
+                    ) from None
+                if not is_valid_commit_sha(decoded):
+                    raise GitFetchError("The repository advertised an invalid commit SHA.")
+            selected_sha = commit_bytes.decode("ascii").lower()
             return [raw_sha]
 
         def on_pack_data(chunk: bytes) -> int:
