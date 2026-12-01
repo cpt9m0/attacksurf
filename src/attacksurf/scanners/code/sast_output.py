@@ -101,13 +101,17 @@ _KNOWN_TOKEN_RE = re.compile(
     r")\b"
 )
 _AUTH_HEADER_RE = re.compile(
-    r"(?i)(\bAuthorization['\"`]?\s*(?::=|=>|[:=,])\s*['\"`]?(?:Bearer|Basic|Token)\s+)"
-    r"([^\s'\"`,)}\]]{8,})"
+    r"(?i)(\bAuthorization['\"`]?\s*(?::=|=>|[:=,])\s*)"
+    r'(?:"((?:Bearer|Basic|Token)\s+)((?:\\.|[^"\\\n]){8,})"'
+    r"|'((?:Bearer|Basic|Token)\s+)((?:\\.|[^'\\\n]){8,})'"
+    r"|`((?:Bearer|Basic|Token)\s+)((?:\\.|[^`\\\n]){8,})`"
+    r"|((?:Bearer|Basic|Token)\s+)([^\s'\"`,)}\]]{8,}))"
 )
 _SECRET_ASSIGN_RE = re.compile(
     r"(?i)(\b[a-z0-9_]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|"
     r"auth[_-]?token|private[_-]?key|client[_-]?secret|db[_-]?pass)[a-z0-9_]*"
-    r"['\"`]?\s*(?::=|=>|[:=])\s*)(['\"`])([^'\"`\n]{4,})\2"
+    r"['\"`]?\s*(?::=|=>|[:=])\s*)"
+    r'(?:"((?:\\.|[^"\\\n]){4,})"|\'((?:\\.|[^\'\\\n]){4,})\'|`((?:\\.|[^`\\\n]){4,})`)'
 )
 
 
@@ -122,6 +126,24 @@ def _redact_preview(secret: str) -> str:
     return f"{head}…{tail}"
 
 
+def _redact_auth_header(match: re.Match[str]) -> str:
+    prefix = match.group(1)
+    for quote, scheme_idx, token_idx in (('"', 2, 3), ("'", 4, 5), ("`", 6, 7)):
+        scheme = match.group(scheme_idx)
+        if scheme is not None:
+            return f"{prefix}{quote}{scheme}{_redact_preview(match.group(token_idx))}{quote}"
+    return f"{prefix}{match.group(8)}{_redact_preview(match.group(9))}"
+
+
+def _redact_secret_assign(match: re.Match[str]) -> str:
+    prefix = match.group(1)
+    for quote, value_idx in (('"', 2), ("'", 3), ("`", 4)):
+        value = match.group(value_idx)
+        if value is not None:
+            return f"{prefix}{quote}{_redact_preview(value)}{quote}"
+    return match.group(0)
+
+
 def redact_code_text(text: str) -> str:
     """Defense-in-depth secret redaction for snippets and paths arriving from the sandbox."""
     redacted = _PEM_BLOCK_RE.sub("[redacted]", text)
@@ -129,11 +151,8 @@ def redact_code_text(text: str) -> str:
     redacted = _URL_CREDS_RE.sub(r"\1[redacted]@", redacted)
     redacted = _SLACK_WEBHOOK_RE.sub(lambda m: _redact_preview(m.group(0)), redacted)
     redacted = _KNOWN_TOKEN_RE.sub(lambda m: _redact_preview(m.group(0)), redacted)
-    redacted = _AUTH_HEADER_RE.sub(lambda m: m.group(1) + _redact_preview(m.group(2)), redacted)
-    return _SECRET_ASSIGN_RE.sub(
-        lambda m: f"{m.group(1)}{m.group(2)}{_redact_preview(m.group(3))}{m.group(2)}",
-        redacted,
-    )
+    redacted = _AUTH_HEADER_RE.sub(_redact_auth_header, redacted)
+    return _SECRET_ASSIGN_RE.sub(_redact_secret_assign, redacted)
 
 
 class _StrictModel(BaseModel):
@@ -276,11 +295,13 @@ def _bounded_sast_details(payload: SastOkPayload) -> dict[str, JsonValue]:
         "large": payload.skipped_files.large,
     }
     capped_rules: list[JsonValue] = list(payload.capped_rules)
-    # Any report-level scan error (parse failure/timeout) or repo cap means whole-scanner
+    # Any report-level scan error, size/extraction pruning limit, or repo cap means whole-scanner
     # coverage is incomplete, even if a specific rule also hit its per-rule cap.
-    effective_truncated = payload.findings_truncated or payload.scan_errors > 0
+    pruned_for_limits = payload.skipped_files.large > 0 or payload.extraction.skipped > 0
+    effective_truncated = payload.findings_truncated or payload.scan_errors > 0 or pruned_for_limits
     repo_capped = effective_truncated and (
         payload.scan_errors > 0
+        or pruned_for_limits
         or len(payload.findings) >= MAX_FINDINGS_PER_REPO
         or not payload.capped_rules
     )

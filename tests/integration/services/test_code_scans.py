@@ -661,6 +661,7 @@ def _custom_sast_payload(
     findings_truncated: bool = False,
     capped_rules: list[str] | None = None,
     scan_errors: int = 0,
+    skipped_large: int = 0,
 ) -> bytes:
     return json.dumps(
         {
@@ -675,7 +676,12 @@ def _custom_sast_payload(
                 "skipped": 0,
                 "skipped_sample": [],
             },
-            "skipped_files": {"vendored": 0, "minified": 0, "generated": 0, "large": 0},
+            "skipped_files": {
+                "vendored": 0,
+                "minified": 0,
+                "generated": 0,
+                "large": skipped_large,
+            },
             "findings": findings,
             "findings_truncated": findings_truncated,
             "capped_rules": capped_rules or [],
@@ -772,3 +778,12 @@ def test_truncated_sast_scan_does_not_auto_fix_omitted_findings(db_session: Sess
     }
     assert by_loc_err["z.py:10"] is FindingStatus.OPEN
     assert by_loc_err["a.py:10"] is FindingStatus.OPEN
+
+    # Scan 5: Pruning an oversized source file (>512 KiB) also blocks auto-fix.
+    _run_both(_custom_sast_payload([], findings_truncated=False, skipped_large=1))
+    by_loc_large = {
+        f.location: f.status
+        for f in db_session.scalars(select(Finding).where(Finding.asset_id == first.asset_id)).all()
+    }
+    assert by_loc_large["z.py:10"] is FindingStatus.OPEN
+    assert by_loc_large["a.py:10"] is FindingStatus.OPEN

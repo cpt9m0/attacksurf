@@ -215,13 +215,17 @@ _KNOWN_TOKEN_RE = re.compile(
     r")\b"
 )
 _AUTH_HEADER_RE = re.compile(
-    r"(?i)(\bAuthorization['\"`]?\s*(?::=|=>|[:=,])\s*['\"`]?(?:Bearer|Basic|Token)\s+)"
-    r"([^\s'\"`,)}\]]{8,})"
+    r"(?i)(\bAuthorization['\"`]?\s*(?::=|=>|[:=,])\s*)"
+    r'(?:"((?:Bearer|Basic|Token)\s+)((?:\\.|[^"\\\n]){8,})"'
+    r"|'((?:Bearer|Basic|Token)\s+)((?:\\.|[^'\\\n]){8,})'"
+    r"|`((?:Bearer|Basic|Token)\s+)((?:\\.|[^`\\\n]){8,})`"
+    r"|((?:Bearer|Basic|Token)\s+)([^\s'\"`,)}\]]{8,}))"
 )
 _SECRET_ASSIGN_RE = re.compile(
     r"(?i)(\b[a-z0-9_]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|"
     r"auth[_-]?token|private[_-]?key|client[_-]?secret|db[_-]?pass)[a-z0-9_]*"
-    r"['\"`]?\s*(?::=|=>|[:=])\s*)(['\"`])([^'\"`\n]{4,})\2"
+    r"['\"`]?\s*(?::=|=>|[:=])\s*)"
+    r'(?:"((?:\\.|[^"\\\n]){4,})"|\'((?:\\.|[^\'\\\n]){4,})\'|`((?:\\.|[^`\\\n]){4,})`)'
 )
 
 
@@ -248,6 +252,24 @@ def _truncate(text: str, limit: int) -> str:
     return text[: limit - 1] + "…"
 
 
+def _redact_auth_header(match: re.Match[str]) -> str:
+    prefix = match.group(1)
+    for quote, scheme_idx, token_idx in (('"', 2, 3), ("'", 4, 5), ("`", 6, 7)):
+        scheme = match.group(scheme_idx)
+        if scheme is not None:
+            return f"{prefix}{quote}{scheme}{redact_preview(match.group(token_idx))}{quote}"
+    return f"{prefix}{match.group(8)}{redact_preview(match.group(9))}"
+
+
+def _redact_secret_assign(match: re.Match[str]) -> str:
+    prefix = match.group(1)
+    for quote, value_idx in (('"', 2), ("'", 3), ("`", 4)):
+        value = match.group(value_idx)
+        if value is not None:
+            return f"{prefix}{quote}{redact_preview(value)}{quote}"
+    return match.group(0)
+
+
 def redact_snippet(text: str) -> str:
     """Scrub private keys, URL credentials, known tokens, and secret assignments from `text`."""
     redacted = _PEM_BLOCK_RE.sub("[redacted]", text)
@@ -255,11 +277,8 @@ def redact_snippet(text: str) -> str:
     redacted = _URL_CREDS_RE.sub(r"\1[redacted]@", redacted)
     redacted = _SLACK_WEBHOOK_RE.sub(lambda m: redact_preview(m.group(0)), redacted)
     redacted = _KNOWN_TOKEN_RE.sub(lambda m: redact_preview(m.group(0)), redacted)
-    redacted = _AUTH_HEADER_RE.sub(lambda m: m.group(1) + redact_preview(m.group(2)), redacted)
-    return _SECRET_ASSIGN_RE.sub(
-        lambda m: f"{m.group(1)}{m.group(2)}{redact_preview(m.group(3))}{m.group(2)}",
-        redacted,
-    )
+    redacted = _AUTH_HEADER_RE.sub(_redact_auth_header, redacted)
+    return _SECRET_ASSIGN_RE.sub(_redact_secret_assign, redacted)
 
 
 def _is_vendored_path(rel_path: str) -> bool:
@@ -695,6 +714,10 @@ def scan_archive(
             findings, findings_truncated, capped_rules, scan_errors = _parse_report(
                 report_path, tree_dir
             )
+        # Pruning files due to size limits or archive extraction limits means previously scanned
+        # code may have been skipped without proving its findings were fixed.
+        if skipped_files["large"] > 0 or bool(manifest.skipped):
+            findings_truncated = True
 
         payload: dict[str, Any] = {
             "version": CONTRACT_VERSION,

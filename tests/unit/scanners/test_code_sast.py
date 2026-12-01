@@ -181,9 +181,9 @@ def test_code_sast_run_parses_findings_and_redacts_secrets_in_depth() -> None:
 
 
 def test_parse_sast_output_redacts_quoted_dict_credentials_and_multiline_pem() -> None:
-    bearer_secret = "opaque_super_secret_token_123"
-    dict_pass = "DictPasswordSecret99!"
-    go_pass = "GoShortDeclSecret777!"
+    bearer_secret = "opaque'bearer_secret_token_123"
+    dict_pass = "Dict'Password\"Secret99!"
+    go_pass = "opaque'private_password_123"
     pem_hdr = "-----BEGIN EC " + "PRIVATE KEY-----"
     pem_ftr = "-----END EC " + "PRIVATE KEY-----"
     pem_body = "MHcCAQEEIExamplePrivateKeyBodySecret999"
@@ -219,11 +219,11 @@ def test_parse_sast_output_redacts_quoted_dict_credentials_and_multiline_pem() -
 
     output = parse_sast_output(SandboxResult(0, payload), target=asset)
     serialized = json.dumps(output.model_dump(mode="json"), ensure_ascii=False)
-    for raw in (bearer_secret, dict_pass, go_pass, pem_body):
+    for raw in (bearer_secret, "bearer_secret", "Password", go_pass, "private_password", pem_body):
         assert raw not in serialized
 
 
-def test_parse_sast_output_marks_scan_errors_as_repo_capped_incomplete_coverage() -> None:
+def test_parse_sast_output_marks_scan_errors_and_pruned_large_files_incomplete() -> None:
     raw = json.loads(_ok_payload([]))
     raw["scan_errors"] = 2
     asset = AssetRef(type=AssetType.REPO, value="upload/demo.zip")
@@ -234,6 +234,16 @@ def test_parse_sast_output_marks_scan_errors_as_repo_capped_incomplete_coverage(
     assert details["scan_errors"] == 2
     assert details["findings_truncated"] is True
     assert details["repo_capped"] is True
+
+    raw_large = json.loads(_ok_payload([]))
+    raw_large["skipped_files"]["large"] = 1
+    out_large = parse_sast_output(
+        SandboxResult(0, json.dumps(raw_large).encode("utf-8")), target=asset
+    )
+    details_large = out_large.observations[0].details["sast_scan"]
+    assert isinstance(details_large, dict)
+    assert details_large["findings_truncated"] is True
+    assert details_large["repo_capped"] is True
 
 
 def test_parse_sast_output_bounds_long_location_and_large_skipped_sample() -> None:

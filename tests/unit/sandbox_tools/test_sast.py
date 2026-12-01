@@ -367,12 +367,14 @@ def test_redacts_quoted_dict_keys_and_multiline_pem_in_extracted_snippets(tmp_pa
 
 
 def test_redacts_go_short_declaration_secret_in_gob_span(tmp_path: Path) -> None:
-    go_secret = "opaque_super_secret_token_123"
+    go_secret = "opaque'private_password_123"
+    escaped_secret = 'nested\\"escaped_secret_456'
     go_src = (
         "func handle(r *http.Request, dst any) error {\n"
         "    dec := gob.NewDecoder(r.Body)\n"
         f'    password := "{go_secret}"\n'
-        "    _ = password\n"
+        f'    api_key := "{escaped_secret}"\n'
+        "    _, _ = password, api_key\n"
         "    return dec.Decode(dst)\n"
         "}\n"
     )
@@ -386,7 +388,7 @@ def test_redacts_go_short_declaration_secret_in_gob_span(tmp_path: Path) -> None
                 "check_id": "go-unsafe-deserialization",
                 "path": go_in_tree,
                 "start": {"line": 2, "col": 5},
-                "end": {"line": 5, "col": 27},
+                "end": {"line": 6, "col": 27},
                 "extra": {"message": "Unsafe gob decode", "lines": ""},
             }
         ],
@@ -403,8 +405,29 @@ def test_redacts_go_short_declaration_secret_in_gob_span(tmp_path: Path) -> None
 
     assert exit_code == sast_wrapper.EXIT_OK
     assert len(payload["findings"]) == 1
-    assert go_secret not in json.dumps(payload, ensure_ascii=False)
+    serialized = json.dumps(payload, ensure_ascii=False)
+    assert go_secret not in serialized
+    assert "private_password" not in serialized
+    assert "escaped_secret" not in serialized
     assert f"{go_secret[:4]}…{go_secret[-4:]}" in payload["findings"][0]["snippet"]
+
+
+def test_pruned_large_file_only_archive_marks_coverage_incomplete(tmp_path: Path) -> None:
+    oversized = "x = 1\n" * (sast_wrapper.MAX_SOURCE_FILE_BYTES // 5)
+    artifact = tmp_path / "oversized_only.zip"
+    artifact.write_bytes(_zip_bytes({"src/app.py": oversized}))
+
+    exit_code, payload = sast_wrapper.scan_archive(
+        artifact,
+        scratch_dir=tmp_path / "scratch",
+        opengrep_bin=tmp_path / "does-not-exist",
+        rules_dir=RULES_DIR,
+    )
+
+    assert exit_code == sast_wrapper.EXIT_OK
+    assert payload["findings"] == []
+    assert payload["skipped_files"]["large"] == 1
+    assert payload["findings_truncated"] is True
 
 
 def test_opengrep_report_errors_mark_coverage_incomplete(tmp_path: Path) -> None:
