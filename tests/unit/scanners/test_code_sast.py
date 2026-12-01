@@ -183,6 +183,7 @@ def test_code_sast_run_parses_findings_and_redacts_secrets_in_depth() -> None:
 def test_parse_sast_output_redacts_quoted_dict_credentials_and_multiline_pem() -> None:
     bearer_secret = "opaque_super_secret_token_123"
     dict_pass = "DictPasswordSecret99!"
+    go_pass = "GoShortDeclSecret777!"
     pem_hdr = "-----BEGIN EC " + "PRIVATE KEY-----"
     pem_ftr = "-----END EC " + "PRIVATE KEY-----"
     pem_body = "MHcCAQEEIExamplePrivateKeyBodySecret999"
@@ -203,14 +204,36 @@ def test_parse_sast_output_redacts_quoted_dict_credentials_and_multiline_pem() -
                 end_line=23,
                 snippet=f'pickle.loads(b"""{pem_hdr}\n{pem_body}\n{pem_ftr}""")',
             ),
+            _sample_finding(
+                rule="code.sast.unsafe_deserialization",
+                engine_rule="go-unsafe-deserialization",
+                language="go",
+                path="pkg/handler.go",
+                start_line=2,
+                end_line=5,
+                snippet=f'dec := gob.NewDecoder(r.Body)\npassword := "{go_pass}"\ndec.Decode(dst)',
+            ),
         ]
     )
     asset = AssetRef(type=AssetType.REPO, value="upload/demo.zip")
 
     output = parse_sast_output(SandboxResult(0, payload), target=asset)
     serialized = json.dumps(output.model_dump(mode="json"), ensure_ascii=False)
-    for raw in (bearer_secret, dict_pass, pem_body):
+    for raw in (bearer_secret, dict_pass, go_pass, pem_body):
         assert raw not in serialized
+
+
+def test_parse_sast_output_marks_scan_errors_as_repo_capped_incomplete_coverage() -> None:
+    raw = json.loads(_ok_payload([]))
+    raw["scan_errors"] = 2
+    asset = AssetRef(type=AssetType.REPO, value="upload/demo.zip")
+
+    output = parse_sast_output(SandboxResult(0, json.dumps(raw).encode("utf-8")), target=asset)
+    details = output.observations[0].details["sast_scan"]
+    assert isinstance(details, dict)
+    assert details["scan_errors"] == 2
+    assert details["findings_truncated"] is True
+    assert details["repo_capped"] is True
 
 
 def test_parse_sast_output_bounds_long_location_and_large_skipped_sample() -> None:

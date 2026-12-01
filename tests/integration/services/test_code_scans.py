@@ -660,6 +660,7 @@ def _custom_sast_payload(
     *,
     findings_truncated: bool = False,
     capped_rules: list[str] | None = None,
+    scan_errors: int = 0,
 ) -> bytes:
     return json.dumps(
         {
@@ -678,6 +679,7 @@ def _custom_sast_payload(
             "findings": findings,
             "findings_truncated": findings_truncated,
             "capped_rules": capped_rules or [],
+            "scan_errors": scan_errors,
         }
     ).encode("utf-8")
 
@@ -761,3 +763,12 @@ def test_truncated_sast_scan_does_not_auto_fix_omitted_findings(db_session: Sess
     }
     assert by_loc_after["z.py:10"] is FindingStatus.OPEN
     assert by_loc_after["a.py:10"] is FindingStatus.OPEN
+
+    # Scan 4: Opengrep report error (timeout/parse failure) with empty results also blocks auto-fix.
+    _run_both(_custom_sast_payload([], findings_truncated=False, scan_errors=1))
+    by_loc_err = {
+        f.location: f.status
+        for f in db_session.scalars(select(Finding).where(Finding.asset_id == first.asset_id)).all()
+    }
+    assert by_loc_err["z.py:10"] is FindingStatus.OPEN
+    assert by_loc_err["a.py:10"] is FindingStatus.OPEN

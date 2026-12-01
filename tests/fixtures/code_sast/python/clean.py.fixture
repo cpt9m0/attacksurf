@@ -21,7 +21,8 @@ def ssti_safe():
 
 
 def ssrf_safe():
-    return requests.get("https://example.com/status", timeout=5)
+    payload = request.get_json()
+    return requests.post("https://example.com/events", json=payload, timeout=5)
 
 
 def deser_safe(raw):

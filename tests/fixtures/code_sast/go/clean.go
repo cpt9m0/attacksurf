@@ -25,8 +25,8 @@ func sstiSafe(w http.ResponseWriter) {
 	_ = t.Execute(w, "world")
 }
 
-func ssrfSafe() (*http.Response, error) {
-	return http.Get("https://example.com/status")
+func ssrfSafe(r *http.Request) (*http.Response, error) {
+	return http.Post("https://example.com/events", "application/json", r.Body)
 }
 
 func pathSafe(r *http.Request) ([]byte, error) {

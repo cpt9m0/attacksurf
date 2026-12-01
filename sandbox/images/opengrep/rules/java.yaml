@@ -69,11 +69,14 @@ rules:
       - pattern: $REQ.getHeader(...)
       - pattern: $REQ.getQueryString()
     pattern-sinks:
-      - pattern: new URL($U).openConnection(...)
-      - pattern: new URL($U).openStream()
-      - pattern: HttpRequest.newBuilder(URI.create($U))
-      - pattern: $RT.getForObject($U, ...)
-      - pattern: $RT.exchange($U, ...)
+      - patterns:
+          - pattern-either:
+              - pattern: new URL($U).openConnection(...)
+              - pattern: new URL($U).openStream()
+              - pattern: HttpRequest.newBuilder(URI.create($U))
+              - pattern: $RT.getForObject($U, ...)
+              - pattern: $RT.exchange($U, ...)
+          - focus-metavariable: $U
 
   - id: java-unsafe-deserialization
     languages: [java]
@@ -107,13 +110,16 @@ rules:
     pattern-sanitizers:
       - pattern: FilenameUtils.getName(...)
     pattern-sinks:
-      - pattern: new File($P)
-      - pattern: new File($BASE, $P)
-      - pattern: new FileInputStream($P)
-      - pattern: Files.readAllBytes(Paths.get($P, ...))
-      - pattern: Files.readString(Paths.get($P, ...))
-      - pattern: Files.readAllBytes(Path.of($P, ...))
-      - pattern: Files.readString(Path.of($P, ...))
+      - patterns:
+          - pattern-either:
+              - pattern: new File($P)
+              - pattern: new File($BASE, $P)
+              - pattern: new FileInputStream($P)
+              - pattern: Files.readAllBytes(Paths.get($P, ...))
+              - pattern: Files.readString(Paths.get($P, ...))
+              - pattern: Files.readAllBytes(Path.of($P, ...))
+              - pattern: Files.readString(Path.of($P, ...))
+          - focus-metavariable: $P
 
   - id: java-weak-crypto
     languages: [java]

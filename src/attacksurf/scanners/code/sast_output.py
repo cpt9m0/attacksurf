@@ -101,13 +101,13 @@ _KNOWN_TOKEN_RE = re.compile(
     r")\b"
 )
 _AUTH_HEADER_RE = re.compile(
-    r"(?i)(\bAuthorization['\"`]?\s*(?:[:=,]|=>)\s*['\"`]?(?:Bearer|Basic|Token)\s+)"
+    r"(?i)(\bAuthorization['\"`]?\s*(?::=|=>|[:=,])\s*['\"`]?(?:Bearer|Basic|Token)\s+)"
     r"([^\s'\"`,)}\]]{8,})"
 )
 _SECRET_ASSIGN_RE = re.compile(
     r"(?i)(\b[a-z0-9_]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|"
     r"auth[_-]?token|private[_-]?key|client[_-]?secret|db[_-]?pass)[a-z0-9_]*"
-    r"['\"`]?\s*(?:[:=]|=>)\s*)(['\"`])([^'\"`\n]{4,})\2"
+    r"['\"`]?\s*(?::=|=>|[:=])\s*)(['\"`])([^'\"`\n]{4,})\2"
 )
 
 
@@ -195,6 +195,7 @@ class SastOkPayload(_StrictModel):
     findings: tuple[SastWrapperFinding, ...] = Field(max_length=MAX_FINDINGS_PER_REPO)
     findings_truncated: bool
     capped_rules: tuple[str, ...] = Field(max_length=len(ALLOWED_SAST_RULES))
+    scan_errors: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
     def validate_caps(self) -> Self:
@@ -275,8 +276,13 @@ def _bounded_sast_details(payload: SastOkPayload) -> dict[str, JsonValue]:
         "large": payload.skipped_files.large,
     }
     capped_rules: list[JsonValue] = list(payload.capped_rules)
-    repo_capped = payload.findings_truncated and (
-        len(payload.findings) >= MAX_FINDINGS_PER_REPO or not payload.capped_rules
+    # Any report-level scan error (parse failure/timeout) or repo cap means whole-scanner
+    # coverage is incomplete, even if a specific rule also hit its per-rule cap.
+    effective_truncated = payload.findings_truncated or payload.scan_errors > 0
+    repo_capped = effective_truncated and (
+        payload.scan_errors > 0
+        or len(payload.findings) >= MAX_FINDINGS_PER_REPO
+        or not payload.capped_rules
     )
     truncated_sample = False
     while True:
@@ -289,9 +295,10 @@ def _bounded_sast_details(payload: SastOkPayload) -> dict[str, JsonValue]:
             "skipped": payload.extraction.skipped,
             "skipped_sample": sample,
             "skipped_files": skipped_files,
-            "findings_truncated": payload.findings_truncated,
+            "findings_truncated": effective_truncated,
             "repo_capped": repo_capped,
             "capped_rules": capped_rules,
+            "scan_errors": payload.scan_errors,
         }
         if truncated_sample:
             details["skipped_sample_truncated"] = True
@@ -311,9 +318,10 @@ def _bounded_sast_details(payload: SastOkPayload) -> dict[str, JsonValue]:
                 "skipped_sample": [],
                 "skipped_sample_truncated": True,
                 "skipped_files": skipped_files,
-                "findings_truncated": payload.findings_truncated,
+                "findings_truncated": effective_truncated,
                 "repo_capped": repo_capped,
                 "capped_rules": capped_rules,
+                "scan_errors": payload.scan_errors,
             }
         sample.pop()
         truncated_sample = True

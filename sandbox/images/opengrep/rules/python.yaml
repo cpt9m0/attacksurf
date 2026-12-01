@@ -94,17 +94,20 @@ rules:
       - pattern: request.POST.get(...)
       - pattern: request.POST[...]
     pattern-sinks:
-      - pattern: requests.get($URL, ...)
-      - pattern: requests.post($URL, ...)
-      - pattern: requests.put($URL, ...)
-      - pattern: requests.delete($URL, ...)
-      - pattern: requests.head($URL, ...)
-      - pattern: requests.patch($URL, ...)
-      - pattern: requests.request($M, $URL, ...)
-      - pattern: httpx.get($URL, ...)
-      - pattern: httpx.post($URL, ...)
-      - pattern: httpx.request($M, $URL, ...)
-      - pattern: urllib.request.urlopen($URL, ...)
+      - patterns:
+          - pattern-either:
+              - pattern: requests.get($URL, ...)
+              - pattern: requests.post($URL, ...)
+              - pattern: requests.put($URL, ...)
+              - pattern: requests.delete($URL, ...)
+              - pattern: requests.head($URL, ...)
+              - pattern: requests.patch($URL, ...)
+              - pattern: requests.request($M, $URL, ...)
+              - pattern: httpx.get($URL, ...)
+              - pattern: httpx.post($URL, ...)
+              - pattern: httpx.request($M, $URL, ...)
+              - pattern: urllib.request.urlopen($URL, ...)
+          - focus-metavariable: $URL
 
   - id: python-unsafe-deserialization
     languages: [python]
@@ -151,10 +154,13 @@ rules:
       - pattern: werkzeug.utils.secure_filename(...)
       - pattern: flask.send_from_directory(...)
     pattern-sinks:
-      - pattern: open($PATH, ...)
-      - pattern: pathlib.Path($PATH).read_text(...)
-      - pattern: pathlib.Path($PATH).read_bytes(...)
-      - pattern: flask.send_file($PATH, ...)
+      - patterns:
+          - pattern-either:
+              - pattern: open($PATH, ...)
+              - pattern: pathlib.Path($PATH).read_text(...)
+              - pattern: pathlib.Path($PATH).read_bytes(...)
+              - pattern: flask.send_file($PATH, ...)
+          - focus-metavariable: $PATH
 
   - id: python-weak-crypto
     languages: [python]

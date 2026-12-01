@@ -70,8 +70,11 @@ rules:
       - pattern: $_POST[...]
       - pattern: $_REQUEST[...]
     pattern-sinks:
-      - pattern: curl_init($URL)
-      - pattern: curl_setopt($CH, CURLOPT_URL, $URL)
+      - patterns:
+          - pattern-either:
+              - pattern: curl_init($URL)
+              - pattern: curl_setopt($CH, CURLOPT_URL, $URL)
+          - focus-metavariable: $URL
 
   - id: php-unsafe-deserialization
     languages: [php]
@@ -101,9 +104,12 @@ rules:
     pattern-sanitizers:
       - pattern: basename(...)
     pattern-sinks:
-      - pattern: file_get_contents($P, ...)
-      - pattern: readfile($P, ...)
-      - pattern: fopen($P, ...)
+      - patterns:
+          - pattern-either:
+              - pattern: file_get_contents($P, ...)
+              - pattern: readfile($P, ...)
+              - pattern: fopen($P, ...)
+          - focus-metavariable: $P
 
   - id: php-weak-crypto
     languages: [php]

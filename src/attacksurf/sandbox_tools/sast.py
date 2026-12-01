@@ -215,13 +215,13 @@ _KNOWN_TOKEN_RE = re.compile(
     r")\b"
 )
 _AUTH_HEADER_RE = re.compile(
-    r"(?i)(\bAuthorization['\"`]?\s*(?:[:=,]|=>)\s*['\"`]?(?:Bearer|Basic|Token)\s+)"
+    r"(?i)(\bAuthorization['\"`]?\s*(?::=|=>|[:=,])\s*['\"`]?(?:Bearer|Basic|Token)\s+)"
     r"([^\s'\"`,)}\]]{8,})"
 )
 _SECRET_ASSIGN_RE = re.compile(
     r"(?i)(\b[a-z0-9_]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|"
     r"auth[_-]?token|private[_-]?key|client[_-]?secret|db[_-]?pass)[a-z0-9_]*"
-    r"['\"`]?\s*(?:[:=]|=>)\s*)(['\"`])([^'\"`\n]{4,})\2"
+    r"['\"`]?\s*(?::=|=>|[:=])\s*)(['\"`])([^'\"`\n]{4,})\2"
 )
 
 
@@ -474,28 +474,37 @@ def _apply_caps(
     return selected, truncated, capped_rules
 
 
-def _parse_report(
-    report_path: Path, tree_dir: Path
-) -> tuple[list[dict[str, Any]], bool, list[str]]:
+def _load_report_json(report_path: Path) -> tuple[list[Any], int] | None:
     if not report_path.exists():
-        return [], False, []
+        return None
     size = report_path.stat().st_size
     if size > MAX_REPORT_BYTES:
         raise _WrapperOutcome(EXIT_REJECTED, "rejected", "output_too_large")
     if size == 0:
-        return [], False, []
-
+        return None
     try:
         parsed = json.loads(report_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         raise _WrapperOutcome(EXIT_ERROR, "error", "invalid_report") from exc
-
     if not isinstance(parsed, dict) or not isinstance(parsed.get("results"), list):
         raise _WrapperOutcome(EXIT_ERROR, "error", "invalid_report")
+    raw_errors = parsed.get("errors", [])
+    if not isinstance(raw_errors, list):
+        raise _WrapperOutcome(EXIT_ERROR, "error", "invalid_report")
+    return parsed["results"], len(raw_errors)
+
+
+def _parse_report(
+    report_path: Path, tree_dir: Path
+) -> tuple[list[dict[str, Any]], bool, list[str], int]:
+    loaded = _load_report_json(report_path)
+    if loaded is None:
+        return [], False, [], 0
+    raw_results, scan_errors = loaded
 
     seen: set[tuple[str, str, int, int]] = set()
     normalized: list[dict[str, Any]] = []
-    for item in parsed["results"]:
+    for item in raw_results:
         if not isinstance(item, dict):
             raise _WrapperOutcome(EXIT_ERROR, "error", "invalid_report")
         check_id = item.get("check_id")
@@ -560,7 +569,11 @@ def _parse_report(
             }
         )
 
-    return _apply_caps(normalized)
+    selected, truncated, capped_rules = _apply_caps(normalized)
+    # Any per-file parse error or timeout reported by Opengrep means coverage was incomplete.
+    if scan_errors > 0:
+        truncated = True
+    return selected, truncated, capped_rules, scan_errors
 
 
 def _extraction_summary(manifest: Manifest) -> dict[str, Any]:
@@ -670,6 +683,7 @@ def scan_archive(
             findings: list[dict[str, Any]] = []
             findings_truncated = False
             capped_rules: list[str] = []
+            scan_errors = 0
         else:
             _run_opengrep(
                 scratch_dir=scratch_dir,
@@ -678,7 +692,9 @@ def scan_archive(
                 opengrep_bin=opengrep_bin,
                 rules_dir=rules_dir,
             )
-            findings, findings_truncated, capped_rules = _parse_report(report_path, tree_dir)
+            findings, findings_truncated, capped_rules, scan_errors = _parse_report(
+                report_path, tree_dir
+            )
 
         payload: dict[str, Any] = {
             "version": CONTRACT_VERSION,
@@ -690,6 +706,7 @@ def scan_archive(
             "findings": findings,
             "findings_truncated": findings_truncated,
             "capped_rules": capped_rules,
+            "scan_errors": scan_errors,
         }
         encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(encoded) > MAX_OUTPUT_BYTES:

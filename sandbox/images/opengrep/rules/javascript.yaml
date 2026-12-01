@@ -81,16 +81,19 @@ rules:
       - pattern: req.params
       - pattern: req.headers
     pattern-sinks:
-      - pattern: fetch($URL, ...)
-      - pattern: axios($URL, ...)
-      - pattern: axios.get($URL, ...)
-      - pattern: axios.post($URL, ...)
-      - pattern: axios.put($URL, ...)
-      - pattern: axios.delete($URL, ...)
-      - pattern: axios.request($URL, ...)
-      - pattern: http.get($URL, ...)
-      - pattern: https.get($URL, ...)
-      - pattern: got($URL, ...)
+      - patterns:
+          - pattern-either:
+              - pattern: fetch($URL, ...)
+              - pattern: axios($URL, ...)
+              - pattern: axios.get($URL, ...)
+              - pattern: axios.post($URL, ...)
+              - pattern: axios.put($URL, ...)
+              - pattern: axios.delete($URL, ...)
+              - pattern: axios.request($URL, ...)
+              - pattern: http.get($URL, ...)
+              - pattern: https.get($URL, ...)
+              - pattern: got($URL, ...)
+          - focus-metavariable: $URL
 
   - id: js-unsafe-deserialization
     languages: [javascript, typescript]
@@ -129,12 +132,15 @@ rules:
     pattern-sanitizers:
       - pattern: path.basename(...)
     pattern-sinks:
-      - pattern: fs.readFile($P, ...)
-      - pattern: fs.readFileSync($P, ...)
-      - pattern: fs.writeFile($P, ...)
-      - pattern: fs.writeFileSync($P, ...)
-      - pattern: fs.createReadStream($P, ...)
-      - pattern: res.sendFile($P, ...)
+      - patterns:
+          - pattern-either:
+              - pattern: fs.readFile($P, ...)
+              - pattern: fs.readFileSync($P, ...)
+              - pattern: fs.writeFile($P, ...)
+              - pattern: fs.writeFileSync($P, ...)
+              - pattern: fs.createReadStream($P, ...)
+              - pattern: res.sendFile($P, ...)
+          - focus-metavariable: $P
 
   - id: js-weak-crypto
     languages: [javascript, typescript]

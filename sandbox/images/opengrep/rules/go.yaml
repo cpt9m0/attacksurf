@@ -56,8 +56,11 @@ rules:
       - pattern: $R.PostFormValue(...)
       - pattern: $R.Header.Get(...)
     pattern-sinks:
-      - pattern: template.New(...).Parse($TPL)
-      - pattern: $T.Parse($TPL)
+      - patterns:
+          - pattern-either:
+              - pattern: template.New(...).Parse($TPL)
+              - pattern: $T.Parse($TPL)
+          - focus-metavariable: $TPL
 
   - id: go-ssrf
     languages: [go]
@@ -74,11 +77,14 @@ rules:
       - pattern: $R.PostFormValue(...)
       - pattern: $R.Header.Get(...)
     pattern-sinks:
-      - pattern: http.Get($URL)
-      - pattern: http.Head($URL)
-      - pattern: http.Post($URL, ...)
-      - pattern: http.NewRequest($M, $URL, ...)
-      - pattern: http.NewRequestWithContext($CTX, $M, $URL, ...)
+      - patterns:
+          - pattern-either:
+              - pattern: http.Get($URL)
+              - pattern: http.Head($URL)
+              - pattern: http.Post($URL, ...)
+              - pattern: http.NewRequest($M, $URL, ...)
+              - pattern: http.NewRequestWithContext($CTX, $M, $URL, ...)
+          - focus-metavariable: $URL
 
   - id: go-unsafe-deserialization
     languages: [go]
@@ -112,11 +118,14 @@ rules:
     pattern-sanitizers:
       - pattern: filepath.Base(...)
     pattern-sinks:
-      - pattern: os.ReadFile($P)
-      - pattern: os.Open($P)
-      - pattern: os.OpenFile($P, ...)
-      - pattern: ioutil.ReadFile($P)
-      - pattern: http.ServeFile($W, $R, $P)
+      - patterns:
+          - pattern-either:
+              - pattern: os.ReadFile($P)
+              - pattern: os.Open($P)
+              - pattern: os.OpenFile($P, ...)
+              - pattern: ioutil.ReadFile($P)
+              - pattern: http.ServeFile($W, $R, $P)
+          - focus-metavariable: $P
 
   - id: go-weak-crypto
     languages: [go]

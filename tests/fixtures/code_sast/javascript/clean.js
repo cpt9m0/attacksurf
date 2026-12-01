@@ -18,12 +18,13 @@ function sstiSafe() {
   return ejs.render("<h1>Hello</h1>", {});
 }
 
-function ssrfSafe() {
-  return fetch("https://example.com/health");
+function ssrfSafe(req) {
+  return fetch("https://example.com/events", { method: "POST", body: JSON.stringify(req.body) });
 }
 
-function pathSafe(req) {
+function pathSafe(req, cb) {
   const safeName = path.basename(req.params.file);
+  fs.writeFile("/srv/data/message.txt", req.body.message, cb);
   return fs.readFileSync("/srv/data/" + safeName, "utf8");
 }
 

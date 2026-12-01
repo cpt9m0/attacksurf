@@ -366,6 +366,69 @@ def test_redacts_quoted_dict_keys_and_multiline_pem_in_extracted_snippets(tmp_pa
     assert deser["snippet"] == 'pickle.loads(b"""[redacted]""")'
 
 
+def test_redacts_go_short_declaration_secret_in_gob_span(tmp_path: Path) -> None:
+    go_secret = "opaque_super_secret_token_123"
+    go_src = (
+        "func handle(r *http.Request, dst any) error {\n"
+        "    dec := gob.NewDecoder(r.Body)\n"
+        f'    password := "{go_secret}"\n'
+        "    _ = password\n"
+        "    return dec.Decode(dst)\n"
+        "}\n"
+    )
+    artifact = tmp_path / "go_secret.zip"
+    artifact.write_bytes(_zip_bytes({"pkg/handler.go": go_src}))
+    scratch_dir = tmp_path / "scratch"
+    go_in_tree = str(scratch_dir / "src" / "tree" / "pkg" / "handler.go")
+    report = {
+        "results": [
+            {
+                "check_id": "go-unsafe-deserialization",
+                "path": go_in_tree,
+                "start": {"line": 2, "col": 5},
+                "end": {"line": 5, "col": 27},
+                "extra": {"message": "Unsafe gob decode", "lines": ""},
+            }
+        ],
+        "errors": [],
+    }
+    fake_bin = _write_fake_opengrep(tmp_path, report=report)
+
+    exit_code, payload = sast_wrapper.scan_archive(
+        artifact,
+        scratch_dir=scratch_dir,
+        opengrep_bin=fake_bin,
+        rules_dir=RULES_DIR,
+    )
+
+    assert exit_code == sast_wrapper.EXIT_OK
+    assert len(payload["findings"]) == 1
+    assert go_secret not in json.dumps(payload, ensure_ascii=False)
+    assert f"{go_secret[:4]}…{go_secret[-4:]}" in payload["findings"][0]["snippet"]
+
+
+def test_opengrep_report_errors_mark_coverage_incomplete(tmp_path: Path) -> None:
+    artifact = tmp_path / "timeout.zip"
+    artifact.write_bytes(_zip_bytes({"src/slow.py": "x = 1\n"}))
+    report = {
+        "results": [],
+        "errors": [{"code": 2, "type": "Timeout", "path": "/scratch/src/tree/src/slow.py"}],
+    }
+    fake_bin = _write_fake_opengrep(tmp_path, report=report)
+
+    exit_code, payload = sast_wrapper.scan_archive(
+        artifact,
+        scratch_dir=tmp_path / "scratch",
+        opengrep_bin=fake_bin,
+        rules_dir=RULES_DIR,
+    )
+
+    assert exit_code == sast_wrapper.EXIT_OK
+    assert payload["findings"] == []
+    assert payload["findings_truncated"] is True
+    assert payload["scan_errors"] == 1
+
+
 def test_per_rule_and_per_repo_caps_are_deterministic(tmp_path: Path) -> None:
     artifact = tmp_path / "many.zip"
     artifact.write_bytes(_zip_bytes({"src/app.py": "x = 1\n" * 600}))

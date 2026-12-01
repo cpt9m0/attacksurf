@@ -37,7 +37,7 @@
           "confidence": "HIGH"
         },
         "severity": "ERROR",
-        "fingerprint": "87018346e8af28961c81914e56c573d44336032cdd64ce486f3061d84a8f469747ea03ee4e53c0edde3fbeecaec49776533123d27e8f9e2ff773eb90fab1187d_0",
+        "fingerprint": "61b7219249e73647ac6fbe94b03dccb846f898a6d85035017f77f624230b14a415fdb0926c1aada74d4f44a45d522d71e468e377046aa1fa0e1daef6b447f330_0",
         "lines": "\treturn db.Query(fmt.Sprintf(\"SELECT * FROM users WHERE id = %s\", id))",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -106,7 +106,7 @@
           "confidence": "HIGH"
         },
         "severity": "ERROR",
-        "fingerprint": "9306b4e614c1a377de5a0dfcffe2e11c4121c50157710ef0ba45592892554b59540325d59afe5331e5c932bfe73b636794b209a5ef5c563e5cf1abd83882bcf7_0",
+        "fingerprint": "03858cbd2298e13eb9b03e14cbc16a10e723f4fec23dfa20ad6cb5c614e8bbc700c377553a56264b16ba0b38e2ac565587513c23c0ea9ef90267a3fc00a11c54_0",
         "lines": "\treturn exec.Command(\"sh\", \"-c\", \"ping -c 1 \"+host).Output()",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -118,13 +118,13 @@
       "path": "/scratch/src/tree/go/vuln.go",
       "start": {
         "line": 26,
-        "col": 10,
-        "offset": 555
+        "col": 37,
+        "offset": 582
       },
       "end": {
         "line": 26,
-        "col": 41,
-        "offset": 586
+        "col": 40,
+        "offset": 585
       },
       "extra": {
         "metavars": {
@@ -188,7 +188,7 @@
           "confidence": "MEDIUM"
         },
         "severity": "ERROR",
-        "fingerprint": "137e467302d2ae2dc8f45cc083c5adfa80002647414ecee8402346c62e763ea1bf49c31c543044c056c2711be920a9af74b0b36f28bd2207b29434c537312319_0",
+        "fingerprint": "6449163bd9dd000e2da69c7c7bb36c9331f9a4f46fd679ee97d3735e1090899a35dc5d9cb5db954ad17f953b67a6a9c720366aa36c78a75bcf16f7cb765fbbb9_0",
         "lines": "\tt, _ := template.New(\"page\").Parse(raw)",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -196,7 +196,7 @@
           {
             "kind": "source",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/go/vuln.go",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/go/vuln.go",
               "start": {
                 "line": 25,
                 "col": 9,
@@ -214,7 +214,7 @@
           {
             "kind": "through",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/go/vuln.go",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/go/vuln.go",
               "start": {
                 "line": 25,
                 "col": 2,
@@ -232,19 +232,19 @@
           {
             "kind": "sink",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/go/vuln.go",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/go/vuln.go",
               "start": {
                 "line": 26,
-                "col": 10,
-                "offset": 555
+                "col": 37,
+                "offset": 582
               },
               "end": {
                 "line": 26,
-                "col": 41,
-                "offset": 586
+                "col": 40,
+                "offset": 585
               }
             },
-            "content": "template.New(\"page\").Parse(raw)",
+            "content": "raw",
             "children": []
           }
         ],
@@ -256,13 +256,13 @@
       "path": "/scratch/src/tree/go/vuln.go",
       "start": {
         "line": 32,
-        "col": 9,
-        "offset": 708
+        "col": 18,
+        "offset": 717
       },
       "end": {
         "line": 32,
-        "col": 25,
-        "offset": 724
+        "col": 24,
+        "offset": 723
       },
       "extra": {
         "metavars": {
@@ -313,7 +313,7 @@
           "confidence": "MEDIUM"
         },
         "severity": "ERROR",
-        "fingerprint": "bd3916e5c9147ff817f59e7eb578526c6d740639c91634f81475c7c0c0c37e4cce64502074c2ea9f1a3f0403ac8371a20a8221f3adc519b1c17cb5dd039c56ae_0",
+        "fingerprint": "4ae6693ceceae7e8c4512ea506976854860321cd1d8b5f6362ff13cb828e49f621fb8d94561d869b1cd3c205e9b11bf0f3cf51ad7b31fbf11fd55ef335a7019f_0",
         "lines": "\treturn http.Get(target)",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -321,7 +321,7 @@
           {
             "kind": "source",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/go/vuln.go",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/go/vuln.go",
               "start": {
                 "line": 31,
                 "col": 12,
@@ -339,7 +339,7 @@
           {
             "kind": "through",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/go/vuln.go",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/go/vuln.go",
               "start": {
                 "line": 31,
                 "col": 2,
@@ -357,19 +357,19 @@
           {
             "kind": "sink",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/go/vuln.go",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/go/vuln.go",
               "start": {
                 "line": 32,
-                "col": 9,
-                "offset": 708
+                "col": 18,
+                "offset": 717
               },
               "end": {
                 "line": 32,
-                "col": 25,
-                "offset": 724
+                "col": 24,
+                "offset": 723
               }
             },
-            "content": "http.Get(target)",
+            "content": "target",
             "children": []
           }
         ],
@@ -412,7 +412,7 @@
           "confidence": "MEDIUM"
         },
         "severity": "ERROR",
-        "fingerprint": "3344f1c573e8dd4e96cb2dc4b6fe3269e38b8a86465344f39f0969a9245c48a7c5a8e79860d8978fa5cdc1436cd06f8ee9214f4e615b8b4c9bdf38389320870b_0",
+        "fingerprint": "8d006b63e25f231cce8302e6af3b222cf010ff0a2228c592cc4dafb94da7ba34571148a0f516fb9cfe949ddb462f27dd72500c7206880f70c909c197b807f2b3_0",
         "lines": "\treturn gob.NewDecoder(r.Body).Decode(dst)",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -424,13 +424,13 @@
       "path": "/scratch/src/tree/go/vuln.go",
       "start": {
         "line": 41,
-        "col": 9,
-        "offset": 915
+        "col": 21,
+        "offset": 927
       },
       "end": {
         "line": 41,
-        "col": 41,
-        "offset": 947
+        "col": 40,
+        "offset": 946
       },
       "extra": {
         "metavars": {
@@ -468,7 +468,7 @@
           "confidence": "MEDIUM"
         },
         "severity": "ERROR",
-        "fingerprint": "5de6bb70420c5aab507771ae8797d083d09b0c4f7e3d6e306d275fcb26a1bd61f56c1d0f2992481f36483500ca858692ead543287d9a47406333ea91d6b93473_0",
+        "fingerprint": "23b7e31d784cd176330e4715e8dae3b3b5ec5f3f04c2c59cb0ec3baa5d78a4eb1cbfad609022d5af3cbdfc9f5667f257353c2d64a1bb691aea9c390ce3e80a5f_0",
         "lines": "\treturn os.ReadFile(\"/srv/data/\" + name)",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -476,7 +476,7 @@
           {
             "kind": "source",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/go/vuln.go",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/go/vuln.go",
               "start": {
                 "line": 40,
                 "col": 10,
@@ -494,7 +494,7 @@
           {
             "kind": "through",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/go/vuln.go",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/go/vuln.go",
               "start": {
                 "line": 40,
                 "col": 2,
@@ -512,19 +512,19 @@
           {
             "kind": "sink",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/go/vuln.go",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/go/vuln.go",
               "start": {
                 "line": 41,
-                "col": 9,
-                "offset": 915
+                "col": 21,
+                "offset": 927
               },
               "end": {
                 "line": 41,
-                "col": 41,
-                "offset": 947
+                "col": 40,
+                "offset": 946
               }
             },
-            "content": "os.ReadFile(\"/srv/data/\" + name)",
+            "content": "\"/srv/data/\" + name",
             "children": []
           }
         ],
@@ -553,7 +553,7 @@
           "confidence": "MEDIUM"
         },
         "severity": "WARNING",
-        "fingerprint": "1d749e2442927c12d11b02bc17b7e0bcb8d302175b36528ad68190414a734d27ea8c10d488046903f8b2d5bc5ee2bedbb3ecef0123e32d8065bc84191aef9537_0",
+        "fingerprint": "ac363d73682cdbb5da05b04100fca3ee543784ae126b2372c44d54e42479a38d351a7eb25f2aeadf79ec040fb5d39023462d729ff44a523709379ebbaefc7d1d_0",
         "lines": "\treturn md5.Sum(data)",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -582,7 +582,7 @@
           "confidence": "HIGH"
         },
         "severity": "WARNING",
-        "fingerprint": "806ce18d65836a4eeaa561a2acd66f8024e8aa29d65aea47717768700d4b503533bf0409a442b3c82fe815ad72bfaea1682089f67297df4aca912b4606215e1f_0",
+        "fingerprint": "6a61830de35e6ebcc8b086247724a11ff1cb46432162637cd9e0a26032061fde27f5942439c3ed0a3919854ded3df628a3802344f32ec0a4472a95a9f951ae85_0",
         "lines": "\treturn &tls.Config{InsecureSkipVerify: true}",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -611,7 +611,7 @@
           "confidence": "MEDIUM"
         },
         "severity": "WARNING",
-        "fingerprint": "ef645d03f3ae6cd9a0794f380026a7977d57951205372df7bd14787fbe9f50ae999b04ef6ba0b6fa55b486454147a30d513a96f063a07ec994ef6bbca494761d_0",
+        "fingerprint": "7821ee6d92255f32b464a79dfd76ffbb9d1c5fc9696799fc936b6d441da9ec8f0f01ef0658c8171ca9e238780b8417740b8e0b31b987e664e9dc7559e4729dd3_0",
         "lines": "\tgin.SetMode(gin.DebugMode)",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -640,7 +640,7 @@
           "confidence": "MEDIUM"
         },
         "severity": "WARNING",
-        "fingerprint": "8d7bf1ddffe4e6c2f34427da30a0c6c867cc2f1c92c73a806a489c251acd41a43da3cead4b9b0a4fe79f5237adf7315e524c5679bf8461c7ebdc83221539b0df_0",
+        "fingerprint": "0f623b8f4707cb6d6df2d09b25d1f617818f48861106bc5d21a46b82ea6bc2f2c396903fc65338a5f76956041778c9e3ffe859de0a9f8008fc774d674969b441_0",
         "lines": "@EnableWebSecurity(debug = true)",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -696,7 +696,7 @@
           "confidence": "HIGH"
         },
         "severity": "ERROR",
-        "fingerprint": "51c00c09d25c457ddab5b7199e4f097389483426c68e1e43fb6faca1169eff7405d6beba444a8b7fea42b610a7a98ef509087ee04beeffcd7f1ba79c63614ce1_0",
+        "fingerprint": "6ceba8dd498bf25d72fde1a9f1ad00429d339b1aa928695b114a37dfa35be57ec4846c8622b3c04cc9223f94d42c7092f81eb4ed2cdb7b73a9994140c7d2b2b2_0",
         "lines": "        return stmt.executeQuery(\"SELECT * FROM users WHERE id = \" + userId);",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -739,7 +739,7 @@
           "confidence": "HIGH"
         },
         "severity": "ERROR",
-        "fingerprint": "6512a9a61141800cddb1c94d4e7302defccf1af56f8d1959bd1a9d0d9874b8ee7d867a5494f86eab676f38934f37d1e8723fa6b86ff4b909eb16ea6c8d3c5d63_0",
+        "fingerprint": "cbd7df5da251bd9e50b58db1aaf034a24829ec9fcc0cbaff95f90f6551cc5d8bfa8660fe2f2138c83544e3642fa936f9ccd9ac941d1eb71a0b4198b9d6d0027b_0",
         "lines": "        return Runtime.getRuntime().exec(\"ping -c 1 \" + host);",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -795,7 +795,7 @@
           "confidence": "HIGH"
         },
         "severity": "ERROR",
-        "fingerprint": "1917acbd063f2b9e2262172d7acb60c8f96a4cb3f810c1160f2b40fec8efc3e308fa9471d7cbd614ef3e7e54beca4e216702f92682e8589527fb85e019da19c0_0",
+        "fingerprint": "1b045550053fb9233abd298d6026803ef95bb2caa43c7047d70f19908b37b0a9769d56ec2fcefbf20683de3b8500b16f6619af78e04f3d3f2b12e8ef8106a4dc_0",
         "lines": "        return parser.parseExpression(expr).getValue();",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -807,13 +807,13 @@
       "path": "/scratch/src/tree/java/Vuln.java",
       "start": {
         "line": 25,
-        "col": 16,
-        "offset": 825
+        "col": 24,
+        "offset": 833
       },
       "end": {
         "line": 25,
-        "col": 44,
-        "offset": 853
+        "col": 30,
+        "offset": 839
       },
       "extra": {
         "metavars": {
@@ -864,7 +864,7 @@
           "confidence": "MEDIUM"
         },
         "severity": "ERROR",
-        "fingerprint": "66c94423154287fd321ae7782dc077f7be8deff92db425e15867a5a9464fe6432b157cf7e1149cd1a8503696baf9d76d6014a7eeaeda8d235db08f1183dc3bc0_0",
+        "fingerprint": "3acf26fa5b066d83c78f5333f1aeb39bfc6c3d4d339094db8d84c107c6bc11f6c6525403ad8b4cb224895be1002eebea132d9faed1d3f8820e1aa8146e5190b3_0",
         "lines": "        return new URL(target).openStream();",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -872,7 +872,7 @@
           {
             "kind": "source",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/java/Vuln.java",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/java/Vuln.java",
               "start": {
                 "line": 24,
                 "col": 25,
@@ -890,7 +890,7 @@
           {
             "kind": "through",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/java/Vuln.java",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/java/Vuln.java",
               "start": {
                 "line": 24,
                 "col": 16,
@@ -908,19 +908,19 @@
           {
             "kind": "sink",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/java/Vuln.java",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/java/Vuln.java",
               "start": {
                 "line": 25,
-                "col": 16,
-                "offset": 825
+                "col": 24,
+                "offset": 833
               },
               "end": {
                 "line": 25,
-                "col": 44,
-                "offset": 853
+                "col": 30,
+                "offset": 839
               }
             },
-            "content": "new URL(target).openStream()",
+            "content": "target",
             "children": []
           }
         ],
@@ -976,7 +976,7 @@
           "confidence": "HIGH"
         },
         "severity": "ERROR",
-        "fingerprint": "f8ee267f9137d45c5c7c79f26101ee4bef8f5b4eab8cdcf289e3026b8f3600d89d72799b1c5f32b99a3fdb39dc3b5b8dcd860250d5c609f623021cfd6c23830f_0",
+        "fingerprint": "5f2a01a3aeafb24bbeb7779a0155825a0bdbb057c6dccb874b882c03d4c45dc2785f49b663a6afcb9ec96571d8e8e020a2c289852a35f1858cc8dc3c47acfa82_0",
         "lines": "        return ois.readObject();",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -988,13 +988,13 @@
       "path": "/scratch/src/tree/java/Vuln.java",
       "start": {
         "line": 35,
-        "col": 16,
-        "offset": 1159
+        "col": 45,
+        "offset": 1188
       },
       "end": {
         "line": 35,
-        "col": 66,
-        "offset": 1209
+        "col": 64,
+        "offset": 1207
       },
       "extra": {
         "metavars": {
@@ -1032,7 +1032,7 @@
           "confidence": "MEDIUM"
         },
         "severity": "ERROR",
-        "fingerprint": "9d12b0332a0cd0c88bbe992af84a234d471d4d6f3578dd4c4501483a09b2650e9d6dcaefaffe4daad5600af29b94d76aeb4f61d45a7666c553cedd1a07c3d63a_0",
+        "fingerprint": "0c8e6a71bc92b4bc51106ab2fbcb54e05a1efc1c278359f0cfc6f6c6e26cff211f7d62675b9ceebe364522a22edc9cf17792f9c5993a94558cf61f6444bc2f6a_0",
         "lines": "        return Files.readAllBytes(Paths.get(\"/srv/data/\" + name));",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -1040,7 +1040,7 @@
           {
             "kind": "source",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/java/Vuln.java",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/java/Vuln.java",
               "start": {
                 "line": 34,
                 "col": 23,
@@ -1058,7 +1058,7 @@
           {
             "kind": "through",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/java/Vuln.java",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/java/Vuln.java",
               "start": {
                 "line": 34,
                 "col": 16,
@@ -1076,19 +1076,19 @@
           {
             "kind": "sink",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/java/Vuln.java",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/java/Vuln.java",
               "start": {
                 "line": 35,
-                "col": 16,
-                "offset": 1159
+                "col": 45,
+                "offset": 1188
               },
               "end": {
                 "line": 35,
-                "col": 66,
-                "offset": 1209
+                "col": 64,
+                "offset": 1207
               }
             },
-            "content": "Files.readAllBytes(Paths.get(\"/srv/data/\" + name))",
+            "content": "\"/srv/data/\" + name",
             "children": []
           }
         ],
@@ -1144,7 +1144,7 @@
           "confidence": "MEDIUM"
         },
         "severity": "WARNING",
-        "fingerprint": "1a86b7f43c31314869bfb521117bbd2323a4f66dfce0dcdb549ae3bbfd6fdb6c831972ecee6d799f34be0842c9e4c58f1d9c10730346473d4bd192cc07fca8fd_0",
+        "fingerprint": "df28c204c254482f8aaf9c141cd17a22e75c4f9f3d16c41ec2e907e23d9fb108b722593b7a35330afb8c5a66b04abd0b6443bc66b897c1ffce5965bda161aeda_0",
         "lines": "        MessageDigest md = MessageDigest.getInstance(\"MD5\");",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -1173,7 +1173,7 @@
           "confidence": "HIGH"
         },
         "severity": "WARNING",
-        "fingerprint": "a1c322ce9fa1d9c61c56c747e7a7ab7a43d6c622925158605dbc82091c501266264447c8246ccd57e4cd1690d41b40a05bef3a011714396320e7e97b106830bc_0",
+        "fingerprint": "84063f3d568211443f2c247db2017edc9feed4f8f12c4535a9efa9b0da99fcc3bf8dce8346614e74b86904bd75c9bf6142be5f1612796fdb979894622fbe09a0_0",
         "lines": "        return NoopHostnameVerifier.INSTANCE;",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -1202,7 +1202,7 @@
           "confidence": "MEDIUM"
         },
         "severity": "WARNING",
-        "fingerprint": "21ea2ba71ba88199139abf82312bd01adbbfeabea2a6db823d25da1d9d214d8f90fd35401cfac1c359ce022e5b15b2a92dc529bda9b2bcc939a6c5ec0acbd050_0",
+        "fingerprint": "90f7ea5c7212ed387b7e84cdd24e55ee3dec4a8ad649046b204e5ad112abf412e2c47ea1f91d2b6a37eccd47383777ce7c7f6af0f85152ba8cf0086645357139_0",
         "lines": "export const prodConfig: ProdConfig = {\n  debug: true,\n  host: \"api.example.com\",\n};",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -1258,7 +1258,7 @@
           "confidence": "HIGH"
         },
         "severity": "ERROR",
-        "fingerprint": "b54cb71591ac324df16e89e799065ed1d93ceb886afbc357d320d8eed7dcf5472a83ac7129d1981a3861f140a9eaf600c876e625fe4c0241a193199ea884e264_0",
+        "fingerprint": "d3a477d16a1288860fae09a24642b30f42693bac1817a591f70bc86da974f38cb1545b70432ef16a51fae9f4059701052f9dcccc7254e29b4582632a3e78101b_0",
         "lines": "  return db.query(`SELECT * FROM users WHERE id = ${userId}`);",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -1301,7 +1301,7 @@
           "confidence": "HIGH"
         },
         "severity": "ERROR",
-        "fingerprint": "bfa0fb71be3c8593506855dfdd68a86073d6f8aa18c1b4ac48444ffee037351d53d40b8b4ea84c617722bc2a14049b14a1df4e4ba016f85cf1a45ba5cacd216b_0",
+        "fingerprint": "25f324b6e487eca3d415a24d2e3d1dc02056a3b9bd0737ce219c5625113d932531e208489ef3da6263f5e646c0cca31bc330c985db97429f1db998c684af90cd_0",
         "lines": "  return child_process.exec(\"ping -c 1 \" + host);",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -1344,7 +1344,7 @@
           "confidence": "HIGH"
         },
         "severity": "ERROR",
-        "fingerprint": "914bbf996775655827b6a8d8c61a30c09dc137e5174e423391db6659fdd2bbdde3f0c1d721cab8f914b74e99ce42a90dcdbf46a02ba2251332a954978ffdb6aa_0",
+        "fingerprint": "2ba8bea4d80c4e638d200be23de17be62e1575ca3d843ae931f13a7ff31b1d166f1fe7db47aedb64094db35af443e54dacffa27297a4d6808752cb151031b7f8_0",
         "lines": "  return ejs.render(tpl, {});",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -1356,13 +1356,13 @@
       "path": "/scratch/src/tree/javascript/vuln.js",
       "start": {
         "line": 24,
-        "col": 10,
-        "offset": 626
+        "col": 16,
+        "offset": 632
       },
       "end": {
         "line": 24,
-        "col": 23,
-        "offset": 639
+        "col": 22,
+        "offset": 638
       },
       "extra": {
         "metavars": {
@@ -1400,7 +1400,7 @@
           "confidence": "MEDIUM"
         },
         "severity": "ERROR",
-        "fingerprint": "fe2b4ab19d2c9892ceefd3fc2f746ed5e73e8bf53e6ab1eb577539dcbb25c24a5d2c176d15d6185f6dfd9f4fe48ff1ef9e3f82c481ac20b2d3269ea8e847e74d_0",
+        "fingerprint": "77d0d19e5f60868295341bbd5160f4371770963ce58037bba54023d37d3ed60e18dc13ad85469c35a56dd36503530b9f1606d7057e1af63d78b83f898c70421c_0",
         "lines": "  return fetch(target);",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -1408,7 +1408,7 @@
           {
             "kind": "source",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/javascript/vuln.js",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/javascript/vuln.js",
               "start": {
                 "line": 23,
                 "col": 18,
@@ -1426,7 +1426,7 @@
           {
             "kind": "through",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/javascript/vuln.js",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/javascript/vuln.js",
               "start": {
                 "line": 23,
                 "col": 9,
@@ -1444,19 +1444,19 @@
           {
             "kind": "sink",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/javascript/vuln.js",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/javascript/vuln.js",
               "start": {
                 "line": 24,
-                "col": 10,
-                "offset": 626
+                "col": 16,
+                "offset": 632
               },
               "end": {
                 "line": 24,
-                "col": 23,
-                "offset": 639
+                "col": 22,
+                "offset": 638
               }
             },
-            "content": "fetch(target)",
+            "content": "target",
             "children": []
           }
         ],
@@ -1485,7 +1485,7 @@
           "confidence": "HIGH"
         },
         "severity": "ERROR",
-        "fingerprint": "a7df1e79086f5814bf828ec1a12f5e02acd90e427763fe226a849ff2afccd3de6e8a877c7dbad4a18e14f1b8f6018bb07782f96c0d1258f2e545c6e69368d899_0",
+        "fingerprint": "7b7ecba4231c3f00c00d1e77960a783c987d7f12458852ae9fbc46efbf8fa8607b42874088574b8975146cbf25cc66c14f50fdcabc04d6354c3930b45dfa37e5_0",
         "lines": "  return serialize.unserialize(raw);",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -1497,13 +1497,13 @@
       "path": "/scratch/src/tree/javascript/vuln.js",
       "start": {
         "line": 33,
-        "col": 10,
-        "offset": 776
+        "col": 26,
+        "offset": 792
       },
       "end": {
         "line": 33,
-        "col": 54,
-        "offset": 820
+        "col": 45,
+        "offset": 811
       },
       "extra": {
         "metavars": {
@@ -1528,7 +1528,7 @@
           "confidence": "MEDIUM"
         },
         "severity": "ERROR",
-        "fingerprint": "03c05d480d9f6e44842053127fcb17be5c3e293e3bafe4bb83337dacff20b384ca0feb6e5b8cd3572b4bc60d853a1c06eacce0c3b870baaee326b99f7af68d87_0",
+        "fingerprint": "670a89b2479fe676aadd7a53ad1454e9ae8714a761c85c6f43ddc16ddfc89d02f1ebc502b08cf9d992d8a52e109cc43337ea1f4d2cb1c863db15ec08df5e95f3_0",
         "lines": "  return fs.readFileSync(\"/srv/data/\" + name, \"utf8\");",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -1536,7 +1536,7 @@
           {
             "kind": "source",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/javascript/vuln.js",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/javascript/vuln.js",
               "start": {
                 "line": 32,
                 "col": 16,
@@ -1554,7 +1554,7 @@
           {
             "kind": "through",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/javascript/vuln.js",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/javascript/vuln.js",
               "start": {
                 "line": 32,
                 "col": 9,
@@ -1572,19 +1572,19 @@
           {
             "kind": "sink",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/javascript/vuln.js",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/javascript/vuln.js",
               "start": {
                 "line": 33,
-                "col": 10,
-                "offset": 776
+                "col": 26,
+                "offset": 792
               },
               "end": {
                 "line": 33,
-                "col": 54,
-                "offset": 820
+                "col": 45,
+                "offset": 811
               }
             },
-            "content": "fs.readFileSync(\"/srv/data/\" + name, \"utf8\")",
+            "content": "\"/srv/data/\" + name",
             "children": []
           }
         ],
@@ -1640,7 +1640,7 @@
           "confidence": "MEDIUM"
         },
         "severity": "WARNING",
-        "fingerprint": "25263c519acc3b811465ffc5d0c8f934538a3b02794d8c3883883b543a0e4e40c1060855b7f77caad9735b4378a3981e2494d78da4ea89a27ff87e50feac5d5e_0",
+        "fingerprint": "0dd458b83df1f1c176522d48c6139abb83b1b539928f146637610fc5932a047a43285054390b253d89962a8f9136d48ba958933d22ba52d3d78166e9c34ef3a8_0",
         "lines": "  return crypto.createHash(\"md5\").update(data).digest(\"hex\");",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -1669,7 +1669,7 @@
           "confidence": "HIGH"
         },
         "severity": "WARNING",
-        "fingerprint": "fd053404b30deca1d9007af6cc3aa67f5dd888807b986d57e386a902ab7f395ecb4a453cec5c56a9018112909593623aacc32f234b92fce25d54855bda4ea334_0",
+        "fingerprint": "52f85b28936a1206978ee1a63985eaf9b7587996cc10db8e4e4f8353648eeae1b83800a614f2e9370830292f3331502617f3b9a4add44af8c21c265ec00a358a_0",
         "lines": "  return new https.Agent({ rejectUnauthorized: false });",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -1712,7 +1712,7 @@
           "confidence": "MEDIUM"
         },
         "severity": "WARNING",
-        "fingerprint": "cd5d6d54efc6102da66232074218414090d2b90a2558237e5782afcffcc5e528fa2010e1fc044849cead847f41fe727f6cacd229e5fe32577a3177c99f515f31_0",
+        "fingerprint": "dcf10b964967830abebf31bd13b4b001c688617e77feddda887fe46ff3ac0af982c8861ab48b49a9e54d46f2a7a1ae608bda461eaa059f199f4e9c83c25ba3b9_0",
         "lines": "  app.use(errorhandler());",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -1768,7 +1768,7 @@
           "confidence": "HIGH"
         },
         "severity": "ERROR",
-        "fingerprint": "66af59b6cce83727b83516abb16c246c3d797631a06bab613a3d8cc63657fb106f2f66ad83fa42fbcf784da402ec094d3d784d2d3f59ee3b03a6da97a8eb47fe_0",
+        "fingerprint": "92a8cd793a408c81d052aad438329d43706eec4fc56e699d0e5875c0fb3590382be0c98d0a1ea38c141b1ac16023af28ca51b718d33fa0c5fad1045aa84d9988_0",
         "lines": "    return mysqli_query($conn, \"SELECT * FROM users WHERE id = \" . $id);",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -1811,7 +1811,7 @@
           "confidence": "HIGH"
         },
         "severity": "ERROR",
-        "fingerprint": "3bdb5b4f5bd381064cdbf97920b3625484e0709c6a94e9f9267c987f61a666107a2f543aa636d5818c7dd1a13b85b3c69ed89325ba4ea4ca2a4663abe381e563_0",
+        "fingerprint": "73c82c0a60cef246ac501248d0e21f0a831bfb2bd909822ddff8b2b8fbf95515e43c9258b5e8e23755b1114c9959bfcdda86ca55626c9523f254802ffb9848e4_0",
         "lines": "    return shell_exec(\"ping -c 1 \" . $host);",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -1867,7 +1867,7 @@
           "confidence": "HIGH"
         },
         "severity": "ERROR",
-        "fingerprint": "ee2a3b31d338e5db44e26493982c8075e791e573ebc80f93a134a2c50c9063fef865e041b6e02ec17cf7252f109af691281d1e249ce3b60d300da7a46f19a121_0",
+        "fingerprint": "b046c122b8b13723e390b7bbab53ab41e68af234eb0cc3da1a6b206938aa76e940e55548874bf203906b432dc5488386fa8cf7acc0fb03d949eb2de83ba45919_0",
         "lines": "    return $twig->createTemplate($tpl)->render([]);",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -1879,13 +1879,13 @@
       "path": "/scratch/src/tree/php/vuln.php",
       "start": {
         "line": 18,
-        "col": 11,
-        "offset": 404
+        "col": 21,
+        "offset": 414
       },
       "end": {
         "line": 18,
-        "col": 29,
-        "offset": 422
+        "col": 28,
+        "offset": 421
       },
       "extra": {
         "metavars": {
@@ -1923,7 +1923,7 @@
           "confidence": "MEDIUM"
         },
         "severity": "ERROR",
-        "fingerprint": "68271fbe2522d3737d02be3415471be231fa6be164c35d2d33f85d752c41a42c602aa5836f7b7b596edb533409c2617a5412d7bbe7970ab5dc71271bf8f1c899_0",
+        "fingerprint": "1b4ac80addb455b94501bad9d525fa2d56988625024bc54708f00a793304e4fe7d213c58d77bae3b707d7b533950148b27d376deef534244fd84a2a6fdcc29d3_0",
         "lines": "    $ch = curl_init($target);",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -1931,7 +1931,7 @@
           {
             "kind": "source",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/php/vuln.php",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/php/vuln.php",
               "start": {
                 "line": 17,
                 "col": 15,
@@ -1949,7 +1949,7 @@
           {
             "kind": "through",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/php/vuln.php",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/php/vuln.php",
               "start": {
                 "line": 17,
                 "col": 5,
@@ -1967,19 +1967,19 @@
           {
             "kind": "sink",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/php/vuln.php",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/php/vuln.php",
               "start": {
                 "line": 18,
-                "col": 11,
-                "offset": 404
+                "col": 21,
+                "offset": 414
               },
               "end": {
                 "line": 18,
-                "col": 29,
-                "offset": 422
+                "col": 28,
+                "offset": 421
               }
             },
-            "content": "curl_init($target)",
+            "content": "$target",
             "children": []
           }
         ],
@@ -2022,7 +2022,7 @@
           "confidence": "HIGH"
         },
         "severity": "ERROR",
-        "fingerprint": "8dc517c1e3e243d39563e926c4586857cae910b3b74d0085873907c61dd500f298ecf08a26ace8c7cce973b41028c918bc062ef6db3a3e4a425ef4df31fb899d_0",
+        "fingerprint": "6130e493e09c745fef373eb86dd827ec6e89cabfa9cc0cce81ed1362411f0c81c19d9457983858bda503d17695e82a057b96f6482f8036c236c4e6855cc9eac6_0",
         "lines": "    return unserialize($raw);",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -2034,13 +2034,13 @@
       "path": "/scratch/src/tree/php/vuln.php",
       "start": {
         "line": 28,
-        "col": 12,
-        "offset": 574
+        "col": 30,
+        "offset": 592
       },
       "end": {
         "line": 28,
-        "col": 51,
-        "offset": 613
+        "col": 50,
+        "offset": 612
       },
       "extra": {
         "metavars": {
@@ -2065,7 +2065,7 @@
           "confidence": "MEDIUM"
         },
         "severity": "ERROR",
-        "fingerprint": "fa0255e6e5f95320cc9c24565f46c475b41a9a86afb0120a8f249ec5a57d17d04743dbfc062336e51eec22ee18ada39d415d9d681154aaa7671572f2a66a8bab_0",
+        "fingerprint": "dd9299c4612e50b2445d475c7632fb89e0d57f50c7d23c68084dbc2e89f8700860f195c27bf4d1e2de91047cb6c423a3fa4b62fcdf04d8fd7486423b6b36e6b7_0",
         "lines": "    return file_get_contents(\"/srv/data/\" . $file);",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -2073,7 +2073,7 @@
           {
             "kind": "source",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/php/vuln.php",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/php/vuln.php",
               "start": {
                 "line": 27,
                 "col": 13,
@@ -2091,7 +2091,7 @@
           {
             "kind": "through",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/php/vuln.php",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/php/vuln.php",
               "start": {
                 "line": 27,
                 "col": 5,
@@ -2109,19 +2109,19 @@
           {
             "kind": "sink",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/php/vuln.php",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/php/vuln.php",
               "start": {
                 "line": 28,
-                "col": 12,
-                "offset": 574
+                "col": 30,
+                "offset": 592
               },
               "end": {
                 "line": 28,
-                "col": 51,
-                "offset": 613
+                "col": 50,
+                "offset": 612
               }
             },
-            "content": "file_get_contents(\"/srv/data/\" . $file)",
+            "content": "\"/srv/data/\" . $file",
             "children": []
           }
         ],
@@ -2150,7 +2150,7 @@
           "confidence": "MEDIUM"
         },
         "severity": "WARNING",
-        "fingerprint": "8758cd976e5d9302e071fcc235f91f28e05fee98eda7d195e7d908649a4d03da40c4950783a9a451354bac7d4e7fe966d42996e57ffd622255e12d2905a32aeb_0",
+        "fingerprint": "07e0500dc7ce5cc64d35d131e3179d75dec70c72120ad7a466fa583b9d578c8d3e7c76f359650f802bd845558916225cb04c56cfd225e7571412b3289222fc75_0",
         "lines": "    return md5($data);",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -2193,7 +2193,7 @@
           "confidence": "HIGH"
         },
         "severity": "WARNING",
-        "fingerprint": "7c155fd995a532d67d584ba4232bd91e728e805a5b6bda45b292c8d6258d4117cf2c1d99e518eb4c22510023263a0adfee50c6999234738580a33548a1a751e7_0",
+        "fingerprint": "749ac4466557097c571b8edea9b094d60f85c919fde5ca328fb415c120eb7df1799b0d196cb1a41f3065667c4cba7e22f1a55714dcad4ce550b6507fc78628be_0",
         "lines": "    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -2222,7 +2222,7 @@
           "confidence": "MEDIUM"
         },
         "severity": "WARNING",
-        "fingerprint": "6a22aff2aab0ccaf306d756992222618c2ea0775eb1108a9e02f74224a46871371a3445e2df02a51495ea6ead707954fffcd9e6456ff82579aa060b909e961aa_0",
+        "fingerprint": "c80d9f1c9ba50f2f0d94f063dbaf773c57c31f56e94f7a3df7653da52fc4980d9ecf1f89f90ccdedfa891e5a03503060da8a57977f9fef989ab3f2b0740df51c_0",
         "lines": "    ini_set(\"display_errors\", \"1\");",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -2265,7 +2265,7 @@
           "confidence": "HIGH"
         },
         "severity": "ERROR",
-        "fingerprint": "407e1982dde3487b6642d338819c5e64d5bb56ba4ec2e34b4e52dc354164612144c08d1586d8d2627376c3286cf05eb21769d34377734fb762a1e8fb5174e49d_0",
+        "fingerprint": "701deb13bae98331c569cee37b3f8228a1a25882e7181a9505f381012907064caf5a9e2e6b6986758b763469bdb4cd8306ed5b141c324da7da661547bd6fce8c_0",
         "lines": "    return cursor.execute(f\"SELECT * FROM users WHERE id = {user_id}\")",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -2308,7 +2308,7 @@
           "confidence": "HIGH"
         },
         "severity": "ERROR",
-        "fingerprint": "f6eea93b8ec799b197782744289c3dd9fd6d1ceace6388e1f97e7fe1bc384f8e00bc75a26bb70c3895a9349d755ae330ceaa6327bc7da848ed5b2197c5f7fa9d_0",
+        "fingerprint": "904734b18e0f2cc90be268b5b96ee1db718a36c2b8eeb100d37ad90ff740f8cd9b11ffad14b786c51652b4c93a75f0bb2d6154fb1e2ed3eef71a6c41fbf02118_0",
         "lines": "    subprocess.run(f\"ping -c 1 {host}\", shell=True)",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -2351,7 +2351,7 @@
           "confidence": "HIGH"
         },
         "severity": "ERROR",
-        "fingerprint": "159e988c2c99284703281fa0ecabac78cc44a766ef4b44a5be433fc701d486ac3872fe5998e1a8c8d5c3b29bc9930230aefd25745d8fd69e3d3ba120e73f816d_0",
+        "fingerprint": "4f5059fb3ea045e5f0dafdf3ec7d89872bb53119cc0835e37050b57cbc2dbf3c7ba82789e4a23583fe2fc1552e4a39f8fc3517ac4b3e6995555790cbd48f30ba_0",
         "lines": "    os.system(f\"echo {host}\")",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -2394,7 +2394,7 @@
           "confidence": "HIGH"
         },
         "severity": "ERROR",
-        "fingerprint": "5570e2b882cc9826f5a7ed9438309baedd74deeb710515572923ac3c5d01da80650577ecfb1274e8e74101e9b3d3f7e99583e3410bd7a6dad76cf420b2aa88c1_0",
+        "fingerprint": "25f342c551552de966a71d1d39cf536acf3a9de4b876743783364a87ff74e4276f9c881fe423b576956945cb1a102ce74c3fe6cce470ce732e19ac0431834399_0",
         "lines": "    jinja2.Template(tpl).render()",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -2437,7 +2437,7 @@
           "confidence": "HIGH"
         },
         "severity": "ERROR",
-        "fingerprint": "5570e2b882cc9826f5a7ed9438309baedd74deeb710515572923ac3c5d01da80650577ecfb1274e8e74101e9b3d3f7e99583e3410bd7a6dad76cf420b2aa88c1_1",
+        "fingerprint": "25f342c551552de966a71d1d39cf536acf3a9de4b876743783364a87ff74e4276f9c881fe423b576956945cb1a102ce74c3fe6cce470ce732e19ac0431834399_1",
         "lines": "    return flask.render_template_string(tpl)",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -2449,13 +2449,13 @@
       "path": "/scratch/src/tree/python/vuln.py",
       "start": {
         "line": 29,
-        "col": 12,
-        "offset": 596
+        "col": 25,
+        "offset": 609
       },
       "end": {
         "line": 29,
-        "col": 43,
-        "offset": 627
+        "col": 31,
+        "offset": 615
       },
       "extra": {
         "metavars": {
@@ -2493,7 +2493,7 @@
           "confidence": "MEDIUM"
         },
         "severity": "ERROR",
-        "fingerprint": "6926464b23e70eff6e7c613282d1fbe58c2d44d02be8ae7ace0460cbfeb3c58779f834d61c2b13b8a4b82cd147102d538751a2df018a3ebb29f02c1734296b0b_0",
+        "fingerprint": "db3764345fca34f3d294194fe5c1763c70cb18fbb074f449c803f3703179507ede82982ffaee91424deb60ca94f3c065f17616f862937785ae35a4702d2b2dad_0",
         "lines": "    return requests.get(target, timeout=5)",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -2501,7 +2501,7 @@
           {
             "kind": "source",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/python/vuln.py",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/python/vuln.py",
               "start": {
                 "line": 28,
                 "col": 14,
@@ -2519,7 +2519,7 @@
           {
             "kind": "through",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/python/vuln.py",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/python/vuln.py",
               "start": {
                 "line": 28,
                 "col": 5,
@@ -2537,19 +2537,19 @@
           {
             "kind": "sink",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/python/vuln.py",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/python/vuln.py",
               "start": {
                 "line": 29,
-                "col": 12,
-                "offset": 596
+                "col": 25,
+                "offset": 609
               },
               "end": {
                 "line": 29,
-                "col": 43,
-                "offset": 627
+                "col": 31,
+                "offset": 615
               }
             },
-            "content": "requests.get(target, timeout=5)",
+            "content": "target",
             "children": []
           }
         ],
@@ -2578,7 +2578,7 @@
           "confidence": "HIGH"
         },
         "severity": "ERROR",
-        "fingerprint": "93a7accf173be31f3e9805fbb850a9ac03d32d8a167ad3fa7379a8984074dd05fd45c442f3723b5e9b422ac8c94eea0bff0810576312df8c316b927374b39973_0",
+        "fingerprint": "30a79a9989a7801253307d3bdce59785a8b1b003f9718e843bdb698aaf36225a0818e6eaafb6d95c8bfcc91462451182a79824d41c6c79675a41173fe24f4b6f_0",
         "lines": "    pickle.loads(raw)",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -2621,7 +2621,7 @@
           "confidence": "HIGH"
         },
         "severity": "ERROR",
-        "fingerprint": "592877d40a89c9c4905c8931ce05921eb208dc0668bd992312a3d7064acd7ca679a7f2ee49dc44e133cea6552397e5b8b95fd8ebf794208927bb30871a8301b2_0",
+        "fingerprint": "3b74cdaa51992c34386fd3ffa9c1a3548e85961a8c4ba091509851a6e9b8a192c5a3dd8ce9d1de7124b4ec1221e83d8eeda3a9474adc81fe01f47a51a9a86947_0",
         "lines": "    return yaml.load(raw)",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -2633,13 +2633,13 @@
       "path": "/scratch/src/tree/python/vuln.py",
       "start": {
         "line": 39,
-        "col": 12,
-        "offset": 765
+        "col": 17,
+        "offset": 770
       },
       "end": {
         "line": 39,
-        "col": 40,
-        "offset": 793
+        "col": 39,
+        "offset": 792
       },
       "extra": {
         "metavars": {
@@ -2664,7 +2664,7 @@
           "confidence": "MEDIUM"
         },
         "severity": "ERROR",
-        "fingerprint": "2756c4838774baf8fbaf9878d4f548b8609f6fa00ec30da2f1207d258066707c12b70ba11462bfb4dc1b4ffc96bed62f95d0f11806843e4cd792b53267babbbe_0",
+        "fingerprint": "f163c31b80fc8b47a87113660357058d950500d0cf99c0dc4200cc698a8dab98429b625f6158aa8e530253daa8247ca1776505276b4090bbd39fa94858110529_0",
         "lines": "    return open(f\"/srv/uploads/{name}\").read()",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -2672,7 +2672,7 @@
           {
             "kind": "source",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/python/vuln.py",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/python/vuln.py",
               "start": {
                 "line": 38,
                 "col": 12,
@@ -2690,7 +2690,7 @@
           {
             "kind": "through",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/python/vuln.py",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/python/vuln.py",
               "start": {
                 "line": 38,
                 "col": 5,
@@ -2708,19 +2708,19 @@
           {
             "kind": "sink",
             "location": {
-              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage1/python/vuln.py",
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/python/vuln.py",
               "start": {
                 "line": 39,
-                "col": 12,
-                "offset": 765
+                "col": 17,
+                "offset": 770
               },
               "end": {
                 "line": 39,
-                "col": 40,
-                "offset": 793
+                "col": 39,
+                "offset": 792
               }
             },
-            "content": "open(f\"/srv/uploads/{name}\")",
+            "content": "f\"/srv/uploads/{name}\"",
             "children": []
           }
         ],
@@ -2749,7 +2749,7 @@
           "confidence": "MEDIUM"
         },
         "severity": "WARNING",
-        "fingerprint": "d6d561de434b104906d589f449624379bc8d7255e8270f7649f959a52b8ef943b653caf5b77859524bf61d3e098831f2fc32fc26c36dd49ded7c5fdba16c0197_0",
+        "fingerprint": "f3cc6a6c8ff906aa6c3f8878504e7d9b8395d3a0c85e4ec72e3fa9f0243ca562fdb5d2ddc16790942bfcd1bda5a4a522d80381a32a2d7b7f4044fba8283f67c9_0",
         "lines": "    return hashlib.md5(data).hexdigest()",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -2792,7 +2792,7 @@
           "confidence": "HIGH"
         },
         "severity": "WARNING",
-        "fingerprint": "45046edef841534e00829a1429a016472596d2e87423577f3a6577bc9046a14f429dc4764ac4bbd4ceb569f31056fa9d89471777b170db8ec3ac865c479fb11e_0",
+        "fingerprint": "6798ca79e5204ffc3c726bea0aa07281f092499f02aeb9505bf383f734c7160d9011687a82106b0e0df341abf8f004bd01f2a645f6ad955be7d191be4896ba21_0",
         "lines": "    return requests.get(url, verify=False, timeout=5)",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
@@ -2835,7 +2835,7 @@
           "confidence": "MEDIUM"
         },
         "severity": "WARNING",
-        "fingerprint": "ead5354dba69f3729eb6ad1cf752a21df6f382d49730001a4ddcf22c3ac2d42c1d2fcddc32f775fe8e3aab1d6ccf75279510385cbc6443e5e9cd969a6417a697_0",
+        "fingerprint": "e99e854485e7db0f0f94a7d6266b555ecdac58370b45458cffd00b902c5073df5d334ddf36e33bc791b5e4ea60c7e6e5272d1f9756002820e1c6dcc0a16af094_0",
         "lines": "    app.run(host=\"0.0.0.0\", debug=True)",
         "is_ignored": false,
         "validation_state": "NO_VALIDATOR",
