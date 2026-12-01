@@ -190,6 +190,10 @@ _PEM_BLOCK_RE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)",
     re.IGNORECASE,
 )
+_PEM_ORPHAN_END_RE = re.compile(
+    r"^[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+    re.IGNORECASE,
+)
 _URL_CREDS_RE = re.compile(
     r"([a-z][a-z0-9+.-]*://)(?:[^/\s:@]+(?::[^/\s@]*)?|:[^/\s@]+)@",
     re.IGNORECASE,
@@ -211,12 +215,13 @@ _KNOWN_TOKEN_RE = re.compile(
     r")\b"
 )
 _AUTH_HEADER_RE = re.compile(
-    r"(?i)(\bAuthorization\s*[:=]\s*['\"]?(?:Bearer|Basic|Token)\s+)([^\s'\"`]{8,})"
+    r"(?i)(\bAuthorization['\"`]?\s*(?:[:=,]|=>)\s*['\"`]?(?:Bearer|Basic|Token)\s+)"
+    r"([^\s'\"`,)}\]]{8,})"
 )
 _SECRET_ASSIGN_RE = re.compile(
     r"(?i)(\b[a-z0-9_]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|"
     r"auth[_-]?token|private[_-]?key|client[_-]?secret|db[_-]?pass)[a-z0-9_]*"
-    r"\s*(?:[:=]|=>)\s*)(['\"`])([^'\"`\n]{4,})\2"
+    r"['\"`]?\s*(?:[:=]|=>)\s*)(['\"`])([^'\"`\n]{4,})\2"
 )
 
 
@@ -246,6 +251,7 @@ def _truncate(text: str, limit: int) -> str:
 def redact_snippet(text: str) -> str:
     """Scrub private keys, URL credentials, known tokens, and secret assignments from `text`."""
     redacted = _PEM_BLOCK_RE.sub("[redacted]", text)
+    redacted = _PEM_ORPHAN_END_RE.sub("[redacted]", redacted)
     redacted = _URL_CREDS_RE.sub(r"\1[redacted]@", redacted)
     redacted = _SLACK_WEBHOOK_RE.sub(lambda m: redact_preview(m.group(0)), redacted)
     redacted = _KNOWN_TOKEN_RE.sub(lambda m: redact_preview(m.group(0)), redacted)
@@ -382,15 +388,18 @@ def _extract_snippet(
             truncated = True
         raw_lines = fallback_split[:MAX_SNIPPET_LINES]
 
+    # Redact across the full joined span before splitting/truncating lines so multiline PEM
+    # private keys are scrubbed whole instead of losing only their BEGIN line.
+    redacted_full = redact_snippet("\n".join(raw_lines))
     bounded_lines: list[str] = []
-    for line in raw_lines:
-        clean_line = redact_snippet(line)
+    for line in redacted_full.splitlines():
+        clean_line = line
         if len(clean_line) > MAX_SNIPPET_LINE_CHARS:
             clean_line = _truncate(clean_line, MAX_SNIPPET_LINE_CHARS)
             truncated = True
         bounded_lines.append(clean_line)
 
-    snippet = redact_snippet("\n".join(bounded_lines))
+    snippet = "\n".join(bounded_lines)
     if len(snippet) > MAX_SNIPPET_CHARS:
         snippet = _truncate(snippet, MAX_SNIPPET_CHARS)
         truncated = True

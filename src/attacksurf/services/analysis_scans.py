@@ -310,18 +310,29 @@ def _commit_output(
         return False
 
     if spec.expected_asset_type is AssetType.REPO:
-        # Asset details follow the latest scan; keep this scan's counts with its own result.
+        # Asset details follow the latest scan; keep this scan's counts/truncation with its result.
         for observation in output.observations:
-            details = observation.details.get("secrets_scan")
-            if observation.asset == run.target and isinstance(details, dict):
+            if observation.asset != run.target:
+                continue
+            secret_details = observation.details.get("secrets_scan")
+            if isinstance(secret_details, dict):
                 counts = {
-                    key: details[key]
+                    key: secret_details[key]
                     for key in ("suppressed", "ignore_file_ignored")
-                    if key in details
+                    if key in secret_details
                 }
                 if counts:
                     scan.stats = {**(scan.stats or {}), "secrets_scan": counts}
-                break
+            sast_details = observation.details.get("sast_scan")
+            if isinstance(sast_details, dict):
+                coverage = {
+                    key: sast_details[key]
+                    for key in ("findings_truncated", "repo_capped", "capped_rules")
+                    if key in sast_details
+                }
+                if coverage:
+                    scan.stats = {**(scan.stats or {}), "sast_scan": coverage}
+            break
     job.status = JobStatus.COMPLETED
     job.error = None
     job.finished_at = func.now()

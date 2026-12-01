@@ -653,3 +653,111 @@ def test_repo_findings_and_scans_are_excluded_from_ai_triage_and_summary(
     )
     assert db_session.get_one(Job, summary_job.id).status == JobStatus.SKIPPED
     assert notified == [(org_id, upload.scan_id)]
+
+
+def _custom_sast_payload(
+    findings: list[dict[str, object]],
+    *,
+    findings_truncated: bool = False,
+    capped_rules: list[str] | None = None,
+) -> bytes:
+    return json.dumps(
+        {
+            "version": 1,
+            "status": "ok",
+            "engine": "opengrep",
+            "engine_version": "2.0.0",
+            "extraction": {
+                "format": "zip",
+                "files": 2,
+                "total_bytes": 128,
+                "skipped": 0,
+                "skipped_sample": [],
+            },
+            "skipped_files": {"vendored": 0, "minified": 0, "generated": 0, "large": 0},
+            "findings": findings,
+            "findings_truncated": findings_truncated,
+            "capped_rules": capped_rules or [],
+        }
+    ).encode("utf-8")
+
+
+def test_truncated_sast_scan_does_not_auto_fix_omitted_findings(db_session: Session) -> None:
+    org_id, store = _org(db_session), FakeArtifactStore()
+    sqli = {
+        "rule": "code.sast.sql_injection",
+        "engine_rule": "python-sql-injection",
+        "language": "python",
+        "path": "z.py",
+        "start_line": 10,
+        "end_line": 10,
+        "confidence": "high",
+        "message": "SQL injection",
+        "snippet": 'cursor.execute(f"SELECT {x}")',
+        "snippet_truncated": False,
+    }
+    weak_crypto = {
+        "rule": "code.sast.weak_crypto",
+        "engine_rule": "python-weak-crypto",
+        "language": "python",
+        "path": "w.py",
+        "start_line": 5,
+        "end_line": 5,
+        "confidence": "medium",
+        "message": "Weak hash",
+        "snippet": "hashlib.md5(data)",
+        "snippet_truncated": False,
+    }
+
+    def _run_both(sast_bytes: bytes) -> repos.AssetUpload:
+        upload, stages = _upload_sample(db_session, store, org_id, POLICY_KEEP)
+        sb = _FakeSandbox(
+            SandboxResult(0, _clean_payload()),
+            sast_outcome=SandboxResult(0, sast_bytes),
+        )
+        for scanner_name in ("code.secrets", "code.sast"):
+            code_scans.run_code_scan(
+                db_session,
+                org_id,
+                stages[scanner_name].id,
+                store=store,
+                policy=POLICY_KEEP,
+                registry=registry,
+                gate=_gate(sb),
+                events=_RecordingEvents(),
+                retry_allowed=True,
+            )
+        scan_diff.diff_scan(db_session, org_id, stages["diff"].id, _RecordingEvents())
+        jobs.mark_job_completed(db_session, org_id, stages["diff"].id)
+        scans.finalize_scan(
+            db_session, FakeQueue(db_session), org_id, stages["finalize"].id, _RecordingEvents()
+        )
+        return upload
+
+    # Scan 1: both SQLi and weak_crypto are observed.
+    first = _run_both(_custom_sast_payload([sqli, weak_crypto]))
+
+    # Scan 2: SQLi hits per-rule cap (z.py omitted), weak_crypto is uncapped and absent.
+    other_sqli = {**sqli, "path": "a.py"}
+    _run_both(
+        _custom_sast_payload(
+            [other_sqli],
+            findings_truncated=True,
+            capped_rules=["code.sast.sql_injection"],
+        )
+    )
+    by_loc = {
+        f.location: f.status
+        for f in db_session.scalars(select(Finding).where(Finding.asset_id == first.asset_id)).all()
+    }
+    assert by_loc["z.py:10"] is FindingStatus.OPEN
+    assert by_loc["w.py:5"] is FindingStatus.FIXED
+
+    # Scan 3: repo-wide truncation (capped_rules empty, findings_truncated=True) preserves a.py too.
+    _run_both(_custom_sast_payload([], findings_truncated=True, capped_rules=[]))
+    by_loc_after = {
+        f.location: f.status
+        for f in db_session.scalars(select(Finding).where(Finding.asset_id == first.asset_id)).all()
+    }
+    assert by_loc_after["z.py:10"] is FindingStatus.OPEN
+    assert by_loc_after["a.py:10"] is FindingStatus.OPEN

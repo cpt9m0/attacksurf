@@ -76,6 +76,10 @@ _PEM_BLOCK_RE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)",
     re.IGNORECASE,
 )
+_PEM_ORPHAN_END_RE = re.compile(
+    r"^[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+    re.IGNORECASE,
+)
 _URL_CREDS_RE = re.compile(
     r"([a-z][a-z0-9+.-]*://)(?:[^/\s:@]+(?::[^/\s@]*)?|:[^/\s@]+)@",
     re.IGNORECASE,
@@ -97,12 +101,13 @@ _KNOWN_TOKEN_RE = re.compile(
     r")\b"
 )
 _AUTH_HEADER_RE = re.compile(
-    r"(?i)(\bAuthorization\s*[:=]\s*['\"]?(?:Bearer|Basic|Token)\s+)([^\s'\"`]{8,})"
+    r"(?i)(\bAuthorization['\"`]?\s*(?:[:=,]|=>)\s*['\"`]?(?:Bearer|Basic|Token)\s+)"
+    r"([^\s'\"`,)}\]]{8,})"
 )
 _SECRET_ASSIGN_RE = re.compile(
     r"(?i)(\b[a-z0-9_]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|"
     r"auth[_-]?token|private[_-]?key|client[_-]?secret|db[_-]?pass)[a-z0-9_]*"
-    r"\s*(?:[:=]|=>)\s*)(['\"`])([^'\"`\n]{4,})\2"
+    r"['\"`]?\s*(?:[:=]|=>)\s*)(['\"`])([^'\"`\n]{4,})\2"
 )
 
 
@@ -120,6 +125,7 @@ def _redact_preview(secret: str) -> str:
 def redact_code_text(text: str) -> str:
     """Defense-in-depth secret redaction for snippets and paths arriving from the sandbox."""
     redacted = _PEM_BLOCK_RE.sub("[redacted]", text)
+    redacted = _PEM_ORPHAN_END_RE.sub("[redacted]", redacted)
     redacted = _URL_CREDS_RE.sub(r"\1[redacted]@", redacted)
     redacted = _SLACK_WEBHOOK_RE.sub(lambda m: _redact_preview(m.group(0)), redacted)
     redacted = _KNOWN_TOKEN_RE.sub(lambda m: _redact_preview(m.group(0)), redacted)
@@ -269,6 +275,9 @@ def _bounded_sast_details(payload: SastOkPayload) -> dict[str, JsonValue]:
         "large": payload.skipped_files.large,
     }
     capped_rules: list[JsonValue] = list(payload.capped_rules)
+    repo_capped = payload.findings_truncated and (
+        len(payload.findings) >= MAX_FINDINGS_PER_REPO or not payload.capped_rules
+    )
     truncated_sample = False
     while True:
         details: dict[str, JsonValue] = {
@@ -281,6 +290,7 @@ def _bounded_sast_details(payload: SastOkPayload) -> dict[str, JsonValue]:
             "skipped_sample": sample,
             "skipped_files": skipped_files,
             "findings_truncated": payload.findings_truncated,
+            "repo_capped": repo_capped,
             "capped_rules": capped_rules,
         }
         if truncated_sample:
@@ -302,6 +312,7 @@ def _bounded_sast_details(payload: SastOkPayload) -> dict[str, JsonValue]:
                 "skipped_sample_truncated": True,
                 "skipped_files": skipped_files,
                 "findings_truncated": payload.findings_truncated,
+                "repo_capped": repo_capped,
                 "capped_rules": capped_rules,
             }
         sample.pop()

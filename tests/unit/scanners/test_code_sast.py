@@ -180,6 +180,39 @@ def test_code_sast_run_parses_findings_and_redacts_secrets_in_depth() -> None:
     assert details["skipped_files"] == {"vendored": 1, "minified": 1, "generated": 0, "large": 0}
 
 
+def test_parse_sast_output_redacts_quoted_dict_credentials_and_multiline_pem() -> None:
+    bearer_secret = "opaque_super_secret_token_123"
+    dict_pass = "DictPasswordSecret99!"
+    pem_hdr = "-----BEGIN EC " + "PRIVATE KEY-----"
+    pem_ftr = "-----END EC " + "PRIVATE KEY-----"
+    pem_body = "MHcCAQEEIExamplePrivateKeyBodySecret999"
+    payload = _ok_payload(
+        [
+            _sample_finding(
+                rule="code.sast.tls_verify_disabled",
+                engine_rule="python-tls-verify-disabled",
+                snippet=(
+                    'requests.get(url, headers={"Authorization": '
+                    f'"Bearer {bearer_secret}"}}, json={{"password": "{dict_pass}"}}, verify=False)'
+                ),
+            ),
+            _sample_finding(
+                rule="code.sast.unsafe_deserialization",
+                engine_rule="python-unsafe-deserialization",
+                start_line=20,
+                end_line=23,
+                snippet=f'pickle.loads(b"""{pem_hdr}\n{pem_body}\n{pem_ftr}""")',
+            ),
+        ]
+    )
+    asset = AssetRef(type=AssetType.REPO, value="upload/demo.zip")
+
+    output = parse_sast_output(SandboxResult(0, payload), target=asset)
+    serialized = json.dumps(output.model_dump(mode="json"), ensure_ascii=False)
+    for raw in (bearer_secret, dict_pass, pem_body):
+        assert raw not in serialized
+
+
 def test_parse_sast_output_bounds_long_location_and_large_skipped_sample() -> None:
     long_path = "a/" * 280 + "vuln.py"
     sample = [{"path": f"dir/{'x' * 200}/{i}", "reason": "symlink"} for i in range(50)]

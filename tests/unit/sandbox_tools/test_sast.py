@@ -302,6 +302,70 @@ def test_snippet_caps_at_ten_lines_and_redacts_embedded_secrets(tmp_path: Path) 
     assert "MIIEowIBAAKCAQEA" not in sast_wrapper.redact_snippet(pem_block)
 
 
+def test_redacts_quoted_dict_keys_and_multiline_pem_in_extracted_snippets(tmp_path: Path) -> None:
+    bearer_secret = "opaque_super_secret_token_123"
+    dict_pass = "DictPasswordSecret99!"
+    pem_hdr = "-----BEGIN RSA " + "PRIVATE KEY-----"
+    pem_ftr = "-----END RSA " + "PRIVATE KEY-----"
+    pem_body_1 = "MIIEowIBAAKCAQEAmultilinebodysecret111"
+    pem_body_2 = "SecondLinePrivateKeyMaterial222"
+    py_src = (
+        "requests.get(\n"
+        "    url,\n"
+        f'    headers={{"Authorization": "Bearer {bearer_secret}"}},\n'
+        f'    json={{"password": "{dict_pass}"}},\n'
+        "    verify=False,\n"
+        ")\n"
+        f'pickle.loads(b"""{pem_hdr}\n'
+        f"{pem_body_1}\n"
+        f"{pem_body_2}\n"
+        f'{pem_ftr}""")\n'
+    )
+    artifact = tmp_path / "quoted_and_pem.zip"
+    artifact.write_bytes(_zip_bytes({"src/client.py": py_src}))
+    scratch_dir = tmp_path / "scratch"
+    client_in_tree = str(scratch_dir / "src" / "tree" / "src" / "client.py")
+    report = {
+        "results": [
+            {
+                "check_id": "python-tls-verify-disabled",
+                "path": client_in_tree,
+                "start": {"line": 1, "col": 1},
+                "end": {"line": 6, "col": 1},
+                "extra": {"message": "TLS verify disabled", "lines": ""},
+            },
+            {
+                "check_id": "python-unsafe-deserialization",
+                "path": client_in_tree,
+                "start": {"line": 7, "col": 1},
+                "end": {"line": 10, "col": 30},
+                "extra": {"message": "Unsafe pickle", "lines": ""},
+            },
+        ],
+        "errors": [],
+    }
+    fake_bin = _write_fake_opengrep(tmp_path, report=report)
+
+    exit_code, payload = sast_wrapper.scan_archive(
+        artifact,
+        scratch_dir=scratch_dir,
+        opengrep_bin=fake_bin,
+        rules_dir=RULES_DIR,
+    )
+
+    assert exit_code == sast_wrapper.EXIT_OK
+    assert len(payload["findings"]) == 2
+    serialized = json.dumps(payload, ensure_ascii=False)
+    for raw in (bearer_secret, dict_pass, pem_body_1, pem_body_2):
+        assert raw not in serialized
+    tls = next(f for f in payload["findings"] if f["rule"] == "code.sast.tls_verify_disabled")
+    assert "headers=" in tls["snippet"]
+    assert f"{bearer_secret[:4]}…{bearer_secret[-4:]}" in tls["snippet"]
+    assert f"{dict_pass[:4]}…{dict_pass[-4:]}" in tls["snippet"]
+    deser = next(f for f in payload["findings"] if f["rule"] == "code.sast.unsafe_deserialization")
+    assert deser["snippet"] == 'pickle.loads(b"""[redacted]""")'
+
+
 def test_per_rule_and_per_repo_caps_are_deterministic(tmp_path: Path) -> None:
     artifact = tmp_path / "many.zip"
     artifact.write_bytes(_zip_bytes({"src/app.py": "x = 1\n" * 600}))
