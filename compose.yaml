@@ -26,6 +26,8 @@ x-app: &app
     ARTIFACT_MAX_BYTES: ${ARTIFACT_MAX_BYTES:-}
     ARTIFACT_RETENTION_HOURS: ${ARTIFACT_RETENTION_HOURS:-}
     ARTIFACT_ORG_QUOTA_BYTES: ${ARTIFACT_ORG_QUOTA_BYTES:-}
+    REPO_HISTORY_DEPTH: ${REPO_HISTORY_DEPTH:-}
+    REPO_FETCH_TIMEOUT: ${REPO_FETCH_TIMEOUT:-}
     LLM_MONTHLY_INSTANCE_TOKEN_BUDGET: ${LLM_MONTHLY_INSTANCE_TOKEN_BUDGET:-}
     LLM_ALLOWED_BASE_HOSTS: ${LLM_ALLOWED_BASE_HOSTS:-}
     SCAN_MAX_STARTS_PER_HOUR: ${SCAN_MAX_STARTS_PER_HOUR:-}
@@ -151,6 +153,15 @@ services:
     healthcheck:
       <<: *worker-health
       test: ["CMD-SHELL", "celery -A attacksurf.workers.app inspect ping -d active@$$HOSTNAME --timeout 5"]
+  # Repository smart-HTTP fetches (#88, ADR 0017): internet egress, never on `sandbox`.
+  worker-fetch:
+    <<: *worker
+    command:
+      ["celery", "-A", "attacksurf.workers.app", "worker", "-Q", "fetch", "-c", "2",
+       "-n", "fetch@%h", "--loglevel", "INFO"]
+    healthcheck:
+      <<: *worker-health
+      test: ["CMD-SHELL", "celery -A attacksurf.workers.app inspect ping -d fetch@$$HOSTNAME --timeout 5"]
   # Opt-in (`sandbox` profile). Consumes `analysis` (ADR 0031) and is the only app service that
   # knows the launcher. Runs `analysis.binary_static` (#102) and `analysis.code_scan` (#212).
   worker-analysis:

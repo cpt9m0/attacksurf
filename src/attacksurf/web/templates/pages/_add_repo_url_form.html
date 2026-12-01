@@ -1,0 +1,19 @@
+{#- Swapped in place by HTMX like the upload forms; re-rendered with `upload_error` on a
+    rejected repository URL. Values and errors are autoescaped. -#}
+{%- from "components/form.html" import csrf_field, form_field -%}
+{%- if uploads_enabled %}
+<form id="add-repo-url" class="form form-inline" method="post" action="{{ url_for('ui.add_repo_url') }}"
+      hx-post="{{ url_for('ui.add_repo_url') }}" hx-target="this" hx-swap="outerHTML" hx-disabled-elt="find button">
+  {{ csrf_field() }}
+  {{ form_field("repo_url", "Repository URL", value=repo_url_value | default(""), error=upload_error, autocomplete="off",
+                autofocus=upload_error is not none, placeholder="https://github.com/owner/repo",
+                hint="A public https:// github.com or gitlab.com repository (no credentials). Stored encrypted up to "
+                     ~ (upload_max_bytes | filesizeformat(binary=true)) ~ ".") }}
+  {{ form_field("ref", "Git ref (optional)", value=repo_ref_value | default(""), required=false, autocomplete="off",
+                placeholder="refs/heads/main",
+                hint="Exact ref name to fetch, or leave blank for the default branch.") }}
+  <button type="submit" class="btn btn-primary">Fetch repository</button>
+</form>
+{%- else %}
+<p id="add-repo-url" class="muted">{{ not_configured }}</p>
+{%- endif %}

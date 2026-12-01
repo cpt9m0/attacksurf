@@ -59,7 +59,22 @@ rules:
       - patterns:
           - pattern-either:
               - pattern: template.New(...).Parse($TPL)
-              - pattern: $T.Parse($TPL)
+              - pattern: template.New(...).Funcs(...).Parse($TPL)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          $T := template.New(...)
+                          ...
+                      - pattern-inside: |
+                          $T = template.New(...)
+                          ...
+                      - pattern-inside: |
+                          $T := template.Must(template.New(...))
+                          ...
+                      - pattern-inside: |
+                          var $T *template.Template
+                          ...
+                  - pattern: $T.Parse($TPL)
           - focus-metavariable: $TPL
 
   - id: go-ssrf

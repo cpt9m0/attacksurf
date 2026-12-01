@@ -20,8 +20,9 @@ func cmdSafe(host string) ([]byte, error) {
 	return exec.Command("ping", "-c", "1", host).Output()
 }
 
-func sstiSafe(w http.ResponseWriter) {
-	t, _ := template.New("page").Parse("Hello {{.}}")
+func sstiSafe(w http.ResponseWriter, r *http.Request) {
+	_, _ = url.Parse(r.FormValue("url"))
+	t := template.Must(template.New("safe").Parse("<p>{{.}}</p>"))
 	_ = t.Execute(w, "world")
 }
 
