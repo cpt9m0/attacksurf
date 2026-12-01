@@ -67,7 +67,7 @@ DB, Redis or Docker credentials. Each part refuses rather than guesses:
   plain `http://` with a host; wall time is at most 840 s, below the proxy's 900 s, so
   the launcher's own kill fires first; `runc` is refused in prod.
 - `catalog.py`: each analyzer's command, wall-time cap, and limits are code (`binary-native`,
-  `gitleaks`), and its image digest comes from `SANDBOX_IMAGES_LOCK` (default `sandbox-images.lock`);
+  `gitleaks`, `osv-scanner`), and its image digest comes from `SANDBOX_IMAGES_LOCK` (default `sandbox-images.lock`);
   `load_catalog` keeps only analyzers present in both. The committed `sandbox-images.lock` stays
   `{}` until #215; in dev, `make sandbox-images` writes `.sandbox/images.lock`.
 - `artifacts.py`: `resolve_artifact` returns `{root}/{uuid}` only if it is a real directory
@@ -619,8 +619,13 @@ Server-rendered Jinja templates + HTMX for partial updates (polling for job prog
   ownership, stages the plaintext briefly for the networkless `gitleaks` sandbox (`sandbox_tools.secrets`
   + `gitleaks dir`), computes per-org keyed secret hashes (`HmacSecretHasher`) while leaving raw
   secrets inside the sandbox, persists `Asset.details["secrets_scan"]` and `code.secrets.*`
-  findings atomically, unstages in `finally`, and deletes the artifact on success when
-  `ARTIFACT_RETENTION_HOURS=0` (#212, ADR 0035). The wrapper labels `.gitleaksignore` matches
+  findings atomically, then runs `code.deps` in the networkless `osv-scanner` sandbox
+  (`sandbox_tools.deps` + `osv-scanner --offline` against the daily read-only `/data/osv` snapshot
+  synced by `passive.osv_sync` via `services.osv.sync_osv_database`), enriches CVE aliases with
+  KEV/EPSS from `vuln_cves`, persists `Asset.details["deps_scan"]` and `code.deps.vulnerable`
+  findings (manifest-only matches get `low` confidence), unstages in `finally`, and deletes the
+  artifact once the scan's final analysis job succeeds when `ARTIFACT_RETENTION_HOURS=0` (#212,
+  #93, ADR 0018, ADR 0035). The wrapper labels `.gitleaksignore` matches
   without dropping them; the worker stores their count in `Scan.stats["secrets_scan"]` and keeps
   repository suppression separate from `FindingStatus` (#217, ADR 0038). Code findings and scans
   stay excluded from AI triage/summaries until #98/#99/#100. Three commits (asset, artifact,

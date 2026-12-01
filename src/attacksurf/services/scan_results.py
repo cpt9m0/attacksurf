@@ -748,6 +748,9 @@ def _digest_json(data: dict[str, Any]) -> str:
             normalized[key] = sorted(items)
     if "vuln_set_sha256" in normalized:
         normalized.pop("cves", None)
+        normalized.pop("advisories", None)
+        normalized.pop("osv_snapshot", None)
+        normalized.pop("max_epss", None)
     else:
         cves = normalized.get("cves")
         if isinstance(cves, list) and all(isinstance(item, dict) for item in cves):

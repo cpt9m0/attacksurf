@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -19,6 +20,7 @@ from attacksurf.domain.scans import JobStatus, ScanStatus
 from attacksurf.infra.crypto import HmacSecretHasher
 from attacksurf.infra.db.models import Artifact, Asset, Finding, Job, Org, Scan
 from attacksurf.infra.scope_guard import ScopeGuard, UnverifiedOwnership
+from attacksurf.scanners.code import deps as _code_deps  # noqa: F401
 from attacksurf.scanners.code import secrets as _code_secrets  # noqa: F401
 from attacksurf.scanners.registry import registry
 from attacksurf.services import (
@@ -81,6 +83,29 @@ def _org(session: Session, slug: str = "acme") -> UUID:
     return org.id
 
 
+def _clean_deps_payload() -> bytes:
+    return json.dumps(
+        {
+            "version": 1,
+            "status": "ok",
+            "osv_snapshot": {
+                "snapshot_id": "20261201T034500Z-fixture1",
+                "synced_at": datetime.now(UTC).isoformat(),
+                "sha256": "a" * 64,
+            },
+            "extraction": {
+                "format": "zip",
+                "files": 1,
+                "total_bytes": 42,
+                "skipped": 0,
+                "skipped_sample": [],
+            },
+            "sources": [],
+            "packages": [],
+        }
+    ).encode("utf-8")
+
+
 def _upload_sample(
     session: Session, store: FakeArtifactStore, org_id: UUID, policy: ArtifactPolicy = POLICY_ZERO
 ) -> tuple[repos.AssetUpload, dict[str, Job]]:
@@ -94,10 +119,17 @@ def _upload_sample(
         source=io.BytesIO(ZIP),
         actor_id=None,
     )
-    jobs_by_stage = {
-        row.stage: row
-        for row in session.scalars(select(Job).where(Job.scan_id == upload.scan_id)).all()
-    }
+    all_jobs = list(
+        session.scalars(select(Job).where(Job.scan_id == upload.scan_id).order_by(Job.id)).all()
+    )
+    jobs_by_stage: dict[str, Job] = {}
+    for row in all_jobs:
+        if row.stage == "analysis" and row.scanner == "code.secrets":
+            jobs_by_stage["analysis"] = row
+        elif row.stage == "analysis" and row.scanner == "code.deps":
+            jobs_by_stage["analysis_deps"] = row
+        else:
+            jobs_by_stage[row.stage] = row
     return upload, jobs_by_stage
 
 
@@ -171,13 +203,29 @@ def test_run_code_scan_persists_findings_unstages_and_deletes_at_zero_retention(
 
     assert sandbox.calls == [("gitleaks", upload.artifact_id)]
     assert upload.artifact_id not in store.staged
-    assert (org_id, upload.artifact_id) in store.deleted
+    # Artifact stays alive for the sibling `code.deps` analysis job until it completes too.
+    assert (org_id, upload.artifact_id) not in store.deleted
     asset = db_session.get_one(Asset, upload.asset_id)
     assert asset.details["secrets_scan"]["format"] == "zip"
     findings = db_session.scalars(select(Finding).where(Finding.asset_id == asset.id)).all()
     assert len(findings) == 1
     assert findings[0].rule_id == "code.secrets.aws_access_key"
     assert db_session.get_one(Job, jobs_by_stage["analysis"].id).status == JobStatus.COMPLETED
+
+    deps_sandbox = _FakeSandbox(SandboxResult(0, _clean_deps_payload()))
+    code_scans.run_code_scan(
+        db_session,
+        org_id,
+        jobs_by_stage["analysis_deps"].id,
+        store=store,
+        policy=POLICY_ZERO,
+        registry=registry,
+        gate=_gate(deps_sandbox),
+        events=events,
+        retry_allowed=True,
+    )
+    assert deps_sandbox.calls == [("osv-scanner", upload.artifact_id)]
+    assert (org_id, upload.artifact_id) in store.deleted
 
     scan_diff.diff_scan(db_session, org_id, jobs_by_stage["diff"].id, events)
     jobs.mark_job_completed(db_session, org_id, jobs_by_stage["diff"].id)
@@ -221,6 +269,17 @@ def test_rescanning_clean_repo_marks_previous_secret_fixed(db_session: Session) 
         policy=POLICY_KEEP,
         registry=registry,
         gate=_gate(_FakeSandbox(SandboxResult(0, _ok_payload(sha256_hex=raw_sha)))),
+        events=_RecordingEvents(),
+        retry_allowed=True,
+    )
+    code_scans.run_code_scan(
+        db_session,
+        org_id,
+        first_jobs["analysis_deps"].id,
+        store=store,
+        policy=POLICY_KEEP,
+        registry=registry,
+        gate=_gate(_FakeSandbox(SandboxResult(0, _clean_deps_payload()))),
         events=_RecordingEvents(),
         retry_allowed=True,
     )
@@ -274,6 +333,17 @@ def test_rescanning_repo_updates_source_suppression_on_same_finding(db_session: 
             policy=POLICY_KEEP,
             registry=registry,
             gate=_gate(_FakeSandbox(SandboxResult(0, payload))),
+            events=events,
+            retry_allowed=True,
+        )
+        code_scans.run_code_scan(
+            db_session,
+            org_id,
+            stages["analysis_deps"].id,
+            store=store,
+            policy=POLICY_KEEP,
+            registry=registry,
+            gate=_gate(_FakeSandbox(SandboxResult(0, _clean_deps_payload()))),
             events=events,
             retry_allowed=True,
         )
@@ -446,6 +516,7 @@ def test_finalize_scan_never_completes_when_analysis_job_is_not_completed(
     org_id, store = _org(db_session), FakeArtifactStore()
     upload, jobs_by_stage = _upload_sample(db_session, store, org_id, POLICY_KEEP)
     db_session.get_one(Job, jobs_by_stage["analysis"].id).status = JobStatus.SKIPPED
+    db_session.get_one(Job, jobs_by_stage["analysis_deps"].id).status = JobStatus.COMPLETED
     db_session.get_one(Job, jobs_by_stage["diff"].id).status = JobStatus.COMPLETED
     db_session.commit()
 
@@ -502,6 +573,17 @@ def test_repo_findings_and_scans_are_excluded_from_ai_triage_and_summary(
         policy=POLICY_KEEP,
         registry=registry,
         gate=_gate(_FakeSandbox(SandboxResult(0, _ok_payload(sha256_hex=raw_sha)))),
+        events=_RecordingEvents(),
+        retry_allowed=True,
+    )
+    code_scans.run_code_scan(
+        db_session,
+        org_id,
+        jobs_by_stage["analysis_deps"].id,
+        store=store,
+        policy=POLICY_KEEP,
+        registry=registry,
+        gate=_gate(_FakeSandbox(SandboxResult(0, _clean_deps_payload()))),
         events=_RecordingEvents(),
         retry_allowed=True,
     )

@@ -59,6 +59,6 @@ WORKER_PROFILES = PROFILES | {
     ),
     CODE_PROFILE: ScanProfile(
         name=CODE_PROFILE,
-        checks=("code.secrets",),
+        checks=("code.secrets", "code.deps"),
     ),
 }

@@ -106,7 +106,17 @@ def run_analysis_scan(
         return
 
     if policy.retention_hours == 0:
-        _delete_after_analysis(session, store, org_id, run.artifact_id, spec=spec)
+        # Multi-scanner pipelines (e.g. code.secrets -> code.deps) share one artifact; keep it
+        # until the last analysis job in this scan has finished.
+        remaining = session.scalars(
+            scoped(Job, org_id).where(
+                Job.scan_id == run.scan_id,
+                Job.stage == "analysis",
+                Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING)),
+            )
+        ).first()
+        if remaining is None:
+            _delete_after_analysis(session, store, org_id, run.artifact_id, spec=spec)
 
 
 def _prepare_run(

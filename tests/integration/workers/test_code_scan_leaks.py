@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import secrets
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
@@ -20,6 +21,7 @@ from attacksurf.infra.crypto import HmacSecretHasher
 from attacksurf.infra.db.models import Evidence, Finding, Job, Org, Scan, User
 from attacksurf.infra.queue import queue_for
 from attacksurf.infra.scope_guard import ScopeGuard, UnverifiedOwnership
+from attacksurf.scanners.code import deps as _code_deps  # noqa: F401
 from attacksurf.scanners.code import secrets as _code_secrets  # noqa: F401
 from attacksurf.scanners.registry import registry
 from attacksurf.services import (
@@ -130,19 +132,51 @@ def _run_full_scan(
         source=io.BytesIO(ZIP),
         actor_id=None,
     )
-    jobs_by_stage = {
-        row.stage: row
-        for row in session.scalars(select(Job).where(Job.scan_id == upload.scan_id)).all()
-    }
+    all_jobs = list(
+        session.scalars(select(Job).where(Job.scan_id == upload.scan_id).order_by(Job.id)).all()
+    )
+    analysis_by_scanner = {row.scanner: row for row in all_jobs if row.stage == "analysis"}
+    jobs_by_stage = {row.stage: row for row in all_jobs if row.stage != "analysis"}
     events = _RecordingEvents()
     code_scans.run_code_scan(
         session,
         org_id,
-        jobs_by_stage["analysis"].id,
+        analysis_by_scanner["code.secrets"].id,
         store=store,
         policy=POLICY,
         registry=registry,
         gate=_gate(stdout),
+        events=events,
+        retry_allowed=True,
+    )
+    clean_deps = json.dumps(
+        {
+            "version": 1,
+            "status": "ok",
+            "osv_snapshot": {
+                "snapshot_id": "20261201T034500Z-fixture1",
+                "synced_at": datetime.now(UTC).isoformat(),
+                "sha256": "a" * 64,
+            },
+            "extraction": {
+                "format": "zip",
+                "files": 1,
+                "total_bytes": 64,
+                "skipped": 0,
+                "skipped_sample": [],
+            },
+            "sources": [],
+            "packages": [],
+        }
+    ).encode("utf-8")
+    code_scans.run_code_scan(
+        session,
+        org_id,
+        analysis_by_scanner["code.deps"].id,
+        store=store,
+        policy=POLICY,
+        registry=registry,
+        gate=_gate(clean_deps),
         events=events,
         retry_allowed=True,
     )

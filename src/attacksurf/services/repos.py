@@ -26,12 +26,14 @@ from attacksurf.services.uploads import (
 
 CODE_SCAN_TASK = "analysis.code_scan"
 CODE_SCANNER = "code.secrets"
+CODE_SCANNERS = ("code.secrets", "code.deps")
 _CODE_SCAN = AnalysisRequest(
     ArtifactKind.REPO,
     CODE_PROFILE,
     CODE_SCAN_TASK,
     "repo.archive_uploaded",
     scanner=CODE_SCANNER,
+    scanners=CODE_SCANNERS,
     pipeline=True,
 )
 
