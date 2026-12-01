@@ -15,6 +15,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   verified with unit and real-container `sandbox_runtime` tests.
 
 ### Added
+- Repositories UI (`#97`): a `Repositories` nav page listing every `repo` asset with its source
+  (upload / GitHub / cloned URL), last scanned snapshot or commit, languages and open findings by
+  category, plus a repo detail page that shows ownership state, the last analysis manifest, the
+  findings grouped as secrets / vulnerable dependencies / code patterns / CI/CD & infrastructure
+  with `path:line` occurrences linked to the forge blob at the scanned commit (`github.com`,
+  `gitlab.com`), and a `Rescan` action that re-queues `analysis.code_scan` for the stored snapshot
+  (`services.repo_views`, `services.repos.start_repo_rescan`, `/api/v1/repositories*`). Tenant
+  isolation, route-security matrix, Playwright layout and screenshot coverage included. On phones
+  the nav row now starts at the current page's item, so the new sixth tab is never hidden.
 - Codebase hardcoded secret scanning (`#212`): added repo-root sandbox image builds with allow-list
   `Dockerfile.dockerignore` files and local `.sandbox/images.lock` support, the stdlib-only
   `sandbox_tools/secrets.py` wrapper, the digest/SHA-256-pinned `gitleaks` analyzer image (v8.30.1,

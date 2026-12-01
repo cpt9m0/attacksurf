@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO
 from uuid import UUID
@@ -16,12 +17,25 @@ from attacksurf.domain.artifacts import (
     StoredArtifact,
     UnsupportedArtifactFormat,
 )
-from attacksurf.domain.assets import AssetSource, AssetType
+from attacksurf.domain.assets import AssetNotFound, AssetSource, AssetType
 from attacksurf.domain.jobs import JobTask
-from attacksurf.domain.scans import JobStatus, ScanNotQueued, ScanStatus
+from attacksurf.domain.scans import (
+    JobStatus,
+    ScanAlreadyActive,
+    ScanError,
+    ScanNotQueued,
+    ScanRateLimited,
+    ScanStatus,
+)
 from attacksurf.infra.db.models import Artifact, Asset, AuditLog, Job, Org, Scan
 from attacksurf.scanners.profiles import CODE_PROFILE, PROFILES
-from attacksurf.services.repos import CODE_SCAN_TASK, CODE_SCANNER, upload_repo_archive
+from attacksurf.services.assets import record_asset
+from attacksurf.services.repos import (
+    CODE_SCAN_TASK,
+    CODE_SCANNER,
+    start_repo_rescan,
+    upload_repo_archive,
+)
 from attacksurf.services.uploads import AssetUpload
 from tests.fakes import FakeArtifactStore, FakeQueue
 
@@ -261,3 +275,143 @@ def test_uploads_of_the_same_name_in_two_orgs_stay_separate(db_session: Session)
         assert db_session.get_one(Artifact, upload.artifact_id).org_id == org_id
         assert db_session.get_one(Scan, upload.scan_id).org_id == org_id
         assert set(store.blobs) >= {(org_id, upload.artifact_id)}
+
+
+def _finish_scan(session: Session, scan_id: UUID) -> None:
+    """Make the upload's scan terminal, the state a rescan starts from."""
+    now = datetime.now(UTC)
+    scan = session.get_one(Scan, scan_id)
+    scan.status = ScanStatus.COMPLETED
+    scan.started_at = scan.started_at or now
+    scan.finished_at = now
+    session.commit()
+
+
+def _rescan(
+    session: Session,
+    org_id: UUID,
+    asset_id: UUID,
+    *,
+    queue: FakeQueue | None = None,
+    max_starts_per_hour: int | None = None,
+) -> Scan:
+    return start_repo_rescan(
+        session,
+        queue or FakeQueue(session),
+        org_id=org_id,
+        asset_id=asset_id,
+        actor_id=None,
+        max_starts_per_hour=max_starts_per_hour,
+    )
+
+
+def test_rescan_queues_a_new_code_scan_of_the_stored_snapshot(db_session: Session) -> None:
+    org_id, store = _org(db_session), FakeArtifactStore()
+    upload = _upload(db_session, store, org_id)
+    _finish_scan(db_session, upload.scan_id)
+    queue = FakeQueue(db_session)
+
+    scan = _rescan(db_session, org_id, upload.asset_id, queue=queue)
+
+    artifact = db_session.get_one(Artifact, upload.artifact_id)
+    jobs_by_stage = {
+        row.stage: row
+        for row in db_session.scalars(select(Job).where(Job.scan_id == scan.id)).all()
+    }
+    assert (scan.root_asset_id, scan.profile, scan.status) == (
+        upload.asset_id,
+        CODE_PROFILE,
+        ScanStatus.QUEUED,
+    )
+    assert scan.stats == {"revision": artifact.sha256, "artifact_id": str(artifact.id)}
+    assert set(jobs_by_stage) == {"analysis", "diff", "finalize", "failure"}
+    assert jobs_by_stage["analysis"].scanner == CODE_SCANNER
+    header, tail, error, committed = queue.workflows[0]
+    assert header == ()
+    assert [task.task_name for task in tail] == [
+        CODE_SCAN_TASK,
+        "passive.diff",
+        "passive.finalize",
+    ]
+    assert error.task_name == "passive.fail_scan"
+    assert committed is True
+    audit_row = db_session.scalars(
+        select(AuditLog).where(AuditLog.action == "repo.rescan_requested")
+    ).one()
+    assert (audit_row.target_type, audit_row.target_id) == ("scan", str(scan.id))
+
+
+def test_rescan_refuses_while_a_scan_of_the_repository_is_active(db_session: Session) -> None:
+    org_id = _org(db_session)
+    upload = _upload(db_session, FakeArtifactStore(), org_id)
+
+    with pytest.raises(ScanAlreadyActive) as raised:
+        _rescan(db_session, org_id, upload.asset_id)
+
+    assert raised.value.scan_id == upload.scan_id
+    assert len(db_session.scalars(select(Scan)).all()) == 1
+
+
+def test_rescan_refuses_without_a_live_snapshot(db_session: Session) -> None:
+    org_id, store = _org(db_session), FakeArtifactStore()
+    upload = _upload(db_session, store, org_id)
+    _finish_scan(db_session, upload.scan_id)
+    artifact = db_session.get_one(Artifact, upload.artifact_id)
+    artifact.deleted_at = datetime.now(UTC)
+    artifact.key_envelope = None
+    db_session.commit()
+
+    with pytest.raises(ScanError, match="No stored snapshot"):
+        _rescan(db_session, org_id, upload.asset_id)
+
+    assert len(db_session.scalars(select(Scan)).all()) == 1
+
+
+def test_rescan_refuses_an_archived_repository(db_session: Session) -> None:
+    org_id = _org(db_session)
+    upload = _upload(db_session, FakeArtifactStore(), org_id)
+    _finish_scan(db_session, upload.scan_id)
+    asset = db_session.get_one(Asset, upload.asset_id)
+    asset.is_active = False
+    asset.deactivated_at = datetime.now(UTC)
+    db_session.commit()
+
+    with pytest.raises(ScanError, match="Archived"):
+        _rescan(db_session, org_id, upload.asset_id)
+
+
+def test_rescan_is_scoped_to_the_org_and_to_repositories(db_session: Session) -> None:
+    acme, other = _org(db_session, "acme"), _org(db_session, "other")
+    upload = _upload(db_session, FakeArtifactStore(), acme)
+    _finish_scan(db_session, upload.scan_id)
+    domain = record_asset(
+        db_session, acme, AssetType.DOMAIN, "acme.example", source=AssetSource.USER
+    )
+    db_session.commit()
+
+    with pytest.raises(AssetNotFound):
+        _rescan(db_session, other, upload.asset_id)
+    with pytest.raises(AssetNotFound):
+        _rescan(db_session, acme, domain.id)
+    assert _rescan(db_session, acme, upload.asset_id).root_asset_id == upload.asset_id
+
+
+def test_rescan_starts_over_the_hourly_quota(db_session: Session) -> None:
+    org_id = _org(db_session)
+    upload = _upload(db_session, FakeArtifactStore(), org_id)
+    _finish_scan(db_session, upload.scan_id)
+
+    with pytest.raises(ScanRateLimited):
+        _rescan(db_session, org_id, upload.asset_id, max_starts_per_hour=1)
+
+
+def test_rescan_fails_the_scan_when_the_broker_refuses(db_session: Session) -> None:
+    org_id = _org(db_session)
+    upload = _upload(db_session, FakeArtifactStore(), org_id)
+    _finish_scan(db_session, upload.scan_id)
+
+    with pytest.raises(ScanNotQueued):
+        _rescan(db_session, org_id, upload.asset_id, queue=FakeQueue(db_session, fail=True))
+
+    scans = db_session.scalars(select(Scan).where(Scan.root_asset_id == upload.asset_id)).all()
+    assert sorted(scan.status.value for scan in scans) == ["completed", "failed"]

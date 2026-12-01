@@ -1,0 +1,63 @@
+{#- Code findings grouped by category (#97). Everything here is scan data: autoescaped, never
+    `|safe`. `location.href` is the only link and comes from `services.repo_views.blob_url`, which
+    builds it from a known forge and a commit revision; an uploaded snapshot has no href. -#}
+{%- from "components/badges.html" import severity_badge, status_pill -%}
+{%- from "components/time.html" import relative_time -%}
+
+{#- Open findings by category, for the repo list row: a compact read of what is inside. -#}
+{% macro category_chips(categories) -%}
+{%- if categories -%}
+<ul class="category-chips" aria-label="Open findings by category">
+  {%- for item in categories %}
+  <li class="category-chip"><span>{{ item.label }}</span> <span class="category-chip-count">{{ item.count }}</span></li>
+  {%- endfor %}
+</ul>
+{%- else -%}
+<span class="muted">None</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro file_locations(finding) -%}
+{%- if finding.locations %}
+<ul class="file-list" aria-label="Where this finding appears">
+  {%- for location in finding.locations %}
+  <li>
+    {%- if location.href %}<a class="mono" href="{{ location.href }}" rel="noreferrer noopener">{{ location.path }}:{{ location.line }}</a>
+    {%- else %}<span class="mono">{{ location.path }}:{{ location.line }}</span>{% endif %}
+    {%- if location.test_path %} <span class="muted">(test or fixture path)</span>{% endif %}
+  </li>
+  {%- endfor %}
+</ul>
+{%- if finding.locations_total > finding.locations | length %}
+<p class="muted code-finding-extra">Showing {{ finding.locations | length }} of {{ finding.locations_total }} locations.</p>
+{%- endif %}
+{%- else %}
+<p class="muted code-finding-extra">No file location was recorded.</p>
+{%- endif %}
+{%- endmacro %}
+
+{% macro code_finding(finding) -%}
+<article class="code-finding">
+  <div class="code-finding-head">
+    {{ severity_badge(finding.severity) }}
+    <a class="code-finding-title" href="{{ url_for('ui.finding_detail', finding_id=finding.id) }}">{{ finding.title }}</a>
+    {{ status_pill(finding.status) }}
+    <code class="code-finding-rule">{{ finding.rule_id }}</code>
+    <span class="muted code-finding-meta">{{ finding.confidence }} confidence · last seen {{ relative_time(finding.last_seen) }}</span>
+  </div>
+  {{ file_locations(finding) }}
+</article>
+{%- endmacro %}
+
+{% macro finding_group(group) -%}
+<section class="card" aria-labelledby="code-category-{{ group.category }}">
+  <div class="card-header">
+    <h2 class="card-title" id="code-category-{{ group.category }}">{{ group.label }}</h2>
+    <span class="pill pill-neutral">{{ group.active_count }} open</span>
+  </div>
+  <p class="muted">{{ group.description }}</p>
+  <div class="code-findings">
+    {%- for finding in group.findings %}{{ code_finding(finding) }}{% endfor %}
+  </div>
+</section>
+{%- endmacro %}

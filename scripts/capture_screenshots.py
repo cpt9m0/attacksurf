@@ -7,6 +7,7 @@ Usage:
 import argparse
 import html as html_lib
 import mimetypes
+import os
 import re
 import sys
 import time
@@ -27,6 +28,7 @@ if str(REPO_ROOT) not in sys.path:
 from tests.conftest import make_session_user  # noqa: E402
 from tests.e2e.web.ui_fixtures import (  # noqa: E402
     FINDING_1_ID,
+    REPO_ID,
     ROOT_ID,
     SCAN_DONE_ID,
     SCAN_RUNNING_ID,
@@ -189,6 +191,17 @@ def build_screen_specs(
             _with_populated("/settings", member_client),
         ),
         ScreenSpec("20-error-500", "500 Error page", _render_500),
+        ScreenSpec("21-repositories", "Repositories (populated)", _with_populated("/repositories")),
+        ScreenSpec(
+            "22-repository-detail",
+            "Repository detail — findings by category",
+            _with_populated(f"/repositories/{REPO_ID}"),
+        ),
+        ScreenSpec(
+            "23-asset-detail-repo",
+            "Asset detail — code repository (link to the repository view)",
+            _with_populated(f"/assets/{REPO_ID}"),
+        ),
     )
 
 
@@ -264,7 +277,10 @@ def capture_all(
         patch.object(auth_service, "load_session_user", lambda _s, uid: users.get(uid)),
         sync_playwright() as playwright,
     ):
-        browser = playwright.chromium.launch()
+        browser = playwright.chromium.launch(
+            # Containers without user namespaces need `--no-sandbox --disable-dev-shm-usage`.
+            args=os.environ.get("PLAYWRIGHT_CHROMIUM_ARGS", "").split()
+        )
 
         for spec in specs:
             current_html = spec.render(admin_client)
