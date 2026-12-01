@@ -1,0 +1,373 @@
+{
+  "experimental_config": {
+    "licenses": {
+      "allowlist": null,
+      "summary": false
+    }
+  },
+  "results": [
+    {
+      "packages": [
+        {
+          "groups": [
+            {
+              "aliases": [
+                "CVE-2024-45337",
+                "GO-2024-3321"
+              ],
+              "ids": [
+                "GO-2024-3321"
+              ],
+              "max_severity": "9.1"
+            }
+          ],
+          "package": {
+            "ecosystem": "Go",
+            "name": "golang.org/x/crypto",
+            "purl": "pkg:golang/golang.org/x/crypto@0.28.0",
+            "version": "0.28.0"
+          },
+          "vulnerabilities": [
+            {
+              "affected": [
+                {
+                  "package": {
+                    "ecosystem": "Go",
+                    "name": "golang.org/x/crypto"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "0"
+                        },
+                        {
+                          "fixed": "0.31.0"
+                        }
+                      ],
+                      "type": "SEMVER"
+                    }
+                  ]
+                }
+              ],
+              "aliases": [
+                "CVE-2024-45337"
+              ],
+              "id": "GO-2024-3321",
+              "severity": [
+                {
+                  "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+                  "type": "CVSS_V3"
+                }
+              ],
+              "summary": "Misuse of ServerConfig.PublicKeyCallback in golang.org/x/crypto/ssh"
+            }
+          ]
+        },
+        {
+          "groups": [
+            {
+              "aliases": [
+                "CVE-2023-45288",
+                "GO-2024-2687"
+              ],
+              "ids": [
+                "GO-2024-2687"
+              ],
+              "max_severity": "7.5"
+            }
+          ],
+          "package": {
+            "ecosystem": "Go",
+            "name": "golang.org/x/net",
+            "purl": "pkg:golang/golang.org/x/net@0.20.0",
+            "version": "0.20.0"
+          },
+          "vulnerabilities": [
+            {
+              "affected": [
+                {
+                  "package": {
+                    "ecosystem": "Go",
+                    "name": "golang.org/x/net"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "0"
+                        },
+                        {
+                          "fixed": "0.23.0"
+                        }
+                      ],
+                      "type": "SEMVER"
+                    }
+                  ]
+                }
+              ],
+              "aliases": [
+                "CVE-2023-45288"
+              ],
+              "id": "GO-2024-2687",
+              "severity": [
+                {
+                  "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H",
+                  "type": "CVSS_V3"
+                }
+              ],
+              "summary": "HTTP/2 CONTINUATION flood in net/http"
+            }
+          ]
+        }
+      ],
+      "source": {
+        "path": "tree/go.mod",
+        "type": "lockfile"
+      }
+    },
+    {
+      "packages": [
+        {
+          "groups": [
+            {
+              "aliases": [
+                "CVE-2021-23337",
+                "GHSA-35jh-r3h4-6jhm"
+              ],
+              "ids": [
+                "GHSA-35jh-r3h4-6jhm"
+              ],
+              "max_severity": "7.2"
+            }
+          ],
+          "package": {
+            "ecosystem": "npm",
+            "name": "lodash",
+            "purl": "pkg:npm/lodash@4.17.20?source=PUBLIC_REGISTRY",
+            "version": "4.17.20"
+          },
+          "vulnerabilities": [
+            {
+              "affected": [
+                {
+                  "package": {
+                    "ecosystem": "npm",
+                    "name": "lodash"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "0"
+                        },
+                        {
+                          "fixed": "4.17.21"
+                        }
+                      ],
+                      "type": "SEMVER"
+                    }
+                  ]
+                }
+              ],
+              "aliases": [
+                "CVE-2021-23337"
+              ],
+              "id": "GHSA-35jh-r3h4-6jhm",
+              "severity": [
+                {
+                  "score": "CVSS:3.1/AV:N/AC:L/PR:H/UI:N/S:U/C:H/I:H/A:H",
+                  "type": "CVSS_V3"
+                }
+              ],
+              "summary": "Command Injection in lodash"
+            }
+          ]
+        },
+        {
+          "dependency_groups": [
+            "dev"
+          ],
+          "groups": [
+            {
+              "aliases": [
+                "CVE-2021-44906",
+                "GHSA-xvch-5gv4-984h"
+              ],
+              "ids": [
+                "GHSA-xvch-5gv4-984h"
+              ],
+              "max_severity": "9.8"
+            }
+          ],
+          "package": {
+            "ecosystem": "npm",
+            "name": "minimist",
+            "purl": "pkg:npm/minimist@1.2.5?source=PUBLIC_REGISTRY",
+            "version": "1.2.5"
+          },
+          "vulnerabilities": [
+            {
+              "affected": [
+                {
+                  "package": {
+                    "ecosystem": "npm",
+                    "name": "minimist"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "0"
+                        },
+                        {
+                          "fixed": "1.2.6"
+                        }
+                      ],
+                      "type": "SEMVER"
+                    }
+                  ]
+                }
+              ],
+              "aliases": [
+                "CVE-2021-44906"
+              ],
+              "id": "GHSA-xvch-5gv4-984h",
+              "severity": [
+                {
+                  "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                  "type": "CVSS_V3"
+                }
+              ],
+              "summary": "Prototype Pollution in minimist"
+            }
+          ]
+        }
+      ],
+      "source": {
+        "path": "tree/package-lock.json",
+        "type": "lockfile"
+      }
+    },
+    {
+      "packages": [
+        {
+          "groups": [
+            {
+              "aliases": [
+                "CVE-2024-35195",
+                "GHSA-9wx4-h78v-vm56"
+              ],
+              "ids": [
+                "GHSA-9wx4-h78v-vm56"
+              ],
+              "max_severity": "5.6"
+            }
+          ],
+          "package": {
+            "ecosystem": "PyPI",
+            "name": "requests",
+            "purl": "pkg:pypi/requests@2.31.0",
+            "version": "2.31.0"
+          },
+          "vulnerabilities": [
+            {
+              "affected": [
+                {
+                  "package": {
+                    "ecosystem": "PyPI",
+                    "name": "requests"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "0"
+                        },
+                        {
+                          "fixed": "2.32.0"
+                        }
+                      ],
+                      "type": "ECOSYSTEM"
+                    }
+                  ]
+                }
+              ],
+              "aliases": [
+                "CVE-2024-35195"
+              ],
+              "id": "GHSA-9wx4-h78v-vm56",
+              "severity": [
+                {
+                  "score": "CVSS:3.1/AV:L/AC:H/PR:H/UI:R/S:U/C:H/I:H/A:N",
+                  "type": "CVSS_V3"
+                }
+              ],
+              "summary": "Requests Session object does not verify requests after making first request with verify=False"
+            }
+          ]
+        },
+        {
+          "groups": [
+            {
+              "aliases": [
+                "CVE-2024-37891",
+                "GHSA-34jh-p97f-mpxf"
+              ],
+              "ids": [
+                "GHSA-34jh-p97f-mpxf"
+              ],
+              "max_severity": "4.4"
+            }
+          ],
+          "package": {
+            "ecosystem": "PyPI",
+            "name": "urllib3",
+            "purl": "pkg:pypi/urllib3@2.2.1",
+            "version": "2.2.1"
+          },
+          "vulnerabilities": [
+            {
+              "affected": [
+                {
+                  "package": {
+                    "ecosystem": "PyPI",
+                    "name": "urllib3"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "0"
+                        },
+                        {
+                          "fixed": "2.2.2"
+                        }
+                      ],
+                      "type": "ECOSYSTEM"
+                    }
+                  ]
+                }
+              ],
+              "aliases": [
+                "CVE-2024-37891"
+              ],
+              "id": "GHSA-34jh-p97f-mpxf",
+              "severity": [
+                {
+                  "score": "CVSS:3.1/AV:N/AC:H/PR:H/UI:N/S:U/C:H/I:N/A:N",
+                  "type": "CVSS_V3"
+                }
+              ],
+              "summary": "urllib3 Proxy-Authorization request header not stripped during cross-origin redirects"
+            }
+          ]
+        }
+      ],
+      "source": {
+        "path": "tree/uv.lock",
+        "type": "lockfile"
+      }
+    }
+  ]
+}

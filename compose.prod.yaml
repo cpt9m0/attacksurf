@@ -56,6 +56,7 @@ x-app: &app
     REDIS_URL: "redis://:__REDIS_PASS__@redis:6379/0"
     # Pinned: must match the artifact-store volume mount below.
     ARTIFACT_STORE_ROOT: /var/lib/attacksurf/artifact-store
+    OSV_DB_ROOT: /var/lib/attacksurf/osv
     # Optional Sentry release tag injected by scripts/deploy.sh when deploying a SHA.
     SENTRY_RELEASE: ${SENTRY_RELEASE:-}
   volumes:
@@ -178,6 +179,9 @@ services:
   # task (#92, ADR 0031).
   worker-passive:
     <<: *app
+    volumes:
+      - artifact-store:/var/lib/attacksurf/artifact-store
+      - osv:/var/lib/attacksurf/osv
     command:
       ["celery", "-A", "attacksurf.workers.app", "worker", "-Q", "passive", "-c", "2",
        "-n", "passive@%h", "--loglevel", "INFO"]
@@ -333,3 +337,5 @@ networks:
 volumes:
   pgdata:
   artifact-store:
+  osv:
+    name: attacksurf_osv

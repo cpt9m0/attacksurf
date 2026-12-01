@@ -95,6 +95,11 @@ def celery_config(settings: Settings) -> dict[str, Any]:
                 "task": "passive.vulnintel_sync",
                 "schedule": crontab(hour=3, minute=25),
             },
+            # Daily OSV offline vulnerability database sync (#93, ADR 0018).
+            "sync-osv-db": {
+                "task": "passive.osv_sync",
+                "schedule": crontab(hour=3, minute=45),
+            },
         },
     }
 

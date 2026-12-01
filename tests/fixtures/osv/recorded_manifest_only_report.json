@@ -1,0 +1,138 @@
+{
+  "experimental_config": {
+    "licenses": {
+      "allowlist": null,
+      "summary": false
+    }
+  },
+  "results": [
+    {
+      "packages": [
+        {
+          "groups": [
+            {
+              "aliases": [
+                "CVE-2021-44228",
+                "GHSA-jfh8-c2jp-5v3q"
+              ],
+              "ids": [
+                "GHSA-jfh8-c2jp-5v3q"
+              ],
+              "max_severity": "10.0"
+            }
+          ],
+          "package": {
+            "ecosystem": "Maven",
+            "name": "org.apache.logging.log4j:log4j-core",
+            "purl": "pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1",
+            "version": "2.14.1"
+          },
+          "vulnerabilities": [
+            {
+              "affected": [
+                {
+                  "package": {
+                    "ecosystem": "Maven",
+                    "name": "org.apache.logging.log4j:log4j-core"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "2.0-beta9"
+                        },
+                        {
+                          "fixed": "2.17.1"
+                        }
+                      ],
+                      "type": "ECOSYSTEM"
+                    }
+                  ]
+                }
+              ],
+              "aliases": [
+                "CVE-2021-44228"
+              ],
+              "id": "GHSA-jfh8-c2jp-5v3q",
+              "severity": [
+                {
+                  "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
+                  "type": "CVSS_V3"
+                }
+              ],
+              "summary": "Remote code injection in Log4j"
+            }
+          ]
+        }
+      ],
+      "source": {
+        "path": "tree/pom.xml",
+        "type": "lockfile"
+      }
+    },
+    {
+      "packages": [
+        {
+          "groups": [
+            {
+              "aliases": [
+                "CVE-2024-35195",
+                "GHSA-9wx4-h78v-vm56"
+              ],
+              "ids": [
+                "GHSA-9wx4-h78v-vm56"
+              ],
+              "max_severity": "5.6"
+            }
+          ],
+          "package": {
+            "ecosystem": "PyPI",
+            "name": "requests",
+            "purl": "pkg:pypi/requests@2.31.0",
+            "version": "2.31.0"
+          },
+          "vulnerabilities": [
+            {
+              "affected": [
+                {
+                  "package": {
+                    "ecosystem": "PyPI",
+                    "name": "requests"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "0"
+                        },
+                        {
+                          "fixed": "2.32.0"
+                        }
+                      ],
+                      "type": "ECOSYSTEM"
+                    }
+                  ]
+                }
+              ],
+              "aliases": [
+                "CVE-2024-35195"
+              ],
+              "id": "GHSA-9wx4-h78v-vm56",
+              "severity": [
+                {
+                  "score": "CVSS:3.1/AV:L/AC:H/PR:H/UI:R/S:U/C:H/I:H/A:N",
+                  "type": "CVSS_V3"
+                }
+              ],
+              "summary": "Requests Session object does not verify requests after making first request with verify=False"
+            }
+          ]
+        }
+      ],
+      "source": {
+        "path": "tree/requirements.txt",
+        "type": "lockfile"
+      }
+    }
+  ]
+}

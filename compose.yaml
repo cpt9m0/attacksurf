@@ -16,6 +16,7 @@ x-app: &app
     REDIS_URL: redis://redis:6379/0
     # Pinned like the URLs above: must match the artifact-store volume mount below.
     ARTIFACT_STORE_ROOT: /var/lib/attacksurf/artifact-store
+    OSV_DB_ROOT: /var/lib/attacksurf/osv
     DNS_RESOLVERS: ${DNS_RESOLVERS:-1.1.1.1,8.8.8.8}
     DNS_TIMEOUT_SECONDS: ${DNS_TIMEOUT_SECONDS:-3}
     DNS_LIFETIME_SECONDS: ${DNS_LIFETIME_SECONDS:-5}
@@ -127,6 +128,12 @@ services:
     command:
       ["celery", "-A", "attacksurf.workers.app", "worker", "-Q", "passive", "-c", "4",
        "-n", "passive@%h", "--loglevel", "INFO"]
+    # Lists are replaced by a merge: repeat `x-app` volumes and add the OSV volume writable only
+    # by worker-passive (`passive.osv_sync`, #93, ADR 0018).
+    volumes:
+      - ./src:/app/src
+      - artifact-store:/var/lib/attacksurf/artifact-store
+      - osv:/var/lib/attacksurf/osv
     healthcheck: &worker-health
       test: ["CMD-SHELL", "celery -A attacksurf.workers.app inspect ping -d passive@$$HOSTNAME --timeout 5"]
       interval: 15s
@@ -135,6 +142,9 @@ services:
       retries: 5
   worker-ai:
     <<: *worker
+    volumes:
+      - ./src:/app/src
+      - artifact-store:/var/lib/attacksurf/artifact-store
     command:
       ["celery", "-A", "attacksurf.workers.app", "worker", "-Q", "ai", "-c", "2",
        "-n", "ai@%h", "--loglevel", "INFO"]
@@ -144,6 +154,9 @@ services:
   # Verified active checks (#70, ADR 0033): isolated egress network, never on `sandbox`.
   worker-active:
     <<: *worker
+    volumes:
+      - ./src:/app/src
+      - artifact-store:/var/lib/attacksurf/artifact-store
     networks: [default, active-egress]
     command:
       ["celery", "-A", "attacksurf.workers.app", "worker", "-Q", "active", "-c", "2",
@@ -254,3 +267,6 @@ volumes:
   pgdata:
   artifact-store:
   sandbox-proxy-state:
+  # Exact Docker volume name matched by `sandbox_proxy/policy.py` (`attacksurf_osv:/data/osv:ro`).
+  osv:
+    name: attacksurf_osv

@@ -238,3 +238,16 @@ def test_sandbox_services_publish_no_ports_and_are_opt_in(
 
 def test_committed_sandbox_images_lock_stays_empty_until_prod() -> None:
     assert json.loads((ROOT / "sandbox-images.lock").read_text()) == {}
+
+
+def test_only_worker_passive_mounts_the_osv_volume(config: dict[str, Any]) -> None:
+    services = config["services"]
+    osv_holders = {
+        name
+        for name, service in services.items()
+        for _, source, target, _ in mounts(service)
+        if source == "osv" or target == "/var/lib/attacksurf/osv"
+    }
+
+    assert osv_holders == {"worker-passive"}, f"services mounting OSV volume: {sorted(osv_holders)}"
+    assert config["volumes"]["osv"]["name"] == "attacksurf_osv"

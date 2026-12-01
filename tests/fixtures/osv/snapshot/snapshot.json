@@ -1,0 +1,41 @@
+{
+  "ecosystems": {
+    "Go": {
+      "sha256": "41c6569a369de982b84995d50a01dd1cb4c817533b59ae9e81923bbdd8cb173b",
+      "size_bytes": 993
+    },
+    "Maven": {
+      "sha256": "fc4ec02c644b22c9dcab2f819a2ffdf0cc29ea34c515ed45e80a2b016dd43dee",
+      "size_bytes": 538
+    },
+    "NuGet": {
+      "sha256": "901d9d5407dae1de9b7d09247b4d9c1439bfbd8477bf336bf3a0c58f5d9e2caf",
+      "size_bytes": 120
+    },
+    "Packagist": {
+      "sha256": "901d9d5407dae1de9b7d09247b4d9c1439bfbd8477bf336bf3a0c58f5d9e2caf",
+      "size_bytes": 120
+    },
+    "PyPI": {
+      "sha256": "6f7939c1f0a492330dbcaa6b962dd969863eb2c0f0e3384497527641e12f00c8",
+      "size_bytes": 1098
+    },
+    "RubyGems": {
+      "sha256": "901d9d5407dae1de9b7d09247b4d9c1439bfbd8477bf336bf3a0c58f5d9e2caf",
+      "size_bytes": 120
+    },
+    "crates.io": {
+      "sha256": "901d9d5407dae1de9b7d09247b4d9c1439bfbd8477bf336bf3a0c58f5d9e2caf",
+      "size_bytes": 120
+    },
+    "npm": {
+      "sha256": "7d63fd8bdfd67cc5604b8edb7b45844efaa4fa60851d72850627943a429e8b12",
+      "size_bytes": 970
+    }
+  },
+  "sha256": "04610b53784e27270880552cec92771b434724ee4fdac1c64e7ff7b0e4a34dba",
+  "snapshot_id": "20261201T034500Z-fixture1",
+  "synced_at": "2026-12-01T03:45:00+00:00",
+  "total_bytes": 4079,
+  "version": 1
+}

@@ -171,6 +171,16 @@ def test_beat_schedules_daily_vulnintel_sync() -> None:
     assert entry["schedule"].minute == {25}
 
 
+def test_beat_schedules_daily_osv_sync() -> None:
+    app = create_celery(make_settings(redis_url=SecretStr("redis://redis.test:6379/2")))
+
+    entry = app.conf.beat_schedule["sync-osv-db"]
+
+    assert entry["task"] == "passive.osv_sync"
+    assert entry["schedule"].hour == {3}
+    assert entry["schedule"].minute == {45}
+
+
 def test_every_beat_entry_names_a_registered_task_on_a_consumed_queue() -> None:
     worker_app.loader.import_default_modules()
 

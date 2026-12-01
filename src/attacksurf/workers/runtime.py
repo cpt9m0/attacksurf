@@ -22,6 +22,7 @@ from attacksurf.infra.dns import DnsPythonResolver
 from attacksurf.infra.email import SmtpEmailSender
 from attacksurf.infra.http import SafeHttpClient
 from attacksurf.infra.ip_intel import Ip2AsnLookup
+from attacksurf.infra.osv import OsvHttpDownloader, build_osv_downloader
 from attacksurf.infra.rate_limit import RedisTargetRateLimiter, TargetRateLimitPolicy
 from attacksurf.infra.sandbox import LauncherSandboxRunner
 from attacksurf.infra.scope_guard import ScopeGuard
@@ -187,3 +188,8 @@ def http_client() -> SafeHttpClient:
 def vulnintel_http_client() -> SafeHttpClient:
     """Run-scoped client allowlisted only to NVD, CISA KEV, and FIRST EPSS HTTPS endpoints."""
     return build_vulnintel_http_client(dns_resolver(), user_agent=settings().scanner_user_agent)
+
+
+def osv_http_client() -> OsvHttpDownloader:
+    """Run-scoped streaming downloader allowlisted only to the OSV public bucket host."""
+    return build_osv_downloader(dns_resolver(), user_agent=settings().scanner_user_agent)
