@@ -146,7 +146,7 @@ def test_production_internal_network_isolates_db_redis_caddy_and_migrate(
     services = compose_config["services"]
     for isolated in ("postgres", "redis", "caddy", "migrate"):
         assert set(services[isolated]["networks"]) == {"internal"}, isolated
-    for connected in ("cloudflared", "web", "worker-passive", "worker-ai", "beat"):
+    for connected in ("cloudflared", "web", "worker-passive", "worker-ai", "worker-fetch", "beat"):
         assert set(services[connected]["networks"]) == {"internal", "egress"}, connected
 
 
@@ -176,3 +176,30 @@ def test_production_redis_bounds_memory(services: dict[str, Any]) -> None:
 def test_production_runs_no_sandbox_or_analysis_worker(services: dict[str, Any]) -> None:
     assert "worker-analysis" not in services
     assert not [name for name in services if name.startswith("sandbox-")]
+
+
+def test_production_fetch_worker_consumes_fetch_queue_without_sandbox(
+    compose_config: dict[str, Any],
+) -> None:
+    services = compose_config["services"]
+    worker = services.get("worker-fetch")
+
+    assert worker is not None, "Production needs a fetch queue consumer for fetch.repository"
+    command = worker["command"]
+    assert command[command.index("-Q") + 1] == "fetch"
+    assert command[command.index("-n") + 1] == "fetch@%h"
+    assert worker["image"] == services["web"]["image"]
+    assert worker["entrypoint"] == services["web"]["entrypoint"]
+    assert worker["environment"] == services["web"]["environment"]
+    assert worker["secrets"] == services["web"]["secrets"]
+    assert worker["depends_on"]["redis"]["condition"] == "service_healthy"
+    assert worker["restart"] == "unless-stopped"
+    assert not worker.get("profiles")
+    assert set(worker["networks"]) == {"internal", "egress"}
+
+    probe = worker["healthcheck"]["test"]
+    assert probe[0] == "CMD-SHELL"
+    assert "bash -c" in probe[1]
+    assert "redis_password" in probe[1]
+    assert "__REDIS_PASS__" in probe[1]
+    assert "inspect ping -d fetch@$$HOSTNAME" in probe[1]

@@ -242,6 +242,40 @@ def add_url() -> BaseResponse:
     return _navigate(url_for("ui.asset_detail", asset_id=asset.id))
 
 
+@bp.post("/assets/repo-url")
+def add_repo_url() -> BaseResponse:
+    """Register a public HTTPS git repository URL and queue `fetch.repository` (#88)."""
+    raw_url = request.form.get("repo_url", "")
+    raw_ref = request.form.get("ref", "")
+    try:
+        if uploads.get_artifact_store() is None:
+            raise ArtifactStorageUnavailable(uploads.NOT_CONFIGURED)
+        added = repos.add_repo_url(
+            get_session(),
+            get_task_queue(),
+            org_id=_org_id(),
+            raw_url=raw_url,
+            ref=raw_ref or None,
+            actor_id=current_user.session_user.user_id,
+        )
+    except (AssetError, ArtifactError, ScanNotQueued) as exc:
+        status = uploads.upload_error_status(exc)
+        if is_htmx_request():
+            return uploads.upload_form(
+                str(exc), status, repo_url_value=raw_url, repo_ref_value=raw_ref
+            )
+        return _assets_page(
+            AssetFilter(),
+            1,
+            status=status,
+            repo_url_value=raw_url,
+            repo_ref_value=raw_ref,
+            repo_url_error=str(exc),
+        )
+    flash(f"Added {added.asset_value}. Its repository fetch is queued.", "success")
+    return _navigate(url_for("ui.asset_detail", asset_id=added.asset_id))
+
+
 @bp.post("/assets/upload")
 def upload_repo() -> BaseResponse:
     """Store an uploaded archive as a repo asset and queue its scan (#87)."""
@@ -1122,6 +1156,9 @@ def _assets_page(flt: AssetFilter, page: int, status: int = 200, **form: str) ->
         add_error=form.get("add_error"),
         url_value=form.get("url_value", ""),
         url_error=form.get("url_error"),
+        repo_url_value=form.get("repo_url_value", ""),
+        repo_ref_value=form.get("repo_ref_value", ""),
+        repo_url_error=form.get("repo_url_error"),
         archive_error=form.get("archive_error"),
         binary_error=form.get("binary_error"),
         **uploads.upload_context(),

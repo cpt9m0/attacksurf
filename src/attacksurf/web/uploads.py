@@ -29,6 +29,12 @@ UPLOAD_ENDPOINTS = {
     "ui.upload_repo": "pages/_upload_repo_form.html",
     "ui.upload_binary": "pages/_upload_binary_form.html",
 }
+# Text-only artifact intake forms: same encryption-key gate, shared rate limit and in-place
+# HTMX 429 error swap, while keeping the 2 MiB request body ceiling.
+ARTIFACT_FORM_ENDPOINTS = {
+    "ui.add_repo_url": "pages/_add_repo_url_form.html",
+}
+_RATE_LIMITED_ENDPOINTS = UPLOAD_ENDPOINTS | ARTIFACT_FORM_ENDPOINTS
 UPLOAD_LIMIT = "20 per hour"  # per signed-in user, across all upload endpoints
 # Refusals raised before the view runs (body ceiling, rate limit), shown as the field error.
 _REFUSED = {
@@ -65,16 +71,17 @@ def init_uploads(app: Flask, settings: Settings) -> None:
         # A request that will be refused anyway keeps the small ceiling, and the rate limit is
         # spent here, so neither reads (and spools to disk) a large body first.
         if (
-            request.endpoint not in UPLOAD_ENDPOINTS
+            request.endpoint not in _RATE_LIMITED_ENDPOINTS
             or not current_user.is_authenticated
             or get_artifact_store() is None
         ):
             return
-        # One allowance for all upload routes together: a plain `limit` counts per endpoint.
+        # One allowance for all upload/fetch intake routes: a plain `limit` counts per endpoint.
         limiter = app.extensions["auth_limiter"]
         with limiter.shared_limit(UPLOAD_LIMIT, scope="uploads", key_func=_uploader_key):
-            # Werkzeug stops reading at this many bytes, with or without a Content-Length.
-            request.max_content_length = settings.artifact_max_bytes + MULTIPART_OVERHEAD_BYTES
+            if request.endpoint in UPLOAD_ENDPOINTS:
+                # Werkzeug stops reading at this many bytes, with or without a Content-Length.
+                request.max_content_length = settings.artifact_max_bytes + MULTIPART_OVERHEAD_BYTES
 
 
 def get_artifact_store() -> ArtifactStore | None:
@@ -106,10 +113,10 @@ def upload_context() -> dict[str, Any]:
     }
 
 
-def upload_form(error: str, status: int) -> Response:
-    """The current upload endpoint's form with `error` on its field, for an HTMX swap."""
-    template = UPLOAD_ENDPOINTS[request.endpoint or ""]
-    return render_page(template, status=status, upload_error=error, **upload_context())
+def upload_form(error: str, status: int, **extra: Any) -> Response:
+    """The current upload/intake endpoint's form with `error` on its field, for an HTMX swap."""
+    template = _RATE_LIMITED_ENDPOINTS[request.endpoint or ""]
+    return render_page(template, status=status, upload_error=error, **upload_context(), **extra)
 
 
 def refused_upload_form(status: int) -> Response | None:
@@ -117,7 +124,7 @@ def refused_upload_form(status: int) -> Response | None:
 
     Without this the generic error page would be swapped over the form.
     """
-    if status in _REFUSED and request.endpoint in UPLOAD_ENDPOINTS and is_htmx_request():
+    if status in _REFUSED and request.endpoint in _RATE_LIMITED_ENDPOINTS and is_htmx_request():
         return upload_form(_REFUSED[status], status)
     return None
 
