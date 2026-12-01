@@ -114,6 +114,7 @@ Specs (visuals) stay TBD.
 |---|---|---|
 | Button | primary / secondary / danger / ghost; loading state for HTMX (`htmx-request`) | TBD |
 | Severity badge | text + color + icon, never color alone | TBD |
+| Source suppression | A neutral “Suppressed by `.gitleaksignore`” pill sits beside (not in place of) the finding status on the findings list and detail. Scan progress reports the number of suppressed matches, including zero, and warns if the ignore file exceeded a limit. | TBD |
 | Status pill | finding: open / fixed / accepted_risk / false_positive / regressed; scan: queued / running / completed / failed / cancelled | TBD |
 | Data table | sortable headers, filters bar, pagination, row selection for bulk actions, empty state. Rich cells (links, badges, `<code>`): `{% call(row, key) data_table(...) %}`, still autoescaped. Wide tables scroll inside `.table-wrap` (`.content` has `min-width: 0`) | TBD |
 | Card / stat tile | dashboard counts by severity | TBD |

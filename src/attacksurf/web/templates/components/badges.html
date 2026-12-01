@@ -25,6 +25,12 @@
 <span class="pill pill-{{ _status_tones.get(status, 'neutral') }}">{{ status | replace("_", " ") }}</span>
 {%- endmacro %}
 
+{% macro source_suppression(finding) -%}
+{%- if finding.suppressed and finding.suppression_reason == "gitleaksignore" -%}
+<span class="pill pill-neutral">Suppressed by <code>.gitleaksignore</code></span>
+{%- endif -%}
+{%- endmacro %}
+
 {#- Binary pass/fail/unknown pill (icon + text, never color alone). -#}
 {% macro check_pill(passed) -%}
 {%- if passed is sameas true -%}

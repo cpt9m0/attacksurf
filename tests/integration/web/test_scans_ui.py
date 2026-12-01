@@ -150,6 +150,20 @@ def test_member_starts_a_scan_from_the_scans_page(member: FlaskClient, db_sessio
     assert "Scan started for example.com." in detail  # the flash survives the redirect
 
 
+def test_scan_progress_shows_source_suppression_count_and_limit_warning(
+    member: FlaskClient, db_session: Session
+) -> None:
+    root_id = _add_domain(member, "example.com")
+    location = _start(member, root_id)
+    scan = db_session.get_one(Scan, UUID(location.rsplit("/", 1)[1]))
+    scan.stats = {"secrets_scan": {"suppressed": 0, "ignore_file_ignored": True}}
+    db_session.commit()
+
+    for page in (_html(member, location), _html(member, f"{location}/progress", HTMX)):
+        assert "Secret matches suppressed by <code>.gitleaksignore</code>: 0" in page
+        assert "exceeded a limit and was not applied." in page
+
+
 def test_scan_now_on_the_asset_detail_page(member: FlaskClient) -> None:
     root_id = _add_domain(member, "example.com")
 
