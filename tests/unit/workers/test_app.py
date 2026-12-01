@@ -1,6 +1,7 @@
 import io
 import logging
 import os
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -85,7 +86,9 @@ LAUNCHER_URL = "http://sandbox-launcher:8791"
 
 
 @pytest.fixture
-def configure_sandbox(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str | None], None]]:
+def configure_sandbox(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> Iterator[Callable[[str | None], None]]:
     """Point the worker's settings at a launcher URL (or none), with a fresh cached runner."""
 
     def configure(url: str | None) -> None:
@@ -93,6 +96,7 @@ def configure_sandbox(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str
             env="test",
             secret_key=SecretStr("test-secret-key"),
             sandbox_launcher_url=SecretStr(url) if url else None,
+            sandbox_artifact_root=str(tmp_path / "artifacts"),
         )
         monkeypatch.setattr(runtime, "settings", lambda: settings)
         cached_runner.cache_clear()
@@ -254,3 +258,51 @@ def test_artifact_policy_comes_from_settings(monkeypatch: pytest.MonkeyPatch) ->
         max_bytes=1000, org_quota_bytes=5000, retention_hours=48
     )
     runtime.artifact_policy.cache_clear()
+
+
+# --- The sandbox staging root (#214) -------------------------------------------------------------
+
+
+def test_worker_with_a_launcher_refuses_an_unsafe_staging_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    root.chmod(0o777)
+    _runtime_with(
+        monkeypatch,
+        sandbox_launcher_url=SecretStr("http://sandbox-launcher:8791"),
+        sandbox_artifact_root=str(root),
+    )
+
+    with pytest.raises(SystemExit) as exit_info:
+        worker_process_init.send(sender=None)
+
+    assert "staging root" in str(exit_info.value)
+
+
+def test_worker_with_a_launcher_creates_a_missing_staging_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    root = tmp_path / "artifacts"
+    _runtime_with(
+        monkeypatch,
+        sandbox_launcher_url=SecretStr("http://sandbox-launcher:8791"),
+        sandbox_artifact_root=str(root),
+    )
+
+    worker_process_init.send(sender=None)
+
+    assert stat.S_IMODE(root.stat().st_mode) == 0o755
+    assert root.stat().st_mode & stat.S_IXOTH
+
+
+def test_worker_without_a_launcher_never_touches_the_staging_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    root = tmp_path / "artifacts"
+    _runtime_with(monkeypatch, sandbox_artifact_root=str(root))
+
+    worker_process_init.send(sender=None)
+
+    assert not root.exists()

@@ -158,6 +158,9 @@ class Settings(BaseSettings):
     # Ciphertext only. Never inside `sandbox_artifact_root`, which the sandbox launcher mounts
     # from and where the plaintext for one run is staged.
     artifact_store_root: str = "/var/lib/attacksurf/artifact-store"
+    # Plaintext staging root. Only the path shape is checked here; the worker, launcher and proxy
+    # additionally refuse a symlink, a foreign owner or group/other write at start-up
+    # (`sandbox_staging`, #214).
     sandbox_artifact_root: str = "/var/lib/attacksurf/artifacts"
     # Sandboxed analysis (ADR 0016, #84): the launcher workers ask to run analyzers. Unset means
     # every sandbox request is refused. May embed credentials, so it is a secret.

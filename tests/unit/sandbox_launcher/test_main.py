@@ -330,6 +330,48 @@ def test_main_exits_on_a_proxy_url_the_client_rejects(
         main()
 
 
+def test_main_exits_on_a_world_writable_staging_root(
+    configure: Callable[..., None], proxy_port: int, started: Started, tmp_path: Path
+) -> None:
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    root.chmod(0o777)
+    configure(url_of(proxy_port), SANDBOX_ARTIFACT_ROOT=str(root))
+
+    with pytest.raises(SystemExit) as exit_info:
+        main()
+
+    assert "staging root" in str(exit_info.value)
+    assert started.servers == []
+
+
+def test_main_exits_on_a_symlinked_staging_root(
+    configure: Callable[..., None], proxy_port: int, started: Started, tmp_path: Path
+) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "artifacts"
+    link.symlink_to(real)
+    configure(url_of(proxy_port), SANDBOX_ARTIFACT_ROOT=str(link))
+
+    with pytest.raises(SystemExit):
+        main()
+
+    assert started.servers == []
+
+
+def test_main_creates_a_missing_staging_root(
+    configure: Callable[..., None], proxy_port: int, started: Started, tmp_path: Path
+) -> None:
+    root = tmp_path / "artifacts"
+    configure(url_of(proxy_port), SANDBOX_ARTIFACT_ROOT=str(root))
+
+    main()
+
+    assert root.is_dir()
+    assert started.servers != []
+
+
 # --- D. Leakage guard ---------------------------------------------------------------------------
 
 

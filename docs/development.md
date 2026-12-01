@@ -230,9 +230,12 @@ make down                                        # stops everything, profile ser
 - **Runtime:** `SANDBOX_ALLOW_RUNC` defaults to `true` in dev, so a host without gVisor still
   works (a host with `runsc` uses it). Compose reads `.env` for this substitution, so a `.env`
   that sets it to `false` makes the launcher exit with "no permitted container runtime".
-- **Staging folder:** `SANDBOX_ARTIFACT_ROOT` (default `/tmp/attacksurf-sandbox`) is mounted at
-  the same path on the host and in the containers, because Docker resolves the analyzer's bind
-  source on the host.
+- **Staging folder:** `SANDBOX_ARTIFACT_ROOT` (default `/var/lib/attacksurf/artifacts`) is mounted
+  at the same path on the host and in the containers, because Docker resolves the analyzer's bind
+  source on the host. It holds decrypted artifacts, so the worker, the launcher and the proxy
+  refuse to start when it is a symlink, is owned by another account, or is writable by group or
+  others, and create it `0755` when it is missing so the sandbox uid (65532) can still traverse it
+  (#214). The proxy mounts it read-only: it checks the path but never reads the plaintext.
 - **Analyzer catalog and local images lock:** `CATALOG` ships `binary-native` (#102) and
   `gitleaks` (#212). The committed `sandbox-images.lock` stays `{}` until #215, so in local dev run
   `make sandbox-images` (which writes `.sandbox/images.lock`) and set

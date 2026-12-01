@@ -1,6 +1,7 @@
 """Celery entrypoint: `celery -A attacksurf.workers.app worker -Q passive`."""
 
 import logging
+from pathlib import Path
 from typing import Any
 
 from celery import Celery
@@ -9,6 +10,7 @@ from celery.signals import beat_init, setup_logging, worker_init, worker_process
 from attacksurf.infra.logging import configure_logging
 from attacksurf.infra.queue import celery_config
 from attacksurf.infra.sentry import init_sentry
+from attacksurf.sandbox_staging import UnsafeStagingRoot, ensure_staging_root
 from attacksurf.scanners.binary import native as _binary_native  # noqa: F401
 from attacksurf.scanners.code import secrets as _code_secrets  # noqa: F401
 from attacksurf.scanners.dns import axfr as _dns_axfr  # noqa: F401
@@ -66,6 +68,22 @@ def _fresh_db_pool(**_kwargs: Any) -> None:
     runtime.target_rate_limiter.cache_clear()
     runtime.sandbox_runner.cache_clear()
     runtime.secret_hasher.cache_clear()
+
+
+@worker_process_init.connect
+def _require_safe_staging_root(**_kwargs: Any) -> None:
+    """A worker that can stage artifacts refuses an unsafe staging root (#214).
+
+    Only a worker with `SANDBOX_LAUNCHER_URL` stages plaintext under the root, so the others must
+    not create or inspect it at all.
+    """
+    current = runtime.settings()
+    if current.sandbox_launcher_url is None:
+        return
+    try:
+        ensure_staging_root(Path(current.sandbox_artifact_root))
+    except UnsafeStagingRoot:
+        raise SystemExit("worker: the sandbox staging root is not safe to use") from None
 
 
 @worker_init.connect
