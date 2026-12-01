@@ -40,7 +40,7 @@ from attacksurf.domain.github_app import (
     OAuthUserToken,
     validate_app_slug,
 )
-from attacksurf.domain.net import HttpBody
+from attacksurf.domain.net import DnsError, HttpBody
 from attacksurf.domain.scanners import ScannerGrant
 from attacksurf.domain.scope import (
     HttpPermission,
@@ -204,7 +204,7 @@ class HttpGitHubAppClient:
                 body=payload,
                 headers=headers,
             )
-        except ScopeError as exc:
+        except (DnsError, ScopeError) as exc:
             raise GitHubApiError("GitHub OAuth token exchange could not be completed.") from exc
         if response.truncated:
             raise GitHubApiError("GitHub OAuth response exceeded the maximum size.")
@@ -458,7 +458,7 @@ class HttpGitHubAppClient:
                 )
             else:
                 response = self._http.get(url, limit=MAX_GITHUB_API_BYTES, headers=headers)
-        except ScopeError as exc:
+        except (DnsError, ScopeError) as exc:
             raise GitHubApiError("GitHub API request could not be completed.") from exc
         if response.truncated:
             raise GitHubApiError("GitHub API response exceeded the maximum size.")

@@ -20,7 +20,7 @@ from attacksurf.domain.github_app import (
     GitHubInstallationRevoked,
     GitHubInstallationUnauthorized,
 )
-from attacksurf.domain.net import HttpBody
+from attacksurf.domain.net import DnsError, HttpBody
 from attacksurf.domain.scope import HttpPermission, ScopeError, ScopePolicyError
 from attacksurf.infra.github_app import (
     GITHUB_API_GRANT,
@@ -286,6 +286,45 @@ def test_http_client_maps_404_and_403_to_revoked_and_sanitizes_other_errors(
     with pytest.raises(GitHubApiError, match="HTTP 502") as api_err:
         client.get_app()
     assert "sensitive-upstream-body-sentinel" not in str(api_err.value)
+
+
+def test_http_client_translates_dns_and_connect_errors_to_github_api_error(
+    rsa_keypair: tuple[str, str],
+) -> None:
+    private_pem, _ = rsa_keypair
+
+    class _FailingHttp:
+        def get(
+            self, url: str, *, limit: int, headers: Mapping[str, str] | None = None
+        ) -> HttpBody:
+            del url, limit, headers
+            raise DnsError
+
+        def post(
+            self,
+            url: str,
+            *,
+            limit: int,
+            body: bytes = b"",
+            headers: Mapping[str, str] | None = None,
+        ) -> HttpBody:
+            del url, limit, body, headers
+            raise DnsError
+
+        def close(self) -> None:
+            pass
+
+    client = HttpGitHubAppClient(
+        app_id="987654",
+        private_key_pem=SecretStr(private_pem),
+        http=_FailingHttp(),
+        client_id="Iv1.testclientid",
+        client_secret=SecretStr("client-secret-value"),
+    )
+    with pytest.raises(GitHubApiError, match="GitHub API request could not be completed"):
+        client.get_app()
+    with pytest.raises(GitHubApiError, match="GitHub OAuth token exchange could not be completed"):
+        client.exchange_oauth_code("oauth-code-123")
 
 
 def test_http_client_oauth_exchange_and_user_installation_check(
