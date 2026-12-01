@@ -58,6 +58,7 @@ dependencies = [
     "sqlalchemy>=2.1.4",
     "structlog>=26.1.0",
     "tldextract>=5.4.0",
+    "dulwich>=1.2.21,<1.2.22",
 ]
 
 [project.urls]
@@ -229,7 +230,7 @@ forbidden_modules = [
     "attacksurf.config",
     "attacksurf.sandbox_proxy",
     "attacksurf.sandbox_launcher",
-    "alembic", "anthropic", "argon2", "celery", "cryptography", "dns", "flask",
+    "alembic", "anthropic", "argon2", "celery", "cryptography", "dns", "dulwich", "flask",
     "flask_limiter", "flask_login", "flask_wtf", "gunicorn", "httpx", "idna", "jinja2",
     "kombu", "openai", "psycopg", "pydantic", "pydantic_settings", "redis", "sentry_sdk",
     "sqlalchemy", "structlog", "tldextract", "werkzeug",
@@ -277,3 +278,19 @@ forbidden_modules = [
     "attacksurf.services.artifacts",
     "attacksurf.infra.storage",
 ]
+
+[[tool.importlinter.contracts]]
+name = "only infra.git_fetcher imports dulwich and nothing imports urllib3 (ADR 0017)"
+type = "forbidden"
+source_modules = [
+    "attacksurf.web",
+    "attacksurf.workers",
+    "attacksurf.services",
+    "attacksurf.domain",
+    "attacksurf.infra",
+    "attacksurf.scanners",
+    "attacksurf.ai",
+]
+forbidden_modules = ["dulwich", "urllib3"]
+ignore_imports = ["attacksurf.infra.git_fetcher -> dulwich"]
+allow_indirect_imports = true

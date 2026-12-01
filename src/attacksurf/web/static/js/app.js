@@ -63,7 +63,7 @@ document.addEventListener("alpine:init", function () {
     };
   });
 
-  // pages/assets.html: tabbed intake card ("Add a domain" | "Add a URL" | "Upload a codebase" | "Upload a binary").
+  // pages/assets.html: tabbed intake card ("Add a domain" | "Add a URL" | "Add a git repo" | "Upload a codebase" | "Upload a binary").
   // Without JS all panels remain visible in the DOM.
   window.Alpine.data("assetIntake", function () {
     return {
@@ -72,6 +72,7 @@ document.addEventListener("alpine:init", function () {
         var initial = this.$el.dataset.initialTab;
         if (
           initial === "url" ||
+          initial === "repo_url" ||
           initial === "repo" ||
           initial === "binary" ||
           initial === "domain"
@@ -85,6 +86,9 @@ document.addEventListener("alpine:init", function () {
       get urlSelected() {
         return this.tab === "url" ? "true" : "false";
       },
+      get repoUrlSelected() {
+        return this.tab === "repo_url" ? "true" : "false";
+      },
       get repoSelected() {
         return this.tab === "repo" ? "true" : "false";
       },
@@ -97,6 +101,9 @@ document.addEventListener("alpine:init", function () {
       get urlHidden() {
         return this.tab !== "url";
       },
+      get repoUrlHidden() {
+        return this.tab !== "repo_url";
+      },
       get repoHidden() {
         return this.tab !== "repo";
       },
@@ -108,6 +115,9 @@ document.addEventListener("alpine:init", function () {
       },
       selectUrl: function () {
         this.tab = "url";
+      },
+      selectRepoUrl: function () {
+        this.tab = "repo_url";
       },
       selectRepo: function () {
         this.tab = "repo";

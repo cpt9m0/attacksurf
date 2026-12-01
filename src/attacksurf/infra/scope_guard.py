@@ -14,8 +14,17 @@ from uuid import UUID
 
 import idna
 
-from attacksurf.domain.assets import MAX_URL_LENGTH, AssetType
+from attacksurf.domain.assets import MAX_URL_LENGTH, AssetType, InvalidAssetValue
 from attacksurf.domain.cache import NullCache, ScanCache
+from attacksurf.domain.git_fetch import (
+    ALLOWED_GIT_HOSTS,
+    DEFAULT_REPO_FETCH_TIMEOUT_SECONDS,
+    DEFAULT_REPO_MAX_BODY_BYTES,
+    GIT_AUTH_ALLOWED_HOST,
+    GIT_STALL_TIMEOUT_SECONDS,
+    FetchGrant,
+    parse_repo_target,
+)
 from attacksurf.domain.net import (
     AuthoritativeDns,
     DnsError,
@@ -66,12 +75,15 @@ from attacksurf.domain.scope import (
 from attacksurf.domain.secrets import SecretHasher
 from attacksurf.infra import public_suffix
 from attacksurf.infra.authoritative_dns import AuthoritativeLookup
+from attacksurf.infra.git_transport import PinnedGitTransport
 from attacksurf.infra.http import bounded_limit
 from attacksurf.infra.rdap import RdapClient
 from attacksurf.infra.tls import SafeTlsClient, TlsConnector
 
 MAX_REDIRECTS = 4
 MAX_DNS_LOOKUPS = 40
+# Smart HTTP needs at most one GET + two POSTs (v2 ls-refs + fetch); 10 lookups leaves headroom.
+FETCH_MAX_DNS_LOOKUPS = 10
 # Authoritative probes need the NS RRset plus A/AAAA for at least one server; RDAP resolves the
 # bootstrap host and the TLD's RDAP host.
 MIN_AUTHORITATIVE_LOOKUPS = 3
@@ -225,6 +237,47 @@ class ScopeGuard(ScannerGate):
             vuln_intel=self._vuln_intel,
             secret_hasher=self._secret_hasher if grant.sandbox_analyzers else None,
         )
+
+    def check_fetch(
+        self,
+        asset: AssetRef,
+        *,
+        authorization: str | None = None,
+        max_body_bytes: int = DEFAULT_REPO_MAX_BODY_BYTES,
+        total_timeout_seconds: float = DEFAULT_REPO_FETCH_TIMEOUT_SECONDS,
+        stall_timeout_seconds: float = GIT_STALL_TIMEOUT_SECONDS,
+    ) -> FetchGrant:
+        """Validate a `repo` asset for smart-HTTP fetching and return its streaming transport.
+
+        Separate from `check`: repository fetching is not a scanner plugin and produces an
+        encrypted artifact rather than `ScanOutput` (ADR 0017). Only exact-match allowlisted
+        forges (`github.com`, `gitlab.com`) are permitted, and every connection resolves through
+        the guarded resolver and pins a validated public IP address.
+        """
+        if asset.type is not AssetType.REPO:
+            raise ScopePolicyError("Repository fetching only supports repo assets.")
+        try:
+            target = parse_repo_target(asset.value)
+        except InvalidAssetValue as exc:
+            raise ScopeError(str(exc)) from None
+        host = self._check_host(target.host)
+        if host not in ALLOWED_GIT_HOSTS:
+            raise ScopeError("Only public github.com and gitlab.com repositories can be fetched.")
+        if authorization is not None and host != GIT_AUTH_ALLOWED_HOST:
+            raise ScopePolicyError(
+                "Repository authorization headers are allowed for github.com only."
+            )
+        guarded_dns = _GuardedDns(self._dns, max_lookups=FETCH_MAX_DNS_LOOKUPS)
+        transport = PinnedGitTransport(
+            target,
+            guarded_dns,
+            authorization=authorization,
+            max_body_bytes=max_body_bytes,
+            total_timeout_seconds=total_timeout_seconds,
+            stall_timeout_seconds=stall_timeout_seconds,
+            user_agent=self._user_agent,
+        )
+        return FetchGrant(target=target, transport=transport)
 
     def _check_target(self, asset: AssetRef, scanner: Scanner) -> None:
         if asset.type not in scanner.asset_types:
