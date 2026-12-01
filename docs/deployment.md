@@ -509,8 +509,10 @@ sudo docker info --format '{{with index .Runtimes "runsc"}}{{.Path}}{{end}}'
 
 The staging directory must be a real directory, owned by uid 10001, not group/other-writable,
 with a trusted host parent. It contains temporary **plaintext**, not the encrypted artifact store;
-never share it with another stack or back it up. The worker writes to it; the launcher and proxy
-mount it read-only. Only the proxy mounts `/var/run/docker.sock`. `deploy.sh` reads the socket's
+never share it with another stack or back it up. `worker-analysis` stages into it; `worker-passive`
+mounts it read-write too because the 10-minute purge sweeps plaintext a crashed analysis worker
+left behind (deleting it needs write access); the launcher and proxy mount it read-only. Only the
+proxy mounts `/var/run/docker.sock`. `deploy.sh` reads the socket's
 actual numeric GID and passes `SANDBOX_DOCKER_GID` to Compose; only `sandbox-proxy` gets that group.
 If running Compose by hand as root, export that GID first (`stat -Lc '%g' /var/run/docker.sock`).
 

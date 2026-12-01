@@ -207,6 +207,16 @@ services:
   # polls forever.
   worker-passive:
     <<: *app
+    # The 10-minute purge also sweeps staged plaintext, so this cleanup consumer needs the
+    # analysis staging root. Otherwise a crashed analysis worker leaves the decrypted upload on
+    # the host after retention has already erased its ciphertext and key (ADR 0028).
+    environment:
+      <<: *app-env
+      SANDBOX_ARTIFACT_ROOT: /var/lib/attacksurf/sandbox-staging
+    volumes:
+      - artifact-store:/var/lib/attacksurf/artifact-store
+      - <<: *staging
+        read_only: false
     command:
       ["celery", "-A", "attacksurf.workers.app", "worker", "-Q", "passive", "-c", "2",
        "-n", "passive@%h", "--loglevel", "INFO"]

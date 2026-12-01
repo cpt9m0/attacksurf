@@ -21,7 +21,9 @@ DOCKER = shutil.which("docker")
 PROXY = "sandbox-proxy"
 LAUNCHER = "sandbox-launcher"
 WORKER = "worker-analysis"
+PASSIVE = "worker-passive"
 SANDBOX_SERVICES = (PROXY, LAUNCHER, WORKER)
+STAGING_ROOT = "/var/lib/attacksurf/sandbox-staging"
 
 # Exact, so any new variable shows up as a change here. Never add the database or Redis URL or an
 # encryption key: these two services must not hold app secrets.
@@ -255,13 +257,14 @@ def test_sandbox_services_publish_no_ports_and_are_opt_in(
 
 def test_production_sandbox_only_the_proxy_can_mount_the_socket(production: dict[str, Any]) -> None:
     services = production["services"]
-    root = "/var/lib/attacksurf/sandbox-staging"
+    root = STAGING_ROOT
     # Exact bind sources: catches aliases, parent mounts (including /run, /var/run and /),
     # and a socket mounted at any container path. Named volumes cannot hide host binds.
     expected = {
         PROXY: {("bind", DOCKER_SOCKET, DOCKER_SOCKET, True), ("bind", root, root, True)},
         LAUNCHER: {("bind", root, root, True)},
         WORKER: {("bind", root, root, False)},
+        PASSIVE: {("bind", root, root, False)},
     }
     for name, service in services.items():
         assert {mount for mount in mounts(service) if mount[0] == "bind"} == expected.get(
@@ -273,6 +276,23 @@ def test_production_sandbox_only_the_proxy_can_mount_the_socket(production: dict
         assert volume.get("driver", "local") == "local"
         assert not volume.get("driver_opts")
         assert not volume.get("external")
+
+
+def test_production_purge_consumer_can_sweep_staged_plaintext(production: dict[str, Any]) -> None:
+    """Retention must be able to clear staged plaintext left behind by a crashed analysis worker.
+
+    `services.artifacts.purge_expired` calls `sweep_staged()` on the passive queue; with no
+    usable run root that sweep silently no-ops, so the decrypted upload would outlive the
+    ciphertext and key the same run deleted.
+    """
+    services = production["services"]
+    analysis_root = services[WORKER]["environment"]["SANDBOX_ARTIFACT_ROOT"]
+    passive_root = services[PASSIVE]["environment"].get("SANDBOX_ARTIFACT_ROOT")
+
+    assert passive_root == analysis_root
+    assert ("bind", passive_root, passive_root, False) in mounts(services[PASSIVE])
+    # Defining `volumes` on the service must not drop the encrypted store from the `*app` anchor.
+    assert ("volume", "artifact-store", ARTIFACT_STORE_TARGET, False) in mounts(services[PASSIVE])
 
 
 def test_production_sandbox_starts_hardened_without_app_secrets(production: dict[str, Any]) -> None:
