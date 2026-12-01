@@ -467,6 +467,8 @@ def test_binary_native_image_matches_base_runs_as_sandbox_user_and_pins_lief() -
     assert re.findall(r"^USER\s+(\S+)", dockerfile, re.MULTILINE) == [SANDBOX_USER]
     assert "--require-hashes" in dockerfile
     assert "--only-binary=:all:" in dockerfile
+    assert "COPY --chmod=0644 sandbox/images/binary-native/requirements.txt" in dockerfile
+    assert "--no-compile" in dockerfile
     copy_sig = (
         "COPY --chmod=0644 sandbox/images/binary-native/signatures.py "
         "/opt/binary-native/signatures.py"

@@ -10,7 +10,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     TMPDIR=/scratch
 
-COPY sandbox/images/binary-native/requirements.txt /tmp/requirements.txt
+# Normalize the mode on checkout-independent OCI builds (including group-writable worktrees).
+COPY --chmod=0644 sandbox/images/binary-native/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --no-deps --no-compile --require-hashes --only-binary=:all: -r /tmp/requirements.txt && \
     rm -f /tmp/requirements.txt && \
     mkdir -p -m 0755 /usr/share/licenses/lief /opt/binary-native
