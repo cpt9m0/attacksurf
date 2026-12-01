@@ -8,3 +8,5 @@ src/attacksurf/web/static/vendor/** -text
 tests/fixtures/archives/** -text
 # Synthetic binary headers (tests/binary_fixtures.py): bytes are the fixture.
 tests/fixtures/binaries/** -text
+# Recorded git smart-HTTP responses (ADR 0017, #88): exact wire bytes.
+tests/fixtures/git/** -text
