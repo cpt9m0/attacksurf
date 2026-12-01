@@ -40,7 +40,7 @@ class AssetUpload:
 
 @dataclass(frozen=True)
 class AnalysisRequest:
-    """Which scan an upload asks for. Both code (#212) and binary (#102) uploads queue the
+    """Which scan an upload asks for. Both code (#212, #95) and binary (#102) uploads queue the
     `analysis.* -> passive.diff -> passive.finalize` pipeline."""
 
     kind: ArtifactKind
@@ -48,6 +48,7 @@ class AnalysisRequest:
     task_name: str
     audit_action: str
     scanner: str | None = None
+    scanners: tuple[str, ...] = ()
     pipeline: bool = False
 
 
@@ -136,13 +137,23 @@ def store_and_queue_analysis(
             if not callable(getattr(queue, "enqueue_workflow", None)):
                 raise TypeError("pipeline upload requires a WorkflowQueue")
             pipeline_queue = cast(PipelineQueue, queue)
-            analysis_job = jobs.record_job(
-                session,
-                org_id=org_id,
-                scan_id=scan_id,
-                stage="analysis",
-                scanner=request.scanner,
-                asset_id=asset_id,
+            scanner_names: tuple[str | None, ...] = (
+                request.scanners if request.scanners else (request.scanner,)
+            )
+            analysis_tasks = tuple(
+                JobTask(
+                    request.task_name,
+                    org_id,
+                    jobs.record_job(
+                        session,
+                        org_id=org_id,
+                        scan_id=scan_id,
+                        stage="analysis",
+                        scanner=scanner_name,
+                        asset_id=asset_id,
+                    ).id,
+                )
+                for scanner_name in scanner_names
             )
             diff_job = jobs.record_job(session, org_id=org_id, scan_id=scan_id, stage="diff")
             finalize_job = jobs.record_job(
@@ -154,7 +165,7 @@ def store_and_queue_analysis(
                 pipeline_queue,
                 (),
                 (
-                    JobTask(request.task_name, org_id, analysis_job.id),
+                    *analysis_tasks,
                     JobTask("passive.diff", org_id, diff_job.id),
                     JobTask("passive.finalize", org_id, finalize_job.id),
                 ),

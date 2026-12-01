@@ -1,0 +1,175 @@
+"""Unit tests for pure-stdlib GitHub Actions checks (`sandbox_tools/ci_checks.py`, #95)."""
+
+from pathlib import Path
+
+import pytest
+
+from attacksurf.sandbox_tools.ci_checks import is_workflow_path, scan_workflow
+
+FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "code_config"
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        (".github/workflows/ci.yml", True),
+        (".github/workflows/release.yaml", True),
+        (".github/workflows/CI.YML", True),
+        (".github/workflows/.hidden.yml", False),
+        (".github/workflows/sub/ci.yml", False),
+        (".github/dependabot.yml", False),
+        ("workflows/ci.yml", False),
+        ("k8s/deployment.yaml", False),
+    ],
+)
+def test_is_workflow_path_matches_only_top_level_github_workflows(
+    path: str, expected: bool
+) -> None:
+    assert is_workflow_path(path) is expected
+
+
+@pytest.mark.parametrize(
+    ("fixture_dir", "filename", "expected_rule"),
+    [
+        ("ci_pull_request_target_checkout", "pr.yml", "code.ci.pull_request_target_checkout"),
+        ("ci_script_injection", "greet.yml", "code.ci.script_injection"),
+        ("ci_unpinned_action", "lint.yml", "code.ci.unpinned_action"),
+        ("ci_excessive_permissions", "release.yml", "code.ci.excessive_permissions"),
+    ],
+)
+def test_rule_fixtures_trigger_only_their_expected_ci_rule(
+    fixture_dir: str, filename: str, expected_rule: str
+) -> None:
+    rel_path = f".github/workflows/{filename}"
+    text = (FIXTURES / fixture_dir / rel_path).read_text(encoding="utf-8")
+
+    findings = scan_workflow(rel_path, text)
+
+    assert [f["rule"] for f in findings] == [expected_rule]
+    assert findings[0]["family"] == "ci"
+    assert findings[0]["path"] == rel_path
+    assert findings[0]["line"] >= 1
+
+
+def test_clean_workflow_fixture_stays_silent() -> None:
+    rel_path = ".github/workflows/ci.yml"
+    text = (FIXTURES / "clean" / rel_path).read_text(encoding="utf-8")
+
+    assert scan_workflow(rel_path, text) == []
+
+
+def test_missing_permissions_is_flagged_when_not_defined_on_every_job() -> None:
+    workflow = """
+name: Missing perms
+on: [push, pull_request]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: echo ok
+"""
+    findings = scan_workflow(".github/workflows/build.yml", workflow)
+
+    assert len(findings) == 1
+    assert findings[0]["rule"] == "code.ci.excessive_permissions"
+    assert findings[0]["meta"] == {"reason": "missing_permissions"}
+
+
+def test_per_job_restricted_permissions_satisfy_missing_top_level_check() -> None:
+    workflow = """
+name: Job perms
+on: push
+jobs:
+  build:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+  deploy:
+    permissions: { contents: read }
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+"""
+    assert scan_workflow(".github/workflows/build.yml", workflow) == []
+
+
+def test_job_level_write_all_and_reusable_unpinned_workflow_are_flagged() -> None:
+    workflow = """
+name: Reusable
+on: push
+permissions:
+  contents: read
+jobs:
+  call-third-party:
+    permissions: write-all
+    uses: other-org/shared/.github/workflows/build.yml@main
+"""
+    findings = scan_workflow(".github/workflows/reusable.yml", workflow)
+    rules = sorted(f["rule"] for f in findings)
+
+    assert rules == ["code.ci.excessive_permissions", "code.ci.unpinned_action"]
+
+
+def test_multiline_run_block_tracks_exact_line_of_script_injection() -> None:
+    workflow = """name: Multiline
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Inspect comment
+        run: |
+          echo "starting"
+          echo "${{ github.event.comment.body }}"
+          echo "done"
+"""
+    findings = scan_workflow(".github/workflows/multiline.yml", workflow)
+
+    assert len(findings) == 1
+    assert findings[0]["rule"] == "code.ci.script_injection"
+    assert findings[0]["line"] == 12
+    assert findings[0]["meta"]["expression"] == "${{ github.event.comment.body }}"
+
+
+def test_pull_request_target_without_pr_head_checkout_is_clean() -> None:
+    workflow = """
+name: Safe PRT
+on: pull_request_target
+permissions:
+  contents: read
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: echo "base branch only"
+"""
+    assert scan_workflow(".github/workflows/safe-prt.yml", workflow) == []
+
+
+def test_first_party_local_and_digest_docker_actions_are_not_flagged_unpinned() -> None:
+    workflow = """
+name: Actions variants
+on: push
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./local-action
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v3
+      - uses: docker://alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      - uses: docker://alpine:3.20
+"""
+    findings = scan_workflow(".github/workflows/actions.yml", workflow)
+
+    assert len(findings) == 1
+    assert findings[0]["rule"] == "code.ci.unpinned_action"
+    assert findings[0]["meta"]["action"] == "docker://alpine:3.20"

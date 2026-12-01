@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: privileged-runner
+  namespace: production
+spec:
+  containers:
+    - name: runner
+      image: ghcr.io/acme/runner:1.0.0
+      securityContext:
+        privileged: true

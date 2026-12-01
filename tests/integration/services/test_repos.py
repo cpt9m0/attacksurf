@@ -21,7 +21,7 @@ from attacksurf.domain.jobs import JobTask
 from attacksurf.domain.scans import JobStatus, ScanNotQueued, ScanStatus
 from attacksurf.infra.db.models import Artifact, Asset, AuditLog, Job, Org, Scan
 from attacksurf.scanners.profiles import CODE_PROFILE, PROFILES
-from attacksurf.services.repos import CODE_SCAN_TASK, CODE_SCANNER, upload_repo_archive
+from attacksurf.services.repos import CODE_SCAN_TASK, CODE_SCANNERS, upload_repo_archive
 from attacksurf.services.uploads import AssetUpload
 from tests.fakes import FakeArtifactStore, FakeQueue
 
@@ -66,10 +66,9 @@ def test_upload_creates_repo_asset_artifact_and_queued_code_scan(db_session: Ses
     asset = db_session.get_one(Asset, upload.asset_id)
     artifact = db_session.get_one(Artifact, upload.artifact_id)
     scan = db_session.get_one(Scan, upload.scan_id)
-    jobs_by_stage = {
-        row.stage: row
-        for row in db_session.scalars(select(Job).where(Job.scan_id == scan.id)).all()
-    }
+    all_jobs = db_session.scalars(select(Job).where(Job.scan_id == scan.id)).all()
+    analysis_jobs = [row for row in all_jobs if row.stage == "analysis"]
+    jobs_by_stage = {row.stage: row for row in all_jobs if row.stage != "analysis"}
     digest = hashlib.sha256(ZIP).hexdigest()
     assert (asset.type, asset.value, asset.source) == (
         AssetType.REPO,
@@ -85,20 +84,16 @@ def test_upload_creates_repo_asset_artifact_and_queued_code_scan(db_session: Ses
         ScanStatus.QUEUED,
     )
     assert scan.stats == {"revision": digest, "artifact_id": str(artifact.id)}
-    assert set(jobs_by_stage) == {"analysis", "diff", "finalize", "failure"}
-    job = jobs_by_stage["analysis"]
-    assert (job.stage, job.scanner, job.status, job.asset_id) == (
-        "analysis",
-        CODE_SCANNER,
-        JobStatus.QUEUED,
-        asset.id,
-    )
+    assert set(jobs_by_stage) == {"diff", "finalize", "failure"}
+    assert [(j.scanner, j.status, j.asset_id) for j in analysis_jobs] == [
+        (scanner, JobStatus.QUEUED, asset.id) for scanner in CODE_SCANNERS
+    ]
     # Sent only after everything was committed: a worker must find the rows.
     assert len(queue.workflows) == 1
     header, tail, error, committed = queue.workflows[0]
     assert header == ()
     assert tail == (
-        JobTask(CODE_SCAN_TASK, org_id, jobs_by_stage["analysis"].id),
+        *(JobTask(CODE_SCAN_TASK, org_id, j.id) for j in analysis_jobs),
         JobTask("passive.diff", org_id, jobs_by_stage["diff"].id),
         JobTask("passive.finalize", org_id, jobs_by_stage["finalize"].id),
     )
