@@ -944,6 +944,8 @@ def test_github_app_settings_defaults_unset() -> None:
     assert settings.github_app_id is None
     assert settings.github_app_private_key is None
     assert settings.github_app_private_key_pem is None
+    assert settings.github_app_client_id is None
+    assert settings.github_app_client_secret is None
     assert settings.github_webhook_secret is None
     assert settings.github_app_configured is False
 
@@ -953,20 +955,28 @@ def test_github_app_settings_read_from_environment_and_mask_secrets(
 ) -> None:
     pem = _generate_test_rsa_pem()
     escaped_pem = pem.replace("\n", "\\n")
+    client_secret = "oauth-client-secret-value"
     webhook_secret = "webhook-hmac-signing-value"
     clean_env.setenv("GITHUB_APP_ID", " 987654 ")
     clean_env.setenv("GITHUB_APP_PRIVATE_KEY", escaped_pem)
+    clean_env.setenv("GITHUB_APP_CLIENT_ID", " Iv1.testclientid ")
+    clean_env.setenv("GITHUB_APP_CLIENT_SECRET", f" {client_secret} ")
     clean_env.setenv("GITHUB_WEBHOOK_SECRET", f" {webhook_secret} ")
 
     settings = settings_from_env()
 
     assert settings.github_app_id == "987654"
     assert isinstance(settings.github_app_private_key, SecretStr)
+    assert settings.github_app_client_id == "Iv1.testclientid"
+    assert isinstance(settings.github_app_client_secret, SecretStr)
     assert isinstance(settings.github_webhook_secret, SecretStr)
     assert settings.github_app_configured is True
     assert settings.github_app_private_key_pem == pem.strip()
+    assert settings.github_app_client_secret.get_secret_value() == client_secret
     assert settings.github_webhook_secret.get_secret_value() == webhook_secret
     assert pem[:32] not in repr(settings)
+    assert client_secret not in repr(settings)
+    assert client_secret not in settings.model_dump_json()
     assert webhook_secret not in repr(settings)
     assert webhook_secret not in settings.model_dump_json()
 
@@ -975,11 +985,15 @@ def test_github_app_whitespace_fields_treated_as_unset() -> None:
     settings = make_settings(
         github_app_id="  ",
         github_app_private_key=SecretStr("   "),
+        github_app_client_id="  ",
+        github_app_client_secret=SecretStr("  "),
         github_webhook_secret=SecretStr("  "),
     )
 
     assert settings.github_app_id is None
     assert settings.github_app_private_key is None
+    assert settings.github_app_client_id is None
+    assert settings.github_app_client_secret is None
     assert settings.github_webhook_secret is None
     assert settings.github_app_configured is False
 

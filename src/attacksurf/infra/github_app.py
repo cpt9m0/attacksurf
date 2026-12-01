@@ -21,6 +21,8 @@ from attacksurf.domain.github_app import (
     GITHUB_API_HOST,
     GITHUB_API_HOSTS,
     GITHUB_API_VERSION,
+    GITHUB_OAUTH_HOST,
+    GITHUB_OAUTH_TOKEN_URL,
     JWT_CLOCK_SKEW_SECONDS,
     JWT_TTL_SECONDS,
     MAX_GITHUB_ACCOUNT_LENGTH,
@@ -31,8 +33,10 @@ from attacksurf.domain.github_app import (
     GitHubAppNotConfigured,
     GitHubInstallationMeta,
     GitHubInstallationRevoked,
+    GitHubInstallationUnauthorized,
     GitHubRepository,
     InstallationToken,
+    OAuthUserToken,
     validate_app_slug,
 )
 from attacksurf.domain.net import HttpBody
@@ -95,19 +99,27 @@ class _PublicAddressResolver:
 
 
 def _github_api_url_allowed(url: str) -> bool:
-    """Allow only HTTPS requests to exact host `api.github.com` on port 443 without credentials."""
+    """Allow only HTTPS requests to `api.github.com` or exact GitHub OAuth token exchange."""
     try:
         parts = urlsplit(url)
         port = parts.port
     except ValueError:
         return False
     host = (parts.hostname or "").strip().lower().rstrip(".")
+    if (
+        parts.scheme != "https"
+        or port not in {None, 443}
+        or parts.username is not None
+        or parts.password is not None
+    ):
+        return False
+    if host == GITHUB_API_HOST:
+        return True
     return (
-        parts.scheme == "https"
-        and host == GITHUB_API_HOST
-        and port in {None, 443}
-        and parts.username is None
-        and parts.password is None
+        host == GITHUB_OAUTH_HOST
+        and parts.path == "/login/oauth/access_token"
+        and not parts.query
+        and not parts.fragment
     )
 
 
@@ -142,7 +154,7 @@ def sign_app_jwt(app_id: str, private_key_pem: str, *, now: int | None = None) -
 
 
 class HttpGitHubAppClient:
-    """GitHub App API adapter over `GitHubApiHttpClient` (`https://api.github.com` only)."""
+    """GitHub App API adapter over `GitHubApiHttpClient` (`https://api.github.com` + OAuth)."""
 
     def __init__(
         self,
@@ -150,13 +162,90 @@ class HttpGitHubAppClient:
         app_id: str,
         private_key_pem: SecretStr,
         http: GitHubApiHttpClient,
+        client_id: str | None = None,
+        client_secret: SecretStr | None = None,
     ) -> None:
         self._app_id = app_id
         self._private_key_pem = private_key_pem
         self._http = http
+        self._client_id = client_id
+        self._client_secret = client_secret
 
     def close(self) -> None:
         self._http.close()
+
+    def exchange_oauth_code(self, code: str) -> OAuthUserToken:
+        """Exchange a one-time OAuth callback `code` for an ephemeral GitHub user token."""
+        if not self._client_id or self._client_secret is None:
+            raise GitHubAppNotConfigured(
+                "GitHub App OAuth credentials (GITHUB_APP_CLIENT_ID and GITHUB_APP_CLIENT_SECRET) "
+                "are not configured on this server."
+            )
+        cleaned = code.strip()
+        if not cleaned:
+            raise GitHubInstallationUnauthorized("Missing GitHub authorization code.")
+        payload = json.dumps(
+            {
+                "client_id": self._client_id,
+                "client_secret": self._client_secret.get_secret_value(),
+                "code": cleaned,
+            }
+        ).encode("utf-8")
+        headers = {
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        }
+        try:
+            response = self._http.post(
+                GITHUB_OAUTH_TOKEN_URL,
+                limit=MAX_GITHUB_API_BYTES,
+                body=payload,
+                headers=headers,
+            )
+        except ScopeError as exc:
+            raise GitHubApiError("GitHub OAuth token exchange could not be completed.") from exc
+        if response.truncated:
+            raise GitHubApiError("GitHub OAuth response exceeded the maximum size.")
+        if response.status_code != _HTTP_OK:
+            raise GitHubApiError(f"GitHub OAuth exchange returned HTTP {response.status_code}.")
+        parsed = _parse_json_dict(response.content)
+        if parsed is None:
+            raise GitHubApiError("GitHub OAuth exchange returned invalid JSON.")
+        if parsed.get("error"):
+            raise GitHubInstallationUnauthorized(
+                "GitHub rejected the authorization code. Start the connection again."
+            )
+        token = parsed.get("access_token")
+        if not isinstance(token, str) or not token.strip():
+            raise GitHubInstallationUnauthorized("GitHub did not issue a user authorization token.")
+        return OAuthUserToken(token=token.strip())
+
+    def user_has_installation(self, user_token: OAuthUserToken, installation_id: int) -> bool:
+        """Return True iff the authenticated GitHub user has access to `installation_id`."""
+        if installation_id <= 0:
+            return False
+        seen = 0
+        for page in range(1, _MAX_REPO_PAGES + 1):
+            url = f"{GITHUB_API_BASE_URL}/user/installations?per_page={_REPOS_PER_PAGE}&page={page}"
+            data = self._request_json(
+                "GET",
+                url,
+                auth_token=user_token.token,
+                expected_status=_HTTP_OK,
+            )
+            raw_installations = data.get("installations")
+            if not isinstance(raw_installations, list):
+                raise GitHubApiError("GitHub returned an unexpected user installations list.")
+            for item in raw_installations:
+                if isinstance(item, dict) and item.get("id") == installation_id:
+                    return True
+            seen += len(raw_installations)
+            total_count = data.get("total_count")
+            if len(raw_installations) < _REPOS_PER_PAGE:
+                break
+            if isinstance(total_count, int) and seen >= total_count:
+                break
+        return False
 
     def get_app(self) -> GitHubAppInfo:
         data = self._request_json(
@@ -320,19 +409,20 @@ class HttpGitHubAppClient:
                 "This GitHub App installation was uninstalled or is no longer accessible."
             )
         if response.status_code == _HTTP_FORBIDDEN and forbidden_revoked:
-            raise GitHubInstallationRevoked(
-                "This GitHub App installation is suspended or lacks required permissions.",
-                suspended=True,
-            )
+            if _is_rate_limited(response):
+                raise GitHubApiError("GitHub API rate limit exceeded. Try again later.")
+            if _is_suspended_response(response.content):
+                raise GitHubInstallationRevoked(
+                    "This GitHub App installation is suspended.",
+                    suspended=True,
+                )
+            raise GitHubApiError("GitHub API returned HTTP 403.")
         if response.status_code != expected_status:
             # Never embed upstream response bodies or tokens in exception messages.
             raise GitHubApiError(f"GitHub API returned HTTP {response.status_code}.")
-        try:
-            parsed = json.loads(response.content)
-        except ValueError:
-            raise GitHubApiError("GitHub API returned invalid JSON.") from None
-        if not isinstance(parsed, dict):
-            raise GitHubApiError("GitHub API returned a non-object JSON payload.")
+        parsed = _parse_json_dict(response.content)
+        if parsed is None:
+            raise GitHubApiError("GitHub API returned invalid JSON.")
         return parsed
 
 
@@ -347,7 +437,35 @@ def build_github_app_client(settings: Settings, resolver: AddressResolver) -> Ht
         app_id=app_id,
         private_key_pem=private_key,
         http=http,
+        client_id=settings.github_app_client_id,
+        client_secret=settings.github_app_client_secret,
     )
+
+
+def _parse_json_dict(content: bytes) -> dict[str, Any] | None:
+    try:
+        parsed = json.loads(content)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _is_rate_limited(response: HttpBody) -> bool:
+    """True when a 403 response indicates GitHub primary/secondary rate limiting, not suspension."""
+    if response.headers.get("retry-after"):
+        return True
+    if response.headers.get("x-ratelimit-remaining") == "0":
+        return True
+    parsed = _parse_json_dict(response.content)
+    message = parsed.get("message") if parsed is not None else None
+    return isinstance(message, str) and "rate limit" in message.lower()
+
+
+def _is_suspended_response(content: bytes) -> bool:
+    """True only when GitHub's 403 payload explicitly states the installation is suspended."""
+    parsed = _parse_json_dict(content)
+    message = parsed.get("message") if parsed is not None else None
+    return isinstance(message, str) and "suspended" in message.lower()
 
 
 def _parse_iso_utc(raw: str) -> datetime | None:

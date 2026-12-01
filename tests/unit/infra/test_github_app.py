@@ -17,6 +17,7 @@ from attacksurf.domain.github_app import (
     GitHubApiError,
     GitHubAppNotConfigured,
     GitHubInstallationRevoked,
+    GitHubInstallationUnauthorized,
 )
 from attacksurf.domain.net import HttpBody
 from attacksurf.domain.scope import HttpPermission, ScopeError, ScopePolicyError
@@ -145,6 +146,8 @@ def test_github_api_http_client_blocks_other_hosts_http_and_private_ips() -> Non
         "https://sub.api.github.com/app",
         "https://api.github.com:8443/app",
         "https://user:pass@api.github.com/app",
+        "https://github.com/other/path",
+        "https://github.com/login/oauth/access_token?extra=1",
     ):
         with pytest.raises(ScopeError):
             client.get(forbidden_url, limit=1024)
@@ -241,6 +244,19 @@ def test_http_client_maps_404_and_403_to_revoked_and_sanitizes_other_errors(
             ("POST", "https://api.github.com/app/installations/2/access_tokens"): HttpBody(
                 403, b'{"message": "This installation has been suspended"}'
             ),
+            ("POST", "https://api.github.com/app/installations/3/access_tokens"): HttpBody(
+                403,
+                b'{"message": "API rate limit exceeded"}',
+                headers={"x-ratelimit-remaining": "0"},
+            ),
+            ("POST", "https://api.github.com/app/installations/4/access_tokens"): HttpBody(
+                403,
+                b'{"message": "You have exceeded a secondary rate limit"}',
+                headers={"retry-after": "60"},
+            ),
+            ("POST", "https://api.github.com/app/installations/5/access_tokens"): HttpBody(
+                403, b'{"message": "Resource not accessible by integration"}'
+            ),
             ("GET", "https://api.github.com/app"): HttpBody(
                 502, b"sensitive-upstream-body-sentinel"
             ),
@@ -252,13 +268,66 @@ def test_http_client_maps_404_and_403_to_revoked_and_sanitizes_other_errors(
         client.get_installation(1)
     assert not_found.value.suspended is False
 
+    # Explicit suspension 403 raises GitHubInstallationRevoked(suspended=True).
     with pytest.raises(GitHubInstallationRevoked) as suspended:
         client.mint_installation_token(2)
     assert suspended.value.suspended is True
 
+    # Primary & secondary rate-limit 403s raise GitHubApiError, NEVER GitHubInstallationRevoked.
+    with pytest.raises(GitHubApiError, match="rate limit"):
+        client.mint_installation_token(3)
+    with pytest.raises(GitHubApiError, match="rate limit"):
+        client.mint_installation_token(4)
+    # Generic 403 without suspension evidence stays a non-revoking GitHubApiError.
+    with pytest.raises(GitHubApiError, match="HTTP 403"):
+        client.mint_installation_token(5)
+
     with pytest.raises(GitHubApiError, match="HTTP 502") as api_err:
         client.get_app()
     assert "sensitive-upstream-body-sentinel" not in str(api_err.value)
+
+
+def test_http_client_oauth_exchange_and_user_installation_check(
+    rsa_keypair: tuple[str, str],
+) -> None:
+    private_pem, _ = rsa_keypair
+    http = _FixtureHttp(
+        {
+            ("POST", "https://github.com/login/oauth/access_token"): HttpBody(
+                200, _load_fixture("oauth_token.json")
+            ),
+            (
+                "GET",
+                "https://api.github.com/user/installations?per_page=100&page=1",
+            ): HttpBody(200, _load_fixture("user_installations.json")),
+        }
+    )
+    client = HttpGitHubAppClient(
+        app_id="987654",
+        private_key_pem=SecretStr(private_pem),
+        http=http,
+        client_id="Iv1.testclientid",
+        client_secret=SecretStr("client-secret-value"),
+    )
+
+    user_token = client.exchange_oauth_code("oauth-code-123")
+    assert user_token.token == "fixture-ephemeral-user-oauth-token-do-not-store"
+    assert client.user_has_installation(user_token, 424242) is True
+    assert client.user_has_installation(user_token, 999999) is False
+
+    # Rejected OAuth code raises GitHubInstallationUnauthorized.
+    http.routes[("POST", "https://github.com/login/oauth/access_token")] = HttpBody(
+        200, b'{"error": "bad_verification_code"}'
+    )
+    with pytest.raises(GitHubInstallationUnauthorized):
+        client.exchange_oauth_code("expired-code")
+
+    # Missing OAuth client credentials raises GitHubAppNotConfigured.
+    no_oauth = HttpGitHubAppClient(
+        app_id="987654", private_key_pem=SecretStr(private_pem), http=http
+    )
+    with pytest.raises(GitHubAppNotConfigured):
+        no_oauth.exchange_oauth_code("oauth-code-123")
 
 
 def test_http_client_rejects_truncated_and_invalid_json_responses(

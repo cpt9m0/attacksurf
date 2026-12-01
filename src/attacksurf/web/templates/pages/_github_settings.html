@@ -11,8 +11,9 @@
     </p>
     {%- if not github_configured %}
     <p class="field-hint">
-      GitHub App integration is not configured on this server (set <code>GITHUB_APP_ID</code> and
-      <code>GITHUB_APP_PRIVATE_KEY</code>).
+      GitHub App integration is not configured on this server (set <code>GITHUB_APP_ID</code>,
+      <code>GITHUB_APP_PRIVATE_KEY</code>, <code>GITHUB_APP_CLIENT_ID</code>, and
+      <code>GITHUB_APP_CLIENT_SECRET</code>).
     </p>
     {%- elif can_manage_github %}
     <form method="post" action="{{ url_for('ui.github_connect') }}"

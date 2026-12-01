@@ -44,6 +44,7 @@ from attacksurf.domain.github_app import (
     GitHubInstallationConflict,
     GitHubInstallationNotFound,
     GitHubInstallationRevoked,
+    GitHubInstallationUnauthorized,
     GitHubStateError,
     new_install_state,
     verify_install_state,
@@ -806,6 +807,9 @@ def github_callback() -> BaseResponse:
     if not raw_id.isascii() or not raw_id.isdigit() or int(raw_id) <= 0:
         abort(400)
     installation_id = int(raw_id)
+    oauth_code = request.args.get("code", "").strip()
+    if not oauth_code:
+        abort(400)
 
     try:
         client = github_web.get_github_app_client()
@@ -815,10 +819,13 @@ def github_callback() -> BaseResponse:
                 client,
                 org_id=_org_id(),
                 installation_id=installation_id,
+                oauth_code=oauth_code,
                 actor_id=current_user.session_user.user_id,
             )
         finally:
             client.close()
+    except GitHubInstallationUnauthorized:
+        abort(403)
     except GitHubInstallationConflict:
         abort(409)
     except GitHubAppError as exc:

@@ -46,6 +46,13 @@ class _RecordedGitHubHttp:
             ("GET", "https://api.github.com/app"): HttpBody(
                 200, (FIXTURES / "app.json").read_bytes()
             ),
+            ("POST", "https://github.com/login/oauth/access_token"): HttpBody(
+                200, (FIXTURES / "oauth_token.json").read_bytes()
+            ),
+            (
+                "GET",
+                "https://api.github.com/user/installations?per_page=100&page=1",
+            ): HttpBody(200, (FIXTURES / "user_installations.json").read_bytes()),
             ("GET", "https://api.github.com/app/installations/424242"): HttpBody(
                 200, (FIXTURES / "installation.json").read_bytes()
             ),
@@ -117,6 +124,8 @@ def configured_app(db_app: Flask, test_rsa_pem: str, monkeypatch: pytest.MonkeyP
         secret_key=SecretStr("test-secret-key"),
         github_app_id="987654",
         github_app_private_key=SecretStr(test_rsa_pem),
+        github_app_client_id="Iv1.testclientid",
+        github_app_client_secret=SecretStr("test-github-client-secret"),
         github_webhook_secret=SecretStr(WEBHOOK_SECRET),
     )
     db_app.extensions["auth_settings"] = gh_settings
@@ -128,6 +137,8 @@ def configured_app(db_app: Flask, test_rsa_pem: str, monkeypatch: pytest.MonkeyP
             app_id="987654",
             private_key_pem=SecretStr(test_rsa_pem),
             http=_RecordedGitHubHttp(),
+            client_id="Iv1.testclientid",
+            client_secret=SecretStr("test-github-client-secret"),
         ),
     )
     return db_app
@@ -145,7 +156,7 @@ def _connect_installation(client: FlaskClient) -> str:
     state = parse_qs(parsed.query)["state"][0]
 
     callback = client.get(
-        f"/settings/github/callback?installation_id=424242&setup_action=install&state={state}"
+        f"/settings/github/callback?installation_id=424242&setup_action=install&state={state}&code=valid-oauth-code"
     )
     assert callback.status_code == 303
     return callback.headers["Location"]
@@ -229,9 +240,27 @@ def test_forged_missing_expired_and_replayed_callback_state_are_rejected(
             "issued_at": int(time.time()) - STATE_TTL_SECONDS - 10,
         }
     expired = alice.get(
-        f"/settings/github/callback?installation_id=424242&setup_action=install&state={state2}"
+        f"/settings/github/callback?installation_id=424242&setup_action=install&state={state2}&code=valid-oauth-code"
     )
     assert expired.status_code == 400
+    assert db_session.scalars(select(GitHubInstallation)).all() == []
+
+    # Missing OAuth code even with valid state -> 400 and no installation created.
+    connect3 = alice.post("/settings/github/connect", data={"csrf_token": _csrf(alice)})
+    state3 = parse_qs(urlsplit(connect3.headers["Location"]).query)["state"][0]
+    missing_code = alice.get(
+        f"/settings/github/callback?installation_id=424242&setup_action=install&state={state3}"
+    )
+    assert missing_code.status_code == 400
+    assert db_session.scalars(select(GitHubInstallation)).all() == []
+
+    # Valid state + OAuth code, but installation_id is NOT in caller's /user/installations -> 403.
+    connect4 = alice.post("/settings/github/connect", data={"csrf_token": _csrf(alice)})
+    state4 = parse_qs(urlsplit(connect4.headers["Location"]).query)["state"][0]
+    unauthorized = alice.get(
+        f"/settings/github/callback?installation_id=999999&setup_action=install&state={state4}&code=valid-oauth-code"
+    )
+    assert unauthorized.status_code == 403
     assert db_session.scalars(select(GitHubInstallation)).all() == []
 
 
@@ -293,7 +322,7 @@ def test_tenant_isolation_across_every_github_endpoint(
     bob_connect = bob.post("/settings/github/connect", data={"csrf_token": bob_csrf})
     bob_state = parse_qs(urlsplit(bob_connect.headers["Location"]).query)["state"][0]
     hijack = bob.get(
-        f"/settings/github/callback?installation_id=424242&setup_action=install&state={bob_state}"
+        f"/settings/github/callback?installation_id=424242&setup_action=install&state={bob_state}&code=valid-oauth-code"
     )
     assert hijack.status_code == 409
 

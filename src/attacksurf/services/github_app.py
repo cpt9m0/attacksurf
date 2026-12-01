@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from attacksurf.domain.assets import AssetSource, AssetType
+from attacksurf.domain.assets import AssetError, AssetSource, AssetType
 from attacksurf.domain.github_app import (
     MAX_GITHUB_ACCOUNT_LENGTH,
     MAX_GITHUB_ACCOUNT_TYPE_LENGTH,
@@ -30,6 +30,7 @@ from attacksurf.domain.github_app import (
     GitHubInstallationConflict,
     GitHubInstallationNotFound,
     GitHubInstallationRevoked,
+    GitHubInstallationUnauthorized,
     ImportReposResult,
     InstallationStatus,
     InstallationView,
@@ -59,14 +60,24 @@ def complete_installation(
     *,
     org_id: UUID,
     installation_id: int,
+    oauth_code: str,
     actor_id: UUID | None,
 ) -> InstallationView:
-    """Verify `installation_id` with GitHub and bind it to `org_id`, auditing and committing.
+    """Verify caller's GitHub user access to `installation_id` via OAuth and bind it to `org_id`.
 
-    Raises `GitHubInstallationConflict` if `installation_id` is already owned by another org.
+    Exchanges the one-time OAuth `oauth_code` for an ephemeral user token (never stored),
+    verifies the authenticated GitHub user can access `installation_id` via
+    `GET /user/installations`, then verifies installation metadata and commits.
+    Raises `GitHubInstallationUnauthorized` if the caller's GitHub user cannot access the
+    installation, or `GitHubInstallationConflict` if already bound to another org.
     """
     if installation_id <= 0:
         raise GitHubAppError("Invalid GitHub installation ID.")
+    user_token = client.exchange_oauth_code(oauth_code)
+    if not client.user_has_installation(user_token, installation_id):
+        raise GitHubInstallationUnauthorized(
+            "Your GitHub account does not have access to this installation."
+        )
     meta = client.get_installation(installation_id)
     status = InstallationStatus.SUSPENDED if meta.suspended else InstallationStatus.ACTIVE
     existing = session.scalars(
@@ -171,7 +182,7 @@ def list_installation_repositories(
     for repo in repos:
         try:
             asset_value = github_repo_asset_value(repo.full_name)
-        except (GitHubAppError, ValueError):
+        except (AssetError, GitHubAppError, ValueError):
             continue
         items.append(
             SelectableRepository(
@@ -239,7 +250,12 @@ def import_repositories(
     reactivated: list[str] = []
     already_active: list[str] = []
     for repo in matched:
-        asset_value = github_repo_asset_value(repo.full_name)
+        try:
+            asset_value = github_repo_asset_value(repo.full_name)
+        except AssetError as exc:
+            raise GitHubAppError(
+                "One or more selected repositories have names that cannot be imported."
+            ) from exc
         existing = session.scalars(
             scoped(Asset, org_id).where(Asset.type == AssetType.REPO, Asset.value == asset_value)
         ).one_or_none()

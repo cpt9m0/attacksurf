@@ -210,6 +210,8 @@ class Settings(BaseSettings):
     # GitHub App integration (#90): optional private repository import and webhook verification.
     github_app_id: str | None = None
     github_app_private_key: SecretStr | None = None
+    github_app_client_id: str | None = None
+    github_app_client_secret: SecretStr | None = None
     github_webhook_secret: SecretStr | None = None
 
     _secret_key_generated: bool = PrivateAttr(default=False)
@@ -230,12 +232,17 @@ class Settings(BaseSettings):
             self._secret_key_generated = True
         return self
 
-    @field_validator("ip_asn_db_path", "sentry_environment", "sentry_release")
+    @field_validator(
+        "ip_asn_db_path",
+        "sentry_environment",
+        "sentry_release",
+        "github_app_client_id",
+    )
     @classmethod
     def _empty_optional_str(cls, value: str | None) -> str | None:
         return value.strip() or None if isinstance(value, str) else value
 
-    @field_validator("nvd_api_key", "github_webhook_secret")
+    @field_validator("nvd_api_key", "github_app_client_secret", "github_webhook_secret")
     @classmethod
     def _empty_optional_secret(cls, value: SecretStr | None) -> SecretStr | None:
         if value is None:
@@ -433,8 +440,13 @@ class Settings(BaseSettings):
 
     @property
     def github_app_configured(self) -> bool:
-        """True when both GitHub App ID and private key are configured."""
-        return self.github_app_id is not None and self.github_app_private_key is not None
+        """True when GitHub App + OAuth credentials for installation verification are set."""
+        return (
+            self.github_app_id is not None
+            and self.github_app_private_key is not None
+            and self.github_app_client_id is not None
+            and self.github_app_client_secret is not None
+        )
 
     @property
     def github_app_private_key_pem(self) -> str | None:

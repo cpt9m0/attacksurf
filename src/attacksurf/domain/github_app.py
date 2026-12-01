@@ -16,6 +16,8 @@ from attacksurf.domain.assets import normalize_repo
 GITHUB_API_HOST = "api.github.com"
 GITHUB_API_HOSTS = frozenset({GITHUB_API_HOST})
 GITHUB_API_BASE_URL = "https://api.github.com"
+GITHUB_OAUTH_HOST = "github.com"
+GITHUB_OAUTH_TOKEN_URL = "https://github.com/login/oauth/access_token"  # noqa: S105
 GITHUB_API_VERSION = "2022-11-28"
 GITHUB_APP_URL_BASE = "https://github.com/apps"
 
@@ -59,6 +61,10 @@ class GitHubInstallationNotFound(GitHubAppError):
 
 class GitHubInstallationConflict(GitHubAppError):
     """The GitHub App installation is already linked to another organization."""
+
+
+class GitHubInstallationUnauthorized(GitHubAppError):
+    """The authenticated GitHub user does not have access to the requested installation."""
 
 
 class GitHubInstallationRevoked(GitHubAppError):
@@ -106,6 +112,19 @@ class InstallationToken:
 
     def __repr__(self) -> str:
         return f"InstallationToken(token='***', expires_at={self.expires_at!r})"
+
+    def __str__(self) -> str:
+        return self.__repr__()
+
+
+@dataclass(frozen=True)
+class OAuthUserToken:
+    """Ephemeral GitHub user-to-server OAuth token used solely to verify installation ownership."""
+
+    token: str
+
+    def __repr__(self) -> str:
+        return "OAuthUserToken(token='***')"
 
     def __str__(self) -> str:
         return self.__repr__()
@@ -172,9 +191,13 @@ class ImportReposResult:
 
 
 class GitHubAppClient(Protocol):
-    """Transport seam for GitHub App API calls (`https://api.github.com` only)."""
+    """Transport seam for GitHub App API calls (`https://api.github.com` + OAuth exchange)."""
 
     def get_app(self) -> GitHubAppInfo: ...
+
+    def exchange_oauth_code(self, code: str) -> OAuthUserToken: ...
+
+    def user_has_installation(self, user_token: OAuthUserToken, installation_id: int) -> bool: ...
 
     def get_installation(self, installation_id: int) -> GitHubInstallationMeta: ...
 

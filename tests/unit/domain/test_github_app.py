@@ -13,6 +13,7 @@ from attacksurf.domain.github_app import (
     GitHubAppError,
     GitHubStateError,
     InstallationToken,
+    OAuthUserToken,
     RepoFetchCredentials,
     github_install_url,
     github_repo_asset_value,
@@ -78,12 +79,15 @@ def test_github_repo_asset_value_normalizes_and_rejects_bad_paths() -> None:
 def test_installation_token_and_credentials_mask_token_in_repr_and_str() -> None:
     secret_val = "ephemeral-secret-token-value"
     tok = InstallationToken(token=secret_val, expires_at=datetime(2026, 12, 1, 22, 0, tzinfo=UTC))
+    oauth_tok = OAuthUserToken(token=secret_val)
     creds = RepoFetchCredentials(
         token=tok, installation_id=42, full_name="acme/app", default_branch="main"
     )
 
     assert secret_val not in repr(tok)
     assert secret_val not in str(tok)
+    assert secret_val not in repr(oauth_tok)
+    assert secret_val not in str(oauth_tok)
     assert secret_val not in repr(creds)
     assert secret_val not in str(creds)
     assert "***" in repr(tok)

@@ -9,15 +9,18 @@ from sqlalchemy.orm import Session
 
 from attacksurf.domain.assets import AssetType
 from attacksurf.domain.github_app import (
+    GitHubApiError,
     GitHubAppError,
     GitHubAppInfo,
     GitHubInstallationConflict,
     GitHubInstallationMeta,
     GitHubInstallationNotFound,
     GitHubInstallationRevoked,
+    GitHubInstallationUnauthorized,
     GitHubRepository,
     InstallationStatus,
     InstallationToken,
+    OAuthUserToken,
 )
 from attacksurf.infra.db.models import Asset, AuditLog, GitHubInstallation, Org, User
 from attacksurf.infra.db.tenancy import scoped
@@ -34,6 +37,8 @@ class FakeGitHubAppClient:
         installations: dict[int, GitHubInstallationMeta] | None = None,
         repos_by_installation: dict[int, tuple[GitHubRepository, ...]] | None = None,
         revoked_installations: dict[int, bool] | None = None,
+        user_installations_by_code: dict[str, set[int]] | None = None,
+        rate_limited_installations: set[int] | None = None,
     ) -> None:
         self.app_slug = app_slug
         self.installations = installations or {
@@ -62,11 +67,24 @@ class FakeGitHubAppClient:
             )
         }
         self.revoked_installations = revoked_installations or {}
+        self.user_installations_by_code = user_installations_by_code or {
+            "valid-oauth-code": set(self.installations),
+        }
+        self.rate_limited_installations = rate_limited_installations or set()
         self.minted_calls: list[tuple[int, tuple[str, ...] | None, dict[str, str] | None]] = []
         self._counter = 0
 
     def get_app(self) -> GitHubAppInfo:
         return GitHubAppInfo(app_id=987654, slug=self.app_slug, name="attacksurf Dev")
+
+    def exchange_oauth_code(self, code: str) -> OAuthUserToken:
+        if code not in self.user_installations_by_code:
+            raise GitHubInstallationUnauthorized("Invalid OAuth code.")
+        return OAuthUserToken(token=f"user-oauth:{code}")
+
+    def user_has_installation(self, user_token: OAuthUserToken, installation_id: int) -> bool:
+        code = user_token.token.removeprefix("user-oauth:")
+        return installation_id in self.user_installations_by_code.get(code, set())
 
     def get_installation(self, installation_id: int) -> GitHubInstallationMeta:
         if installation_id in self.revoked_installations:
@@ -92,6 +110,8 @@ class FakeGitHubAppClient:
                 dict(permissions) if permissions is not None else None,
             )
         )
+        if installation_id in self.rate_limited_installations:
+            raise GitHubApiError("GitHub API rate limit exceeded. Try again later.")
         if installation_id in self.revoked_installations:
             raise GitHubInstallationRevoked(
                 "Revoked", suspended=self.revoked_installations[installation_id]
@@ -130,7 +150,12 @@ def test_complete_installation_binds_to_org_and_rejects_cross_org_hijack(
     client = FakeGitHubAppClient()
 
     view = github_app_service.complete_installation(
-        db_session, client, org_id=acme.id, installation_id=424242, actor_id=user.id
+        db_session,
+        client,
+        org_id=acme.id,
+        installation_id=424242,
+        oauth_code="valid-oauth-code",
+        actor_id=user.id,
     )
 
     assert view.installation_id == 424242
@@ -142,12 +167,36 @@ def test_complete_installation_binds_to_org_and_rejects_cross_org_hijack(
     # Another org attempting to claim the same installation_id must fail with conflict.
     with pytest.raises(GitHubInstallationConflict):
         github_app_service.complete_installation(
-            db_session, client, org_id=globex.id, installation_id=424242, actor_id=user.id
+            db_session,
+            client,
+            org_id=globex.id,
+            installation_id=424242,
+            oauth_code="valid-oauth-code",
+            actor_id=user.id,
         )
 
     # Tenant-scoped lookup hides org A's installation from org B.
     with pytest.raises(GitHubInstallationNotFound):
         github_app_service.get_installation(db_session, globex.id, view.id)
+
+
+def test_complete_installation_rejects_unlinked_installation_caller_cannot_access(
+    db_session: Session, orgs_and_user: tuple[Org, Org, User]
+) -> None:
+    acme, _, user = orgs_and_user
+    client = FakeGitHubAppClient(user_installations_by_code={"attacker-code": {999999}})
+
+    with pytest.raises(GitHubInstallationUnauthorized):
+        github_app_service.complete_installation(
+            db_session,
+            client,
+            org_id=acme.id,
+            installation_id=424242,
+            oauth_code="attacker-code",
+            actor_id=user.id,
+        )
+
+    assert github_app_service.list_installations(db_session, acme.id) == ()
 
 
 def test_import_repositories_creates_verified_repo_assets_and_rejects_unauthorized_repos(
@@ -156,7 +205,12 @@ def test_import_repositories_creates_verified_repo_assets_and_rejects_unauthoriz
     acme, globex, user = orgs_and_user
     client = FakeGitHubAppClient()
     inst = github_app_service.complete_installation(
-        db_session, client, org_id=acme.id, installation_id=424242, actor_id=user.id
+        db_session,
+        client,
+        org_id=acme.id,
+        installation_id=424242,
+        oauth_code="valid-oauth-code",
+        actor_id=user.id,
     )
 
     # Selecting a repo outside the installation's accessible list is refused (all-or-nothing).
@@ -207,7 +261,12 @@ def test_mint_repo_fetch_token_mints_scoped_ephemeral_token_per_job_and_never_st
     acme, globex, user = orgs_and_user
     client = FakeGitHubAppClient()
     inst = github_app_service.complete_installation(
-        db_session, client, org_id=acme.id, installation_id=424242, actor_id=user.id
+        db_session,
+        client,
+        org_id=acme.id,
+        installation_id=424242,
+        oauth_code="valid-oauth-code",
+        actor_id=user.id,
     )
     github_app_service.import_repositories(
         db_session,
@@ -250,7 +309,12 @@ def test_uninstall_event_and_api_404_revoke_installation_and_verification(
     acme, _, user = orgs_and_user
     client = FakeGitHubAppClient()
     inst = github_app_service.complete_installation(
-        db_session, client, org_id=acme.id, installation_id=424242, actor_id=user.id
+        db_session,
+        client,
+        org_id=acme.id,
+        installation_id=424242,
+        oauth_code="valid-oauth-code",
+        actor_id=user.id,
     )
     github_app_service.import_repositories(
         db_session,
@@ -305,7 +369,12 @@ def test_api_404_during_token_mint_marks_installation_uninstalled(
     acme, _, user = orgs_and_user
     client = FakeGitHubAppClient()
     inst = github_app_service.complete_installation(
-        db_session, client, org_id=acme.id, installation_id=424242, actor_id=user.id
+        db_session,
+        client,
+        org_id=acme.id,
+        installation_id=424242,
+        oauth_code="valid-oauth-code",
+        actor_id=user.id,
     )
     github_app_service.import_repositories(
         db_session,
@@ -319,6 +388,15 @@ def test_api_404_during_token_mint_marks_installation_uninstalled(
         scoped(Asset, acme.id).where(Asset.type == AssetType.REPO).with_only_columns(Asset.id)
     ).one()
 
+    # Rate-limit errors must NEVER mark the installation suspended.
+    client.rate_limited_installations.add(424242)
+    with pytest.raises(GitHubApiError, match="rate limit"):
+        github_app_service.mint_repo_fetch_token(
+            db_session, client, org_id=acme.id, asset_id=asset_id
+        )
+    assert db_session.get_one(GitHubInstallation, inst.id).status is InstallationStatus.ACTIVE
+    client.rate_limited_installations.clear()
+
     client.revoked_installations[424242] = False  # simulate GitHub 404 (uninstalled out-of-band)
     with pytest.raises(GitHubInstallationRevoked):
         github_app_service.mint_repo_fetch_token(
@@ -328,3 +406,52 @@ def test_api_404_during_token_mint_marks_installation_uninstalled(
     reloaded = db_session.get_one(GitHubInstallation, inst.id)
     assert reloaded.status is InstallationStatus.UNINSTALLED
     assert reloaded.uninstalled_at is not None
+
+
+def test_list_repositories_skips_dot_github_repo_without_failing_picker(
+    db_session: Session, orgs_and_user: tuple[Org, Org, User]
+) -> None:
+    acme, _, user = orgs_and_user
+    client = FakeGitHubAppClient(
+        repos_by_installation={
+            424242: (
+                GitHubRepository(
+                    repo_id=50000,
+                    full_name="acme-corp/.github",
+                    default_branch="main",
+                    private=False,
+                    archived=False,
+                ),
+                GitHubRepository(
+                    repo_id=50001,
+                    full_name="acme-corp/payments-api",
+                    default_branch="main",
+                    private=True,
+                    archived=False,
+                ),
+            )
+        }
+    )
+    inst = github_app_service.complete_installation(
+        db_session,
+        client,
+        org_id=acme.id,
+        installation_id=424242,
+        oauth_code="valid-oauth-code",
+        actor_id=user.id,
+    )
+
+    _, repos = github_app_service.list_installation_repositories(
+        db_session, client, org_id=acme.id, installation_pk=inst.id
+    )
+    assert [r.full_name for r in repos] == ["acme-corp/payments-api"]
+
+    with pytest.raises(GitHubAppError, match="cannot be imported"):
+        github_app_service.import_repositories(
+            db_session,
+            client,
+            org_id=acme.id,
+            installation_pk=inst.id,
+            selected_full_names=["acme-corp/.github"],
+            actor_id=user.id,
+        )
