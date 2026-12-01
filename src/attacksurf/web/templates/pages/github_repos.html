@@ -1,0 +1,72 @@
+{% extends "layouts/fragment.html" if is_htmx else "layouts/base.html" %}
+{% from "components/empty_state.html" import empty_state %}
+{% from "components/form.html" import csrf_field %}
+{% block title %}Import GitHub repositories{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Import repositories</h1>
+    <p class="muted">
+      GitHub account <code>{{ installation.account }}</code> ({{ installation.account_type }}).
+      Selected repositories are added as repository assets verified by this installation.
+    </p>
+  </div>
+  <a class="btn btn-secondary" href="{{ url_for('ui.settings') }}">Back to settings</a>
+</div>
+
+<section class="card" aria-labelledby="github-repos-title">
+  <div class="card-body">
+    <h2 id="github-repos-title">Accessible repositories</h2>
+  </div>
+  {%- if repositories %}
+  <form method="post" action="{{ url_for('ui.github_import_repos', installation_pk=installation.id) }}"
+        x-data="repoPicker">
+    {{ csrf_field() }}
+    <div class="table-wrap">
+      <table class="data">
+        <caption class="visually-hidden">Repositories accessible to this GitHub App installation</caption>
+        <thead>
+          <tr>
+            <th scope="col">
+              <input type="checkbox" aria-label="Select all repositories" x-ref="all" @change="toggleAll">
+            </th>
+            <th scope="col">Repository</th>
+            <th scope="col">Default branch</th>
+            <th scope="col">Visibility</th>
+            <th scope="col">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {%- for repo in repositories %}
+          <tr>
+            <td>
+              <input type="checkbox" name="repositories" value="{{ repo.full_name }}"
+                     aria-label="Select {{ repo.full_name }}" data-repo-item @change="sync">
+            </td>
+            <td><code>{{ repo.full_name }}</code></td>
+            <td><code>{{ repo.default_branch }}</code></td>
+            <td>{{ "Private" if repo.private else "Public" }}{% if repo.archived %} (archived){% endif %}</td>
+            <td>
+              {%- if repo.already_imported %}
+              <span class="pill pill-good">imported</span>
+              {%- else %}
+              <span class="pill pill-neutral">not imported</span>
+              {%- endif %}
+            </td>
+          </tr>
+          {%- endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="card-body">
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">Import selected repositories</button>
+        <span class="muted" x-text="summary"></span>
+      </div>
+    </div>
+  </form>
+  {%- else %}
+  {{ empty_state("No repositories accessible", "Grant repository access to the GitHub App installation on GitHub, then reload this page.") }}
+  {%- endif %}
+</section>
+{% endblock %}

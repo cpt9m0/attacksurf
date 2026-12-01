@@ -166,6 +166,38 @@ document.addEventListener("alpine:init", function () {
       },
     };
   });
+
+  // pages/github_repos.html: select-all checkbox and selected repository count.
+  window.Alpine.data("repoPicker", function () {
+    return {
+      selectedCount: 0,
+      init: function () {
+        this.sync();
+      },
+      get summary() {
+        if (this.selectedCount === 0) return "None selected";
+        return this.selectedCount === 1
+          ? "1 repository selected"
+          : this.selectedCount + " repositories selected";
+      },
+      toggleAll: function () {
+        var checked = Boolean(this.$refs.all && this.$refs.all.checked);
+        var items = this.$root.querySelectorAll("input[data-repo-item]");
+        for (var i = 0; i < items.length; i++) {
+          items[i].checked = checked;
+        }
+        this.sync();
+      },
+      sync: function () {
+        var items = this.$root.querySelectorAll("input[data-repo-item]");
+        var checked = this.$root.querySelectorAll("input[data-repo-item]:checked").length;
+        this.selectedCount = checked;
+        if (this.$refs.all) {
+          this.$refs.all.checked = items.length > 0 && checked === items.length;
+        }
+      },
+    };
+  });
 });
 
 // pages/_finding_results.html: bulk selection count and "select all". This is deliberately

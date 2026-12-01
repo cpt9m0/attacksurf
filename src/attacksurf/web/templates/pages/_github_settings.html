@@ -1,0 +1,62 @@
+{%- from "components/confirm.html" import confirm_dialog -%}
+{%- from "components/form.html" import csrf_field -%}
+{%- from "components/table.html" import data_table -%}
+
+<section class="card" aria-labelledby="github-settings-title">
+  <div class="card-body">
+    <h2 id="github-settings-title">GitHub App</h2>
+    <p class="muted">
+      Connect a GitHub App installation to import private or organization repositories as verified
+      repository assets. Installation tokens are minted per job and never stored.
+    </p>
+    {%- if not github_configured %}
+    <p class="field-hint">
+      GitHub App integration is not configured on this server (set <code>GITHUB_APP_ID</code> and
+      <code>GITHUB_APP_PRIVATE_KEY</code>).
+    </p>
+    {%- elif can_manage_github %}
+    <form method="post" action="{{ url_for('ui.github_connect') }}"
+          hx-post="{{ url_for('ui.github_connect') }}" hx-disabled-elt="find button">
+      {{ csrf_field() }}
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">Connect GitHub</button>
+      </div>
+    </form>
+    {%- else %}
+    <p class="muted">Only organization administrators can connect GitHub or import repositories.</p>
+    {%- endif %}
+  </div>
+  {%- if github_installations %}
+  {%- set gh_columns = [
+    ("account", "Account"),
+    ("account_type", "Type"),
+    ("status", "Status"),
+    ("actions", "Actions"),
+  ] %}
+  {% call(row, key) data_table(gh_columns, github_installations, "Connected GitHub App installations") %}
+  {%- if key == "account" %}<code>{{ row.account }}</code>
+  {%- elif key == "account_type" %}{{ row.account_type }}
+  {%- elif key == "status" %}
+    {%- if row.status.value == "active" %}<span class="pill pill-good">active</span>
+    {%- elif row.status.value == "suspended" %}<span class="pill pill-bad">suspended</span>
+    {%- else %}<span class="pill pill-neutral">uninstalled</span>
+    {%- endif %}
+  {%- elif key == "actions" %}
+    {%- if can_manage_github and row.status.value == "active" %}
+    <div class="settings-actions">
+      <a class="btn btn-secondary"
+         href="{{ url_for('ui.github_installation_repos', installation_pk=row.id) }}">Import repositories</a>
+      {{ confirm_dialog(
+        "disconnect-github-" ~ row.id,
+        "Disconnect",
+        "Disconnect GitHub installation?",
+        "This marks the GitHub App installation disconnected for your organization. Existing repository assets and findings remain.",
+        url_for("ui.github_disconnect", installation_pk=row.id),
+        "Disconnect"
+      ) }}
+    </div>
+    {%- else %}<span class="muted">—</span>{%- endif %}
+  {%- endif %}
+  {% endcall %}
+  {%- endif %}
+</section>

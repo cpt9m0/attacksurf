@@ -924,3 +924,99 @@ def test_nvd_api_key_defaults_none_and_reads_secret_from_env(
     assert isinstance(settings.nvd_api_key, SecretStr)
     assert settings.nvd_api_key.get_secret_value() == sample
     assert sample not in repr(settings)
+
+
+def _generate_test_rsa_pem() -> str:
+    from cryptography.hazmat.primitives import serialization  # noqa: PLC0415
+    from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: PLC0415
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("ascii")
+
+
+def test_github_app_settings_defaults_unset() -> None:
+    settings = make_settings()
+
+    assert settings.github_app_id is None
+    assert settings.github_app_private_key is None
+    assert settings.github_app_private_key_pem is None
+    assert settings.github_webhook_secret is None
+    assert settings.github_app_configured is False
+
+
+def test_github_app_settings_read_from_environment_and_mask_secrets(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    pem = _generate_test_rsa_pem()
+    escaped_pem = pem.replace("\n", "\\n")
+    webhook_secret = "webhook-hmac-signing-value"
+    clean_env.setenv("GITHUB_APP_ID", " 987654 ")
+    clean_env.setenv("GITHUB_APP_PRIVATE_KEY", escaped_pem)
+    clean_env.setenv("GITHUB_WEBHOOK_SECRET", f" {webhook_secret} ")
+
+    settings = settings_from_env()
+
+    assert settings.github_app_id == "987654"
+    assert isinstance(settings.github_app_private_key, SecretStr)
+    assert isinstance(settings.github_webhook_secret, SecretStr)
+    assert settings.github_app_configured is True
+    assert settings.github_app_private_key_pem == pem.strip()
+    assert settings.github_webhook_secret.get_secret_value() == webhook_secret
+    assert pem[:32] not in repr(settings)
+    assert webhook_secret not in repr(settings)
+    assert webhook_secret not in settings.model_dump_json()
+
+
+def test_github_app_whitespace_fields_treated_as_unset() -> None:
+    settings = make_settings(
+        github_app_id="  ",
+        github_app_private_key=SecretStr("   "),
+        github_webhook_secret=SecretStr("  "),
+    )
+
+    assert settings.github_app_id is None
+    assert settings.github_app_private_key is None
+    assert settings.github_webhook_secret is None
+    assert settings.github_app_configured is False
+
+
+@pytest.mark.parametrize("bad_id", ["0", "-5", "abc", "12.3", "123abc"])
+def test_github_app_id_rejects_non_positive_integers(bad_id: str) -> None:
+    with pytest.raises(ValidationError, match="GITHUB_APP_ID"):
+        make_settings(github_app_id=bad_id)
+
+
+def test_github_app_private_key_rejects_invalid_pem_without_echoing_secret(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    bad_value = "not-a-valid-pem-secret-sentinel"
+    clean_env.setenv("GITHUB_APP_PRIVATE_KEY", bad_value)
+
+    with pytest.raises(ValidationError, match="GITHUB_APP_PRIVATE_KEY") as excinfo:
+        settings_from_env()
+
+    assert bad_value not in str(excinfo.value)
+    assert "sentinel" not in str(excinfo.value)
+
+
+def test_github_app_private_key_rejects_non_rsa_key(clean_env: pytest.MonkeyPatch) -> None:
+    from cryptography.hazmat.primitives import serialization  # noqa: PLC0415
+    from cryptography.hazmat.primitives.asymmetric import ec  # noqa: PLC0415
+
+    ec_pem = (
+        ec.generate_private_key(ec.SECP256R1())
+        .private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+        .decode("ascii")
+    )
+    clean_env.setenv("GITHUB_APP_PRIVATE_KEY", ec_pem)
+
+    with pytest.raises(ValidationError, match="RSA"):
+        settings_from_env()

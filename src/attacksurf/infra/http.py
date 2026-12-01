@@ -106,6 +106,7 @@ class SafeHttpClient:
         rate_limiter: TargetRateLimiter | None = None,
         rate_limit_org_id: UUID | None = None,
         user_agent: str | None = None,
+        allow_post: bool = False,
     ) -> None:
         self._resolver = resolver
         # `None` means no allowlist was installed (a bare transport client); an installed hook
@@ -121,6 +122,7 @@ class SafeHttpClient:
         self._rate_limiter = rate_limiter
         self._rate_limit_org_id = rate_limit_org_id
         self._user_agent = user_agent
+        self._allow_post = allow_post
         self._pool: httpcore.ConnectionPool | None = None
         self._pinned_to: tuple[str, str] | None = None
         self._closed = False
@@ -163,6 +165,23 @@ class SafeHttpClient:
         """HEAD `url` without reading a body; preserves headers including Content-Length."""
         return self._send("HEAD", url, limit=0, headers=headers)
 
+    def post(
+        self,
+        url: str,
+        *,
+        limit: int,
+        body: bytes = b"",
+        headers: Mapping[str, str] | None = None,
+    ) -> HttpBody:
+        """POST `url` when explicitly enabled (`allow_post=True`); never follows redirects.
+
+        Scanner runtimes always construct clients via `with_redirect_policy`, which leaves
+        `allow_post=False`, so scanners stay strictly read-only (GET/HEAD/OPTIONS).
+        """
+        if not self._allow_post:
+            raise ScopePolicyError("Unsupported HTTP method.")
+        return self._send("POST", url, limit=limit, headers=headers, body=body)
+
     def _send(
         self,
         method: str,
@@ -170,6 +189,7 @@ class SafeHttpClient:
         *,
         limit: int,
         headers: Mapping[str, str] | None = None,
+        body: bytes = b"",
     ) -> HttpBody:
         cap = max(1, min(limit, self._max_body_bytes))
         hop_headers = _merge_request_headers(headers, user_agent=None)
@@ -178,26 +198,32 @@ class SafeHttpClient:
             raise ScopeError("The target is out of scope.")
         if self._request_allowed is not None and not self._request_allowed(method, url):
             raise ScopePolicyError("The request method or path is outside the scanner grant.")
-        for _hop in range(self._max_redirects + 1):
-            body = self._request(url, limit=cap, headers=hop_headers, method=method)
-            if body.status_code not in REDIRECT_CODES or self._max_redirects == 0:
+        max_hops = 0 if method == "POST" else self._max_redirects
+        for _hop in range(max_hops + 1):
+            if method == "POST":
+                response_body = self._execute_request(
+                    url, limit=cap, headers=hop_headers, method=method, body=body
+                )
+            else:
+                response_body = self._request(url, limit=cap, headers=hop_headers, method=method)
+            if response_body.status_code not in REDIRECT_CODES or max_hops == 0:
                 return HttpBody(
-                    body.status_code,
-                    body.content,
-                    body.truncated,
-                    body.headers,
+                    response_body.status_code,
+                    response_body.content,
+                    response_body.truncated,
+                    response_body.headers,
                     final_url=url,
                     redirect_chain=tuple(chain),
                 )
             try:
-                next_url = str(httpx.URL(url).join(body.headers.get("location", "")))
+                next_url = str(httpx.URL(url).join(response_body.headers.get("location", "")))
             except REDIRECT_ERRORS:
                 if self._stop_on_out_of_scope_redirect:
                     return HttpBody(
-                        body.status_code,
-                        body.content,
-                        body.truncated,
-                        body.headers,
+                        response_body.status_code,
+                        response_body.content,
+                        response_body.truncated,
+                        response_body.headers,
                         final_url=url,
                         redirect_chain=tuple(chain),
                     )
@@ -213,15 +239,15 @@ class SafeHttpClient:
             if not next_allowed:
                 if self._stop_on_out_of_scope_redirect:
                     return HttpBody(
-                        body.status_code,
-                        body.content,
-                        body.truncated,
-                        body.headers,
+                        response_body.status_code,
+                        response_body.content,
+                        response_body.truncated,
+                        response_body.headers,
                         final_url=url,
                         redirect_chain=tuple(chain),
                     )
                 raise ScopeError("The target is out of scope.")
-            chain.append((url, body.status_code))
+            chain.append((url, response_body.status_code))
             if _url_origin(next_url) != _url_origin(url):
                 hop_headers = {
                     k: v for k, v in hop_headers.items() if k.lower() not in _SENSITIVE_HEADER_NAMES
@@ -248,7 +274,19 @@ class SafeHttpClient:
         headers: Mapping[str, str] | None = None,
         method: str = "GET",
     ) -> HttpBody:
-        if method not in _ALLOWED_METHODS:
+        return self._execute_request(url, limit=limit, headers=headers, method=method, body=b"")
+
+    def _execute_request(
+        self,
+        url: str,
+        *,
+        limit: int,
+        headers: Mapping[str, str] | None = None,
+        method: str = "GET",
+        body: bytes = b"",
+    ) -> HttpBody:
+        allowed_methods = _ALLOWED_METHODS | {"POST"} if self._allow_post else _ALLOWED_METHODS
+        if method not in allowed_methods:
             raise ScopePolicyError("Unsupported HTTP method.")
         if self._closed:
             raise ScopeError("The client was closed.")
@@ -267,7 +305,7 @@ class SafeHttpClient:
         address = connection_address(self._resolver.resolve_name(host))
         pool = self._pool_for(host, address)
         req_headers = _merge_request_headers(headers, user_agent=self._user_agent)
-        request = httpx.Request(method, url, headers=req_headers or None)
+        request = httpx.Request(method, url, headers=req_headers or None, content=body)
         per_io_timeout = min(self._timeout, self._max_request_seconds)
         core_request = httpcore.Request(
             method=method.encode("ascii"),
@@ -278,7 +316,7 @@ class SafeHttpClient:
                 target=_target(parts),
             ),
             headers=request.headers.raw,
-            content=b"",
+            content=body,
             extensions={"timeout": {"connect": per_io_timeout, "read": per_io_timeout}},
         )
         limiter_ctx = (

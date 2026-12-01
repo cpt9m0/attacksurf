@@ -33,6 +33,7 @@ from attacksurf.domain.verification import (
 from attacksurf.services import (
     asset_views,
     finding_views,
+    github_app,
     llm_usage,
     notifications,
     org_settings,
@@ -169,6 +170,7 @@ def patch_empty_ui() -> Iterator[None]:
                 ),
             )
         )
+        stack.enter_context(patch.object(github_app, "list_installations", lambda *_a, **_kw: ()))
         yield
 
 
@@ -1378,4 +1380,5 @@ def patch_populated_ui(*, export_warning: bool = False) -> Iterator[None]:  # no
                 ),
             )
         )
+        stack.enter_context(patch.object(github_app, "list_installations", lambda *_a, **_kw: ()))
         yield

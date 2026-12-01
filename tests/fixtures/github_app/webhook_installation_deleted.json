@@ -1,0 +1,10 @@
+{
+  "action": "deleted",
+  "installation": {
+    "id": 424242,
+    "account": {
+      "login": "acme-corp",
+      "type": "Organization"
+    }
+  }
+}

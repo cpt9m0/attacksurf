@@ -1,0 +1,21 @@
+{
+  "total_count": 2,
+  "repositories": [
+    {
+      "id": 50001,
+      "name": "payments-api",
+      "full_name": "acme-corp/payments-api",
+      "private": true,
+      "archived": false,
+      "default_branch": "main"
+    },
+    {
+      "id": 50002,
+      "name": "marketing-site",
+      "full_name": "acme-corp/marketing-site",
+      "private": false,
+      "archived": false,
+      "default_branch": "master"
+    }
+  ]
+}

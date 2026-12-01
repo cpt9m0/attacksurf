@@ -47,6 +47,10 @@ x-app: &app
     ACTIVE_TARGET_RATE_LIMIT_BURST: ${ACTIVE_TARGET_RATE_LIMIT_BURST:-}
     ACTIVE_TARGET_MAX_CONCURRENCY: ${ACTIVE_TARGET_MAX_CONCURRENCY:-}
     SCANNER_CONTACT_URL: ${SCANNER_CONTACT_URL:-}
+    # GitHub App (#90): optional private repository import and webhook verification.
+    GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+    GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
+    GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
   volumes:
     - ./src:/app/src  # hot reload
     # Encrypted artifacts (ADR 0028). On the anchor, not per service: a merge replaces lists.

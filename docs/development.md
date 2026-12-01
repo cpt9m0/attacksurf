@@ -171,6 +171,47 @@ that already exist.
 is read once per worker process, no network is used, and a missing file simply leaves ASN/
 organisation details empty. Reverse DNS is always attempted for resolved addresses.
 
+### GitHub App setup (manifest flow, #90)
+
+Private and organization repositories are imported via a self-hosted GitHub App. Each attacksurf
+instance creates one GitHub App and sets three environment variables in `.env` (or
+`/etc/attacksurf/attacksurf.env` in production):
+
+| Variable | Purpose |
+|---|---|
+| `GITHUB_APP_ID` | Numeric GitHub App ID (from the App's General settings page) |
+| `GITHUB_APP_PRIVATE_KEY` | Unencrypted RSA private key PEM (`SecretStr`; single-line env values may escape newlines as `\n`) |
+| `GITHUB_WEBHOOK_SECRET` | Random shared secret (`SecretStr`) used to verify `X-Hub-Signature-256` on `POST /webhooks/github` |
+
+To register the App quickly with the [GitHub App manifest flow](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest),
+submit the following manifest JSON (replacing `https://attacksurf.example` with your `APP_BASE_URL`):
+
+```json
+{
+  "name": "attacksurf",
+  "url": "https://attacksurf.example",
+  "setup_url": "https://attacksurf.example/settings/github/callback",
+  "redirect_url": "https://attacksurf.example/settings/github/callback",
+  "hook_attributes": {
+    "url": "https://attacksurf.example/webhooks/github",
+    "active": true
+  },
+  "public": false,
+  "default_permissions": {
+    "contents": "read",
+    "metadata": "read"
+  },
+  "default_events": [
+    "installation",
+    "push"
+  ]
+}
+```
+
+You can also create the App manually under **GitHub → Settings → Developer settings → GitHub Apps → New GitHub App** with the same permissions (`Contents: Read-only`, `Metadata: Read-only`), events (`Installation`, `Push`), Setup URL (`/settings/github/callback`), and Webhook URL (`/webhooks/github`), then generate a private key and copy the App ID, private key PEM, and webhook secret into `.env`.
+
+Once configured, an organization admin opens `/settings`, clicks **Connect GitHub** (which binds a single-use `state` token to the session), installs the App on a GitHub account or organization, and selects repositories to import as `repo` assets. Installation access tokens are minted on demand per job via `services.github_app.mint_repo_fetch_token` and are never stored.
+
 ### AI provider (instance key)
 
 `LLM_PROVIDER` (`anthropic` or `openai_compat`), `LLM_MODEL`, `LLM_BASE_URL` and `LLM_API_KEY`

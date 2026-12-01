@@ -11,6 +11,8 @@ from typing import Literal, Self
 from urllib.parse import urlsplit
 
 import idna
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from pydantic import Field, PrivateAttr, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -43,6 +45,18 @@ def _decode_app_key(value: str, *, setting: str = "APP_ENCRYPTION_KEY") -> bytes
 def _parse_old_app_keys(raw: str) -> tuple[bytes, ...]:
     parts = [part.strip() for part in raw.split(",") if part.strip()]
     return tuple(_decode_app_key(part, setting="APP_ENCRYPTION_OLD_KEYS") for part in parts)
+
+
+def _normalize_github_private_key_pem(raw: str) -> str:
+    """Normalize literal `\\n` escapes and verify a valid RSA PEM private key without echoing it."""
+    normalized = raw.strip().replace("\\r\\n", "\n").replace("\\n", "\n").strip()
+    try:
+        loaded = load_pem_private_key(normalized.encode("utf-8"), password=None)
+    except (TypeError, ValueError):
+        raise ValueError("GITHUB_APP_PRIVATE_KEY must be a valid unencrypted RSA PEM key") from None
+    if not isinstance(loaded, RSAPrivateKey):
+        raise ValueError("GITHUB_APP_PRIVATE_KEY must be an RSA private key")
+    return normalized
 
 
 def _validate_http_url(value: str | None, *, setting: str) -> str | None:
@@ -193,6 +207,11 @@ class Settings(BaseSettings):
     # Vulnerability intelligence sync (#74): optional NVD API key for higher request quotas.
     nvd_api_key: SecretStr | None = None
 
+    # GitHub App integration (#90): optional private repository import and webhook verification.
+    github_app_id: str | None = None
+    github_app_private_key: SecretStr | None = None
+    github_webhook_secret: SecretStr | None = None
+
     _secret_key_generated: bool = PrivateAttr(default=False)
 
     @model_validator(mode="after")
@@ -216,15 +235,38 @@ class Settings(BaseSettings):
     def _empty_optional_str(cls, value: str | None) -> str | None:
         return value.strip() or None if isinstance(value, str) else value
 
-    @field_validator("nvd_api_key")
+    @field_validator("nvd_api_key", "github_webhook_secret")
     @classmethod
-    def _empty_nvd_api_key(cls, value: SecretStr | None) -> SecretStr | None:
+    def _empty_optional_secret(cls, value: SecretStr | None) -> SecretStr | None:
         if value is None:
             return None
         cleaned = value.get_secret_value().strip()
         if not cleaned:
             return None
         return value if cleaned == value.get_secret_value() else SecretStr(cleaned)
+
+    @field_validator("github_app_id")
+    @classmethod
+    def _validate_github_app_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if not cleaned.isascii() or not cleaned.isdigit() or int(cleaned) <= 0:
+            raise ValueError("GITHUB_APP_ID must be a positive integer")
+        return cleaned
+
+    @field_validator("github_app_private_key")
+    @classmethod
+    def _validate_github_app_private_key(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
+        raw = value.get_secret_value().strip()
+        if not raw:
+            return None
+        normalized = _normalize_github_private_key_pem(raw)
+        return value if normalized == value.get_secret_value() else SecretStr(normalized)
 
     @field_validator("sentry_dsn")
     @classmethod
@@ -388,6 +430,17 @@ class Settings(BaseSettings):
     @property
     def is_prod(self) -> bool:
         return self.env == "prod"
+
+    @property
+    def github_app_configured(self) -> bool:
+        """True when both GitHub App ID and private key are configured."""
+        return self.github_app_id is not None and self.github_app_private_key is not None
+
+    @property
+    def github_app_private_key_pem(self) -> str | None:
+        """Normalized PEM private key, or None when unset. Unwrap only when signing a JWT."""
+        key = self.github_app_private_key
+        return None if key is None else key.get_secret_value()
 
     @property
     def scanner_user_agent(self) -> str:

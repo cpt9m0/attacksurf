@@ -226,6 +226,7 @@ flowchart LR
 | `OrgSettings` | one row per org (`UniqueConstraint("org_id")`): `ai_enabled`, `provider`, `model`, `base_url`, AES-256-GCM encrypted API key (`SecretCipher`, AAD `org_id`) + `api_key_last4`, optional `monthly_token_budget`. Written by `services.org_settings` |
 | `ScanSchedule` | one recurring-scan preference per root (`UniqueConstraint("org_id", "root_asset_id")`, same-org FK): `profile` (only `dns_scheduled`), `frequency` (`daily`/`weekly`), `enabled` + `next_run_at` (a CHECK keeps them consistent), indexed for the minute tick. `services.scan_schedules.seed_schedule` inserts the registration default (`SCAN_DEFAULT_FREQUENCY`, weekly unless configured otherwise) without overwriting a restored root's saved preference; `save_schedule`/`get_schedule` are the tenant-scoped read/write use cases. Not a history table: scans keep the trigger (`schedule`) and outcome |
 | `NotificationPreference`, `NotificationDelivery` | per-user email digest settings in an org (`email_enabled`, `min_severity`; defaults `true`/`high` when absent) and at-most-once delivery records per `(org_id, scan_id, user_id)` (#28, ADR 0032) |
+| `GitHubInstallation` | tenant-scoped GitHub App installation (`org_id`, globally unique positive `installation_id`, `account`, `account_type`, `status`: `active`/`suspended`/`uninstalled`, `uninstalled_at` CHECK-matched to `uninstalled`). Never stores access tokens: tokens are minted on demand per job via `services.github_app.mint_repo_fetch_token` (#90) |
 | `VulnCve`, `VulnCpeRange`, `VulnSyncState` | **global read-only reference store (explicit exception to `org_id` / `TenantScoped`, ADR 0006)**: synced daily by `passive.vulnintel_sync` from NVD CVE 2.0, CISA KEV, and FIRST EPSS (`services` grant: `services.nvd.nist.gov`, `www.cisa.gov`, `api.first.org`); `services.vulnintel.match_product(vendor, product, version)` matches inclusive/exclusive/missing CPE bounds (#74). Uses NVD public domain data (*not endorsed or certified by the NVD*), CISA KEV (public domain), and FIRST EPSS telemetry |
 | `AuditLog` | append-only trail of security-relevant actions (`services.audit.audit()`, written in the same transaction as the change) |
 
@@ -678,7 +679,9 @@ Server-rendered Jinja templates + HTMX for partial updates (polling for job prog
 - Dashboard (`/`): open findings by severity (zero-filled), the newest open findings, the
   active asset count and each root's latest scan, all from `finding_views.get_dashboard`.
 - Settings UI (`/settings`, `POST /settings/ai`, `POST /settings/ai/clear-key`,
-  `GET/POST /settings/ai/test`): admins configure `ai_enabled`, `provider`, `model`, custom
+  `GET/POST /settings/ai/test`, `POST /settings/github/connect`, `GET /settings/github/callback`,
+  `GET/POST /settings/github/installations/<id>/repos`,
+  `POST /settings/github/installations/<id>/disconnect`): admins configure `ai_enabled`, `provider`, `model`, custom
   `base_url` (SSRF-guarded), BYO API key (never rendered back, masked as `••••last4` or
   `••••****` when under 8 chars, confirm modal on replace via `aiSettingsForm` and on remove via
   `confirm_dialog`), and optional monthly token budget (`422` inline `_ai_settings_form.html`
@@ -687,7 +690,12 @@ Server-rendered Jinja templates + HTMX for partial updates (polling for job prog
   enqueues `ai.test_connection` (`stage="ai_test"`) on the `ai` queue, returning
   `_ai_test_status.html` which polls `GET /settings/ai/test` every 2 s until completion, non-retryable
   failure, or queue stall, while persisting an `LLMUsage` row (`purpose="connection_test"`) even
-  on provider failure.
+  on provider failure. Admins also connect a GitHub App installation (#90) using a single-use
+  session-bound `state` token, list accessible repositories, import selected ones as verified
+  `repo` assets (`Asset.details["github"]`), and disconnect installations; `POST /webhooks/github`
+  (`web/webhooks.py`, HMAC-SHA256 verified) processes `installation` lifecycle events (`deleted`,
+  `suspend`, `unsuspend`). `/api/v1/github/installations` and its repository/disconnect subroutes
+  expose the same tenant-scoped services over JSON.
 - `/api/v1/assets` (session auth, writes need `X-CSRFToken`): `GET` list, `POST {"value"}` adds a
   root domain (201 / 422 / 409), `GET /<id>` detail with relations, `GET /<id>/findings`,
   `GET /<id>/scans`, `POST /<id>/archive` (admin). Errors are `{"error", "message"}`.

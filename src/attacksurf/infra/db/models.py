@@ -37,6 +37,11 @@ from attacksurf.domain.findings import (
     FindingStatus,
     Severity,
 )
+from attacksurf.domain.github_app import (
+    MAX_GITHUB_ACCOUNT_LENGTH,
+    MAX_GITHUB_ACCOUNT_TYPE_LENGTH,
+    InstallationStatus,
+)
 from attacksurf.domain.llm import KeySource, ProviderKind
 from attacksurf.domain.rules import MAX_RULE_ID_LENGTH
 from attacksurf.domain.scans import JobStatus, ScanStatus, ScanTrigger, ScheduleFrequency
@@ -515,6 +520,34 @@ class NotificationDelivery(TenantScoped, Base):
     scan_id: Mapped[UUID] = mapped_column(index=True)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     sent_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class GitHubInstallation(TenantScoped, Timestamps, Base):
+    """One organization's connected GitHub App installation (#90).
+
+    Never stores installation access tokens: tokens are minted on demand per job via
+    `services.github_app.mint_repo_fetch_token` and held in memory only.
+    """
+
+    __tablename__ = "github_installations"
+    __table_args__ = (
+        UniqueConstraint("installation_id"),
+        CheckConstraint("installation_id > 0", name="installation_id_positive"),
+        CheckConstraint(
+            "(status = 'uninstalled') = (uninstalled_at IS NOT NULL)",
+            name="uninstalled_at_matches",
+        ),
+    )
+
+    installation_id: Mapped[int] = mapped_column(BigInteger)
+    account: Mapped[str] = mapped_column(String(MAX_GITHUB_ACCOUNT_LENGTH))
+    account_type: Mapped[str] = mapped_column(String(MAX_GITHUB_ACCOUNT_TYPE_LENGTH))
+    status: Mapped[InstallationStatus] = mapped_column(
+        _str_enum(InstallationStatus, "github_installation_status"),
+        default=InstallationStatus.ACTIVE,
+        server_default=InstallationStatus.ACTIVE.value,
+    )
+    uninstalled_at: Mapped[datetime | None]
 
 
 class VulnCve(Timestamps, Base):

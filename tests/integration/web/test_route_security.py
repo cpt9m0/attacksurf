@@ -26,6 +26,7 @@ from attacksurf.domain.scans import ScanStatus, ScanTrigger
 from attacksurf.infra.db.models import (
     Asset,
     Finding,
+    GitHubInstallation,
     Membership,
     NotificationPreference,
     Org,
@@ -48,7 +49,8 @@ class RouteSpec:
     endpoint: str
     method: str
     access: str  # "public" | "member" | "admin"
-    tenant_param: str | None = None  # "asset" | "scan" | "finding" | "collection"
+    tenant_param: str | None = None  # "asset" | "scan" | "finding" | "installation" | "collection"
+    auth_mode: str = "session"  # "session" | "hmac_webhook"
 
 
 ROUTE_MATRIX: tuple[RouteSpec, ...] = (
@@ -59,6 +61,7 @@ ROUTE_MATRIX: tuple[RouteSpec, ...] = (
     RouteSpec("auth.signup", "POST", "public"),
     RouteSpec("health.healthz", "GET", "public"),
     RouteSpec("static", "GET", "public"),
+    RouteSpec("webhooks.github", "POST", "public", auth_mode="hmac_webhook"),
     # Auth / session
     RouteSpec("auth.logout", "POST", "member"),
     # UI GETs
@@ -77,6 +80,8 @@ ROUTE_MATRIX: tuple[RouteSpec, ...] = (
     RouteSpec("ui.export_findings_json", "GET", "member", "collection"),
     RouteSpec("ui.settings", "GET", "member", "collection"),
     RouteSpec("ui.ai_test_status", "GET", "member", "collection"),
+    RouteSpec("ui.github_callback", "GET", "admin"),
+    RouteSpec("ui.github_installation_repos", "GET", "admin", "installation"),
     # UI POSTs (member-accessible)
     RouteSpec("ui.add_domain", "POST", "member"),
     RouteSpec("ui.add_url", "POST", "member"),
@@ -94,6 +99,9 @@ ROUTE_MATRIX: tuple[RouteSpec, ...] = (
     RouteSpec("ui.save_ai_settings", "POST", "admin"),
     RouteSpec("ui.clear_org_ai_key", "POST", "admin"),
     RouteSpec("ui.test_ai_connection", "POST", "admin"),
+    RouteSpec("ui.github_connect", "POST", "admin"),
+    RouteSpec("ui.github_import_repos", "POST", "admin", "installation"),
+    RouteSpec("ui.github_disconnect", "POST", "admin", "installation"),
     # API v1 GETs
     RouteSpec("api_v1.list_assets", "GET", "member", "collection"),
     RouteSpec("api_v1.get_asset", "GET", "member", "asset"),
@@ -103,12 +111,16 @@ ROUTE_MATRIX: tuple[RouteSpec, ...] = (
     RouteSpec("api_v1.get_finding", "GET", "member", "finding"),
     RouteSpec("api_v1.list_scans", "GET", "member", "collection"),
     RouteSpec("api_v1.get_scan", "GET", "member", "scan"),
+    RouteSpec("api_v1.list_github_installations", "GET", "member", "collection"),
+    RouteSpec("api_v1.list_github_installation_repositories", "GET", "admin", "installation"),
     # API v1 POSTs
     RouteSpec("api_v1.add_asset", "POST", "member"),
     RouteSpec("api_v1.create_scan", "POST", "member", "scan_create"),
     RouteSpec("api_v1.change_finding_status", "POST", "member", "finding"),
     RouteSpec("api_v1.bulk_change_finding_status", "POST", "member", "finding_bulk"),
     RouteSpec("api_v1.archive_asset", "POST", "admin", "asset"),
+    RouteSpec("api_v1.import_github_installation_repositories", "POST", "admin", "installation"),
+    RouteSpec("api_v1.disconnect_github_installation", "POST", "admin", "installation"),
 )
 
 
@@ -120,6 +132,7 @@ class SeededOrg:
     sub_id: UUID
     scan_id: UUID
     finding_id: UUID
+    installation_id: UUID
 
 
 def _csrf(client: FlaskClient, path: str = "/assets") -> str:
@@ -195,6 +208,13 @@ def _seed_org(
             min_severity=Severity.MEDIUM,
         )
     )
+    installation = GitHubInstallation(
+        org_id=org_id,
+        installation_id=int.from_bytes(org_id.bytes[-6:], "big") or 1,
+        account=f"gh-{domain.split('.', maxsplit=1)[0]}",
+        account_type="Organization",
+    )
+    session.add(installation)
     session.commit()
     return client, SeededOrg(
         org_id=org_id,
@@ -203,6 +223,7 @@ def _seed_org(
         sub_id=sub.id,
         scan_id=scan.id,
         finding_id=finding.id,
+        installation_id=installation.id,
     )
 
 
@@ -213,6 +234,7 @@ def _url_for_spec(spec: RouteSpec, ids: SeededOrg) -> str:
         "auth.logout": "/logout",
         "health.healthz": "/healthz",
         "static": "/static/css/app.css",
+        "webhooks.github": "/webhooks/github",
         "ui.dashboard": "/",
         "ui.assets": "/assets",
         "ui.add_domain": "/assets",
@@ -243,6 +265,13 @@ def _url_for_spec(spec: RouteSpec, ids: SeededOrg) -> str:
         "ui.ai_test_status": "/settings/ai/test",
         "ui.test_ai_connection": "/settings/ai/test",
         "ui.save_notification_settings": "/settings/notifications",
+        "ui.github_connect": "/settings/github/connect",
+        "ui.github_callback": "/settings/github/callback",
+        "ui.github_installation_repos": (
+            f"/settings/github/installations/{ids.installation_id}/repos"
+        ),
+        "ui.github_import_repos": f"/settings/github/installations/{ids.installation_id}/repos",
+        "ui.github_disconnect": f"/settings/github/installations/{ids.installation_id}/disconnect",
         "api_v1.list_assets": "/api/v1/assets",
         "api_v1.add_asset": "/api/v1/assets",
         "api_v1.get_asset": f"/api/v1/assets/{ids.root_id}",
@@ -256,6 +285,16 @@ def _url_for_spec(spec: RouteSpec, ids: SeededOrg) -> str:
         "api_v1.list_scans": "/api/v1/scans",
         "api_v1.create_scan": "/api/v1/scans",
         "api_v1.get_scan": f"/api/v1/scans/{ids.scan_id}",
+        "api_v1.list_github_installations": "/api/v1/github/installations",
+        "api_v1.list_github_installation_repositories": (
+            f"/api/v1/github/installations/{ids.installation_id}/repositories"
+        ),
+        "api_v1.import_github_installation_repositories": (
+            f"/api/v1/github/installations/{ids.installation_id}/repositories"
+        ),
+        "api_v1.disconnect_github_installation": (
+            f"/api/v1/github/installations/{ids.installation_id}/disconnect"
+        ),
     }
     return paths[spec.endpoint]
 
@@ -271,6 +310,9 @@ def _payload_for_post(spec: RouteSpec, ids: SeededOrg, *, csrf: str | None) -> d
                 "finding_ids": [str(ids.finding_id)],
                 "status": "false_positive",
                 "comment": "audited",
+            },
+            "api_v1.import_github_installation_repositories": {
+                "repositories": ["acme/app"],
             },
         }
         return {
@@ -339,6 +381,12 @@ def test_every_mutating_route_requires_valid_csrf(db_app: Flask, db_session: Ses
         if spec.method != "POST" or spec.endpoint == "auth.logout":
             continue
         url = _url_for_spec(spec, ids)
+        if spec.auth_mode == "hmac_webhook":
+            # Signed webhook endpoints use HMAC-SHA256 instead of browser CSRF and must reject
+            # unsigned or unconfigured requests (401/503).
+            unsigned = db_app.test_client().post(url, data=b"{}", content_type="application/json")
+            assert unsigned.status_code in {401, 503}, spec
+            continue
         client = db_app.test_client() if spec.access == "public" else alice
         missing = client.post(url, **_payload_for_post(spec, ids, csrf=None))  # type: ignore[arg-type]
         invalid = client.post(url, **_payload_for_post(spec, ids, csrf="invalid-csrf-token"))  # type: ignore[arg-type]
@@ -363,7 +411,7 @@ def test_every_admin_route_rejects_member(db_app: Flask, db_session: Session) ->
         if spec.access != "admin":
             continue
         url = _url_for_spec(spec, ids)
-        kwargs = _payload_for_post(spec, ids, csrf=token)
+        kwargs = _payload_for_post(spec, ids, csrf=token) if spec.method == "POST" else {}
         response = client.open(url, method=spec.method, **kwargs)  # type: ignore[arg-type]
         assert response.status_code == 403, spec
 
@@ -404,6 +452,7 @@ def test_every_tenant_endpoint_isolates_orgs(
             assert "alice-secret.example.com" not in body, spec
             assert "Secret finding for alice-secret.example.com" not in body, spec
             assert "A9Z9" not in body, spec
+            assert "gh-alice-secret" not in body, spec
             continue
         if spec.method == "GET":
             response = bob.get(url)
