@@ -169,6 +169,11 @@ services:
   # Repository smart-HTTP fetches (#88, ADR 0017): internet egress, never on `sandbox`.
   worker-fetch:
     <<: *worker
+    # The `*worker` anchor carries the OSV snapshot for `worker-passive`; a fetch only needs the
+    # artifact store, so list volumes explicitly rather than inheriting it.
+    volumes:
+      - ./src:/app/src
+      - artifact-store:/var/lib/attacksurf/artifact-store
     command:
       ["celery", "-A", "attacksurf.workers.app", "worker", "-Q", "fetch", "-c", "2",
        "-n", "fetch@%h", "--loglevel", "INFO"]
