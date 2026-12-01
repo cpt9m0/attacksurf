@@ -221,6 +221,7 @@ class RepoDetail:
     running_scan_id: UUID | None
     has_snapshot: bool
     rescan_blocked_reason: str | None
+    findings_truncated: bool  # `MAX_FINDINGS` hid part of the list; counts still cover all
 
 
 def repo_source(value: str) -> RepoSource:
@@ -324,9 +325,17 @@ def get_repository(session: Session, org_id: UUID, repo_id: UUID) -> RepoDetail:
         (scan.id for scan in scans if scan.status in (ScanStatus.QUEUED, ScanStatus.RUNNING)), None
     )
     has_snapshot = context.has_snapshot
+    groups, truncated = _groups(
+        session,
+        org_id,
+        asset,
+        repo_value=row.value,
+        revision=row.revision,
+        active_counts=context.categories,
+    )
     return RepoDetail(
         repo=row,
-        groups=_groups(session, org_id, asset, row.value, row.revision),
+        groups=groups,
         open_findings=row.open_findings,
         scans=scans,
         manifest=_manifest(asset.details, _last_finished(scans)),
@@ -335,6 +344,7 @@ def get_repository(session: Session, org_id: UUID, repo_id: UUID) -> RepoDetail:
         rescan_blocked_reason=_rescan_blocked_reason(
             is_active=row.is_active, has_snapshot=has_snapshot
         ),
+        findings_truncated=truncated,
     )
 
 
@@ -525,8 +535,19 @@ def _snapshot_ids(session: Session, org_id: UUID, asset_ids: list[UUID]) -> set[
 
 
 def _groups(
-    session: Session, org_id: UUID, asset: Asset, repo_value: str, revision: Revision | None
-) -> tuple[FindingGroup, ...]:
+    session: Session,
+    org_id: UUID,
+    asset: Asset,
+    *,
+    repo_value: str,
+    revision: Revision | None,
+    active_counts: tuple[CategoryCount, ...],
+) -> tuple[tuple[FindingGroup, ...], bool]:
+    """Grouped findings for the page, and whether `MAX_FINDINGS` hid some of them.
+
+    `active_counts` comes from the database aggregate over *all* of the repo's findings, so the
+    per-category "N open" stays right when the display cap truncates the list below it.
+    """
     findings = session.scalars(
         scoped(Finding, org_id)
         .where(Finding.asset_id == asset.id, Finding.rule_id.like("code.%"))
@@ -538,6 +559,15 @@ def _groups(
         )
         .limit(MAX_FINDINGS)
     ).all()
+    total = (
+        session.scalar(
+            scoped(Finding, org_id)
+            .where(Finding.asset_id == asset.id, Finding.rule_id.like("code.%"))
+            .with_only_columns(func.count(Finding.id))
+        )
+        or 0
+    )
+    counts = {item.category: item.count for item in active_counts}
     locations = _locations_by_finding(session, org_id, [finding.id for finding in findings])
     grouped: dict[FindingCategory, list[RepoFinding]] = {}
     for finding in findings:
@@ -559,39 +589,52 @@ def _groups(
                 last_seen=finding.last_seen,
             )
         )
-    return tuple(
-        FindingGroup(
-            category=category,
-            label=CATEGORY_INFO[category].label,
-            description=CATEGORY_INFO[category].description,
-            active_count=sum(
-                1 for finding in grouped[category] if finding.status in ACTIVE_STATUSES
-            ),
-            findings=tuple(grouped[category]),
-        )
-        for category in CATEGORY_ORDER
-        if grouped.get(category)
+    return (
+        tuple(
+            FindingGroup(
+                category=category,
+                label=CATEGORY_INFO[category].label,
+                description=CATEGORY_INFO[category].description,
+                active_count=counts.get(category, 0),
+                findings=tuple(grouped[category]),
+            )
+            for category in CATEGORY_ORDER
+            if grouped.get(category)
+        ),
+        total > len(findings),
     )
 
 
 def _locations_by_finding(
     session: Session, org_id: UUID, finding_ids: list[UUID]
 ) -> dict[UUID, tuple[tuple[tuple[str, int, bool], ...], int]]:
-    """The newest evidence of each finding, reduced to `(path, line, test_path)` occurrences."""
+    """The newest evidence of each finding, reduced to `(path, line, test_path)` occurrences.
+
+    Each scan appends a new evidence row per finding, so the newest one is picked in the database
+    (`row_number()` per finding) instead of loading every historical payload and discarding it
+    here: a repeatedly rescanned repo would otherwise grow this query without bound.
+    """
     if not finding_ids:
         return {}
-    rows = session.execute(
+    ranked = (
         scoped(Evidence, org_id)
-        .with_only_columns(Evidence.finding_id, Evidence.data)
+        .with_only_columns(
+            Evidence.finding_id,
+            Evidence.data,
+            func.row_number()
+            .over(
+                partition_by=Evidence.finding_id,
+                order_by=(Evidence.captured_at.desc(), Evidence.id.desc()),
+            )
+            .label("rank"),
+        )
         .where(Evidence.finding_id.in_(finding_ids))
-        .order_by(Evidence.captured_at.desc(), Evidence.id.desc())
+        .subquery()
+    )
+    rows = session.execute(
+        select(ranked.c.finding_id, ranked.c.data).where(ranked.c.rank == 1)
     ).all()
-    result: dict[UUID, tuple[tuple[tuple[str, int, bool], ...], int]] = {}
-    for finding_id, data in rows:
-        if finding_id in result:
-            continue  # only the newest record per finding
-        result[finding_id] = _occurrences(data)
-    return result
+    return {finding_id: _occurrences(data) for finding_id, data in rows}
 
 
 def _occurrences(data: Any) -> tuple[tuple[tuple[str, int, bool], ...], int]:

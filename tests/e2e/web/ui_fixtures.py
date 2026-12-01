@@ -873,6 +873,7 @@ def patch_populated_ui(*, export_warning: bool = False) -> Iterator[None]:  # no
         running_scan_id=None,
         has_snapshot=True,
         rescan_blocked_reason=None,
+        findings_truncated=False,
     )
 
     asset_scan_rows = (

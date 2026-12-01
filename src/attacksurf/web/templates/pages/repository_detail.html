@@ -151,14 +151,23 @@
 
 {%- if detail.groups %}
 {%- for group in detail.groups %}{{ finding_group(group) }}{% endfor %}
+{%- if detail.findings_truncated %}
+<p class="muted">Showing the highest-severity findings. <a href="{{ url_for('ui.findings', asset=repo.value) }}">Open
+  the findings table</a> for the complete list.</p>
+{%- endif %}
 {%- else %}
 <section class="card">
-  {%- if repo.last_scan_id %}
+  {%- if not repo.last_scan_id %}
+  {{ empty_state("This repository hasn't been scanned yet", "Its scan is queued; findings appear here once the
+  analysis worker finishes.") }}
+  {%- elif repo.last_scan_status in ("queued", "running") %}
+  {{ empty_state("The first analysis is still running", "Findings appear here when the scan finishes.") }}
+  {%- elif repo.last_scan_status == "completed" %}
   {{ empty_state("No code findings yet", "This repository was scanned and no hardcoded secret, vulnerable
   dependency or risky code pattern was found. Rescan after changing the code.") }}
   {%- else %}
-  {{ empty_state("This repository hasn't been scanned yet", "Its scan is queued; findings appear here once the
-  analysis worker finishes.") }}
+  {{ empty_state("The last scan did not finish", "No findings were recorded because the analysis failed or was
+  cancelled. Rescan the repository to try again.") }}
   {%- endif %}
 </section>
 {%- endif %}

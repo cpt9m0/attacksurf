@@ -114,6 +114,9 @@ def start_repo_rescan(
     running), `ScanRateLimited`, `ScanError` (archived or no snapshot) and `ScanNotQueued`
     (the broker refused; the scan is already marked failed).
     """
+    # Same lock order as `services.artifacts.store_artifact` (org, then the asset row): taking the
+    # asset lock first here deadlocks with an upload of another snapshot for the same repo.
+    session.execute(select(Org.id).where(Org.id == org_id).with_for_update())
     asset = session.scalars(
         scoped(Asset, org_id).where(Asset.id == asset_id).with_for_update(),
         execution_options={"populate_existing": True},  # a committed archive must not be missed
@@ -122,12 +125,16 @@ def start_repo_rescan(
         raise AssetNotFound("Repository not found.")
     if not asset.is_active:
         raise ScanError("Archived repositories are not scanned.")
+    # Two uploads of the same filename legitimately leave two active scans, so pick one rather
+    # than demanding uniqueness (`one_or_none` would raise `MultipleResultsFound`).
     active = session.scalars(
-        scoped(Scan, org_id).where(
+        scoped(Scan, org_id)
+        .where(
             Scan.root_asset_id == asset.id,
             Scan.status.in_(_ACTIVE),
         )
-    ).one_or_none()
+        .order_by(Scan.created_at, Scan.id)
+    ).first()
     if active is not None:
         raise ScanAlreadyActive(active.id)
     artifact = session.scalars(
@@ -138,7 +145,6 @@ def start_repo_rescan(
     if artifact is None:
         raise ScanError("No stored snapshot to rescan; upload the archive again.")
     if max_starts_per_hour is not None:
-        session.execute(select(Org.id).where(Org.id == org_id).with_for_update())
         recent = (
             session.scalar(
                 scoped(Scan, org_id)
