@@ -38,6 +38,7 @@ from attacksurf.workers import runtime
 TASK_MODULES = (
     "attacksurf.workers.tasks.ai",
     "attacksurf.workers.tasks.analysis",
+    "attacksurf.workers.tasks.fetch",
     "attacksurf.workers.tasks.notifications",
     "attacksurf.workers.tasks.system",
     "attacksurf.workers.tasks.pipeline",

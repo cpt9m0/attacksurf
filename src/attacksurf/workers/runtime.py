@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from attacksurf.config import Settings, get_settings
 from attacksurf.domain.artifacts import ArtifactPolicy, ArtifactStore
 from attacksurf.domain.cache import ScanCache
+from attacksurf.domain.git_fetch import RepoFetcher, RepoFetchGate
 from attacksurf.domain.net import IpIntel, TargetRateLimiter, TxtLookup
 from attacksurf.domain.notifications import EmailSender
 from attacksurf.domain.sandbox import SandboxRunner, UnconfiguredSandboxRunner
@@ -20,6 +21,7 @@ from attacksurf.infra.crypto import EnvelopeCipher, HmacSecretHasher
 from attacksurf.infra.db.session import create_db_engine, create_session_factory
 from attacksurf.infra.dns import DnsPythonResolver
 from attacksurf.infra.email import SmtpEmailSender
+from attacksurf.infra.git_fetcher import DulwichGitFetcher
 from attacksurf.infra.http import SafeHttpClient
 from attacksurf.infra.ip_intel import Ip2AsnLookup
 from attacksurf.infra.osv import OsvHttpDownloader, build_osv_downloader
@@ -193,3 +195,20 @@ def vulnintel_http_client() -> SafeHttpClient:
 def osv_http_client() -> OsvHttpDownloader:
     """Run-scoped streaming downloader allowlisted only to the OSV public bucket host."""
     return build_osv_downloader(dns_resolver(), user_agent=settings().scanner_user_agent)
+
+
+def repo_fetch_gate() -> RepoFetchGate:
+    """ScopeGuard for `worker-fetch`: internet egress to allowlisted forges, never the sandbox."""
+    current = settings()
+    return ScopeGuard(
+        dns=dns_resolver(),
+        http=http_client(),
+        ownership=DbOwnershipChecker(session_factory()),
+        sandbox=UnconfiguredSandboxRunner(),
+        user_agent=current.scanner_user_agent,
+    )
+
+
+def repo_fetcher() -> RepoFetcher:
+    """Dulwich smart-HTTP fetcher bounded by `ARTIFACT_MAX_BYTES` (ADR 0017)."""
+    return DulwichGitFetcher(max_body_bytes=settings().artifact_max_bytes)

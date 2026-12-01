@@ -27,6 +27,7 @@ FORBIDDEN = {
     "dns.asyncresolver",
     "aiohttp",
     "urllib3",
+    "dulwich",
     # LLM SDKs are network clients too, and scanners detect; only `ai/` talks to an LLM.
     "anthropic",
     "openai",

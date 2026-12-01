@@ -14,6 +14,12 @@ import idna
 from pydantic import Field, PrivateAttr, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from attacksurf.domain.git_fetch import (
+    DEFAULT_REPO_FETCH_TIMEOUT_SECONDS,
+    DEFAULT_REPO_HISTORY_DEPTH,
+    MAX_REPO_FETCH_TIMEOUT_SECONDS,
+    MAX_REPO_HISTORY_DEPTH,
+)
 from attacksurf.domain.llm import ProviderKind
 from attacksurf.domain.scans import ScanScheduleDefault
 from attacksurf.domain.scope import is_blocked_address
@@ -195,6 +201,14 @@ class Settings(BaseSettings):
     # Offline OSV vulnerability database volume root (#93, ADR 0018): writable by worker-passive,
     # mounted read-only at /data/osv inside the osv-scanner sandbox.
     osv_db_root: str = "/var/lib/attacksurf/osv"
+
+    # Public/authenticated repository fetches (#88, ADR 0017): shallow depth and wall-clock timeout.
+    repo_history_depth: int = Field(
+        default=DEFAULT_REPO_HISTORY_DEPTH, ge=1, le=MAX_REPO_HISTORY_DEPTH
+    )
+    repo_fetch_timeout: int = Field(
+        default=DEFAULT_REPO_FETCH_TIMEOUT_SECONDS, ge=1, le=MAX_REPO_FETCH_TIMEOUT_SECONDS
+    )
 
     _secret_key_generated: bool = PrivateAttr(default=False)
 

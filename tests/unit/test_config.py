@@ -942,3 +942,31 @@ def test_osv_db_root_default_and_validation(clean_env: pytest.MonkeyPatch) -> No
             sandbox_artifact_root="/srv/run",
             osv_db_root="/srv/data/osv",
         )
+
+
+def test_repo_fetch_settings_defaults_and_env(clean_env: pytest.MonkeyPatch) -> None:
+    defaults = make_settings()
+    assert defaults.repo_history_depth == 50
+    assert defaults.repo_fetch_timeout == 180
+
+    clean_env.setenv("REPO_HISTORY_DEPTH", "25")
+    clean_env.setenv("REPO_FETCH_TIMEOUT", "120")
+    loaded = settings_from_env()
+    assert loaded.repo_history_depth == 25
+    assert loaded.repo_fetch_timeout == 120
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("repo_history_depth", 0),
+        ("repo_history_depth", -5),
+        ("repo_history_depth", 501),
+        ("repo_fetch_timeout", 0),
+        ("repo_fetch_timeout", -1),
+        ("repo_fetch_timeout", 271),
+    ],
+)
+def test_repo_fetch_settings_reject_out_of_range(field: str, value: int) -> None:
+    with pytest.raises(ValidationError):
+        make_settings(**{field: value})
