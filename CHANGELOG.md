@@ -15,6 +15,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   verified with unit and real-container `sandbox_runtime` tests.
 
 ### Added
+- ADR 0037 (`#98`): decided how code- and binary-derived content may reach LLM providers — a
+  per-org `ai_code_snippets` opt-in (default off, admin-only, audited), snippet caps (≤10 lines /
+  2,000 chars each, ≤5 per finding, ≤40,000 chars per call), a mandatory `ai/redaction.py` pass
+  (secret patterns, `key = value`, entropy ≥3.5 bits/char, home paths; ambiguous tokens drop the
+  snippet), binary metadata and findings only (never bytes or disassembly), the `triage/v3` prompt
+  contract, and the `llm_usage` counters + `ai.code_snippets_sent` audit row that record what was
+  sent without storing content. Updated "Data sent to LLM providers" in `docs/security.md` and the
+  AI layer in `docs/architecture.md`.
 - Codebase hardcoded secret scanning (`#212`): added repo-root sandbox image builds with allow-list
   `Dockerfile.dockerignore` files and local `.sandbox/images.lock` support, the stdlib-only
   `sandbox_tools/secrets.py` wrapper, the digest/SHA-256-pinned `gitleaks` analyzer image (v8.30.1,
