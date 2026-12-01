@@ -30,6 +30,7 @@ JOB = UUID("00000000-0000-7000-8000-000000000002")
         ("ai.triage", "ai"),
         ("active.axfr", "active"),
         ("analysis.code_scan", "analysis"),
+        ("fetch.repository", "fetch"),
     ],
 )
 def test_task_name_prefix_is_the_queue(task_name: str, queue: str) -> None:
@@ -39,6 +40,7 @@ def test_task_name_prefix_is_the_queue(task_name: str, queue: str) -> None:
 def test_active_and_analysis_queues_are_consumed_and_nothing_stays_reserved() -> None:
     assert "active" in QUEUES
     assert "analysis" in QUEUES
+    assert "fetch" in QUEUES
     assert RESERVED_QUEUES == ()
 
 
@@ -80,7 +82,9 @@ def test_every_registered_task_routes_to_a_known_queue() -> None:
 
     assert "passive.ping" in names
     assert "active.scan" in names
+    assert "fetch.repository" in names
     assert worker_app.amqp.router.route({}, "active.scan")["queue"].name == "active"
+    assert worker_app.amqp.router.route({}, "fetch.repository")["queue"].name == "fetch"
     for name in names:
         assert worker_app.amqp.router.route({}, name)["queue"].name in QUEUES
 
