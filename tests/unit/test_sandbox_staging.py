@@ -83,13 +83,14 @@ def test_root_writable_by_group_or_others_is_refused(tmp_path: Path, mode: int) 
         ensure_staging_root(root)
 
 
-def test_root_only_its_owner_can_enter_is_refused(tmp_path: Path) -> None:
+def test_root_only_its_owner_can_enter_is_accepted(tmp_path: Path) -> None:
+    # pytest's tmp dirs and `umask 077` produce a 0700 root; Docker traverses it as root, and the
+    # sandbox only ever sees the bind-mounted artifact directory inside it.
     root = tmp_path / "artifacts"
     root.mkdir()
     root.chmod(0o700)
 
-    with pytest.raises(UnsafeStagingRoot, match="not traversable"):
-        ensure_staging_root(root)
+    assert ensure_staging_root(root) == root
 
 
 def test_regular_file_instead_of_a_root_is_refused(tmp_path: Path) -> None:
@@ -106,3 +107,48 @@ def test_root_under_a_regular_file_is_refused(tmp_path: Path) -> None:
 
     with pytest.raises(UnsafeStagingRoot, match="cannot be inspected"):
         ensure_staging_root(parent / "artifacts")
+
+
+def test_root_that_cannot_be_created_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "artifacts"
+    real_mkdir = os.mkdir
+
+    def denied(path: object, mode: int = 0o777, **kwargs: object) -> None:
+        if Path(str(path)) == root:
+            raise PermissionError("denied")
+        real_mkdir(path, mode, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "mkdir", denied)
+
+    with pytest.raises(UnsafeStagingRoot, match="cannot be created"):
+        ensure_staging_root(root)
+
+
+def test_a_root_created_by_another_account_mid_creation_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lstat/`mkdir` gap is a race: the entry that appears is refused, never chmod'ed.
+
+    Regression for a review finding: `mkdir(exist_ok=True)` accepted the planted symlink and the
+    following `chmod` changed the target directory's mode with the service's privileges.
+    """
+    root = tmp_path / "artifacts"
+    target = tmp_path / "private"
+    target.mkdir(mode=0o700)
+    real_mkdir = os.mkdir
+
+    def racing_mkdir(path: object, mode: int = 0o777, **kwargs: object) -> None:
+        if Path(str(path)) == root:
+            root.symlink_to(target)
+            raise FileExistsError("created meanwhile")
+        real_mkdir(path, mode, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "mkdir", racing_mkdir)
+
+    with pytest.raises(UnsafeStagingRoot, match="changed while it was created"):
+        ensure_staging_root(root)
+
+    monkeypatch.undo()
+    assert stat.S_IMODE(target.stat().st_mode) == 0o700
