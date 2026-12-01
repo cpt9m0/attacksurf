@@ -620,10 +620,13 @@ Server-rendered Jinja templates + HTMX for partial updates (polling for job prog
   + `gitleaks dir`), computes per-org keyed secret hashes (`HmacSecretHasher`) while leaving raw
   secrets inside the sandbox, persists `Asset.details["secrets_scan"]` and `code.secrets.*`
   findings atomically, unstages in `finally`, and deletes the artifact on success when
-  `ARTIFACT_RETENTION_HOURS=0` (#212, ADR 0035). Code findings and scans stay excluded from AI
-  triage/summaries until #98/#99/#100. Three commits (asset, artifact, scan + audit + workflow): an
-  upload that fails in storage leaves its (possibly empty) asset, because deleting it could remove a
-  concurrent upload of the same name; an enqueue failure fails the scan, deletes the artifact and
+  `ARTIFACT_RETENTION_HOURS=0` (#212, ADR 0035). The wrapper labels `.gitleaksignore` matches
+  without dropping them; the worker stores their count in `Scan.stats["secrets_scan"]` and keeps
+  repository suppression separate from `FindingStatus` (#217, ADR 0038). Code findings and scans
+  stay excluded from AI triage/summaries until #98/#99/#100. Three commits (asset, artifact,
+  scan + audit + workflow): an upload that fails in storage leaves its (possibly empty) asset,
+  because deleting it could remove a concurrent upload of the same name; an enqueue failure
+  fails the scan, deletes the artifact and
   raises `ScanNotQueued` (503). The store-artifact, scan, audit and workflow part is
   `services.uploads.store_and_queue_analysis`, shared with the binary upload.
 - `POST /assets/upload-binary` → `services.binaries.upload_binary` (#101): gates on the leading

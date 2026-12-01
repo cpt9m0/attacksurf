@@ -96,11 +96,17 @@ class RawFinding(OutputModel):
     severity: Severity | None = None
     remediation_context: dict[str, str] = Field(default_factory=dict, max_length=20)
     evidence: tuple[RawEvidence, ...] = Field(default=(), max_length=10)
+    # The source itself declares this result ignored (a repository's `.gitleaksignore`, #217).
+    # Not a user decision: stored and shown as suppressed with the reason, never dropped.
+    suppressed: bool = False
+    suppression_reason: str | None = Field(default=None, max_length=64)
 
     @model_validator(mode="after")
     def validate_rule(self) -> Self:
         if not is_valid_rule_id(self.rule_id):
             raise ValueError("invalid rule id")
+        if self.suppressed != (self.suppression_reason is not None):
+            raise ValueError("a suppressed finding needs exactly one reason")
         return self
 
 

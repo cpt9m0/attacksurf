@@ -76,6 +76,10 @@ See the full [Responsible Use Policy and Terms](responsible-use.md). In short:
 
 ## Scanner execution boundary
 
+Repository `.gitleaksignore` is untrusted input (#217, ADR 0038). It never configures gitleaks:
+the sandbox labels matches after detection, including them in the redacted output with a fixed
+reason and a count. An over-limit ignore file is not applied and the scan view warns about it.
+
 Scanners never touch the network directly. Every run passes `ScopeGuard` first
 (`infra/scope_guard.py`, ADR 0013): the target is validated, ownership is required for active
 checks, and the plugin receives only DNS/HTTP adapters bounded by its frozen `ScannerGrant`

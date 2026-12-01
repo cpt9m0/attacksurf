@@ -144,7 +144,8 @@ def test_scan_archive_runs_gitleaks_with_fixed_flags_and_redacts_secrets(
     )
 
     assert code == secret_wrapper.EXIT_OK
-    assert payload["version"] == 1
+    assert payload["version"] == 2
+    assert payload["suppressed"] == 0
     assert payload["status"] == "ok"
     assert payload["extraction"] == {
         "format": "tar",
@@ -160,6 +161,8 @@ def test_scan_archive_runs_gitleaks_with_fixed_flags_and_redacts_secrets(
             "line": 1,
             "preview": "FAKE…9876",
             "sha256": hashlib.sha256(secret_val.encode()).hexdigest(),
+            "suppressed": False,
+            "suppression_reason": None,
         },
         {
             "rule": "slack-access-token",
@@ -167,6 +170,8 @@ def test_scan_archive_runs_gitleaks_with_fixed_flags_and_redacts_secrets(
             "line": 42,
             "preview": "…76",
             "sha256": hashlib.sha256(short_secret.encode()).hexdigest(),
+            "suppressed": False,
+            "suppression_reason": None,
         },
     ]
     serialized = json.dumps(payload)
@@ -181,6 +186,107 @@ def test_scan_archive_runs_gitleaks_with_fixed_flags_and_redacts_secrets(
     assert inv["args"][inv["args"].index("--gitleaks-ignore-path") + 1] == str(ignore)
     assert not (scratch / "src").exists()
     assert not (scratch / "report.json").exists()
+
+
+@pytest.mark.parametrize("prefix", ["", "abc1234:", "./"])
+def test_scan_archive_retains_ignored_match_and_unignored_sibling(
+    tmp_path: Path, prefix: str
+) -> None:
+    artifact = tmp_path / "artifact"
+    artifact.write_bytes(
+        make_zip([(".gitleaksignore", f"# reason\n{prefix}.env:generic-api-key:1\n".encode())])
+    )
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    fake_bin = _write_fake_gitleaks(
+        tmp_path,
+        report_payload=[
+            {
+                "RuleID": "generic-api-key",
+                "File": "tree/.env",
+                "StartLine": 1,
+                "Secret": "fake-one",
+            },
+            {
+                "RuleID": "generic-api-key",
+                "File": "tree/.env",
+                "StartLine": 2,
+                "Secret": "fake-two",
+            },
+        ],
+    )
+    code, payload = secret_wrapper.scan_archive(
+        artifact,
+        scratch_dir=scratch,
+        gitleaks_bin=fake_bin,
+        config_path=tmp_path / "cfg",
+        ignore_path=tmp_path / "ign",
+    )
+    assert code == secret_wrapper.EXIT_OK
+    assert payload["suppressed"] == 1
+    assert [(f["suppressed"], f["suppression_reason"]) for f in payload["findings"]] == [
+        (True, "gitleaksignore"),
+        (False, None),
+    ]
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [b"x" * 65, b"a.py:generic-api-key:1\nb.py:generic-api-key:1\n"],
+    ids=["bytes", "entries"],
+)
+def test_scan_archive_ignores_entire_over_limit_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, contents: bytes
+) -> None:
+    monkeypatch.setattr(secret_wrapper, "MAX_IGNORE_BYTES", 64)
+    monkeypatch.setattr(secret_wrapper, "MAX_IGNORE_ENTRIES", 1)
+    artifact = tmp_path / "artifact"
+    artifact.write_bytes(make_zip([(".gitleaksignore", contents)]))
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    fake_bin = _write_fake_gitleaks(
+        tmp_path,
+        report_payload=[
+            {
+                "RuleID": "generic-api-key",
+                "File": "tree/a.py",
+                "StartLine": 1,
+                "Secret": "fake-one",
+            },
+        ],
+    )
+    code, payload = secret_wrapper.scan_archive(
+        artifact,
+        scratch_dir=scratch,
+        gitleaks_bin=fake_bin,
+        config_path=tmp_path / "cfg",
+        ignore_path=tmp_path / "ign",
+    )
+    assert code == secret_wrapper.EXIT_OK
+    assert payload["ignore_file_ignored"] is True
+    assert payload["suppressed"] == 0
+    assert payload["findings"][0]["suppressed"] is False
+
+
+@pytest.mark.parametrize("symlink", [False, True])
+def test_read_ignore_entries_does_not_follow_symlinks_or_require_a_file(
+    tmp_path: Path, symlink: bool
+) -> None:
+    if symlink:
+        target = tmp_path / "outside"
+        target.write_text("app.py:generic-api-key:1\n")
+        (tmp_path / ".gitleaksignore").symlink_to(target)
+    assert secret_wrapper.read_ignore_entries(tmp_path) == (frozenset(), False)
+
+
+def test_read_ignore_entries_skips_malformed_line_numbers(tmp_path: Path) -> None:
+    (tmp_path / ".gitleaksignore").write_text(
+        "a.py:generic-api-key:²\nb.py:generic-api-key:" + "9" * 5000 + "\nc.py:generic-api-key:7\n"
+    )
+    assert secret_wrapper.read_ignore_entries(tmp_path) == (
+        frozenset({"c.py:generic-api-key:7"}),
+        False,
+    )
 
 
 def test_scan_archive_handles_missing_or_empty_report_as_clean(tmp_path: Path) -> None:
@@ -215,7 +321,7 @@ def test_scan_archive_rejects_bad_archive(tmp_path: Path) -> None:
     )
 
     assert code == secret_wrapper.EXIT_REJECTED
-    assert payload == {"version": 1, "status": "rejected", "reason": "unknown_format"}
+    assert payload == {"version": 2, "status": "rejected", "reason": "unknown_format"}
 
 
 def test_scan_archive_rejects_over_1000_findings(tmp_path: Path) -> None:
@@ -239,7 +345,7 @@ def test_scan_archive_rejects_over_1000_findings(tmp_path: Path) -> None:
     )
 
     assert code == secret_wrapper.EXIT_REJECTED
-    assert payload == {"version": 1, "status": "rejected", "reason": "too_many_findings"}
+    assert payload == {"version": 2, "status": "rejected", "reason": "too_many_findings"}
 
 
 def test_scan_archive_rejects_output_over_1mib(
@@ -267,7 +373,7 @@ def test_scan_archive_rejects_output_over_1mib(
     )
 
     assert code == secret_wrapper.EXIT_REJECTED
-    assert payload == {"version": 1, "status": "rejected", "reason": "output_too_large"}
+    assert payload == {"version": 2, "status": "rejected", "reason": "output_too_large"}
 
 
 def test_scan_archive_errors_on_nonzero_exit_and_malformed_report(tmp_path: Path) -> None:
@@ -281,14 +387,14 @@ def test_scan_archive_errors_on_nonzero_exit_and_malformed_report(tmp_path: Path
         artifact, scratch_dir=scratch, gitleaks_bin=bad_exit
     )
     assert code == secret_wrapper.EXIT_ERROR
-    assert payload == {"version": 1, "status": "error", "reason": "tool_failed"}
+    assert payload == {"version": 2, "status": "error", "reason": "tool_failed"}
 
     bad_json = _write_fake_gitleaks(tmp_path, raw_report_text="{not-json")
     code2, payload2 = secret_wrapper.scan_archive(
         artifact, scratch_dir=scratch, gitleaks_bin=bad_json
     )
     assert code2 == secret_wrapper.EXIT_ERROR
-    assert payload2 == {"version": 1, "status": "error", "reason": "invalid_report"}
+    assert payload2 == {"version": 2, "status": "error", "reason": "invalid_report"}
 
     bad_rule = _write_fake_gitleaks(
         tmp_path,
@@ -300,7 +406,7 @@ def test_scan_archive_errors_on_nonzero_exit_and_malformed_report(tmp_path: Path
         artifact, scratch_dir=scratch, gitleaks_bin=bad_rule
     )
     assert code3 == secret_wrapper.EXIT_ERROR
-    assert payload3 == {"version": 1, "status": "error", "reason": "invalid_report"}
+    assert payload3 == {"version": 2, "status": "error", "reason": "invalid_report"}
 
 
 def test_scan_archive_errors_on_missing_artifact(tmp_path: Path) -> None:
@@ -313,7 +419,7 @@ def test_scan_archive_errors_on_missing_artifact(tmp_path: Path) -> None:
     )
 
     assert code == secret_wrapper.EXIT_ERROR
-    assert payload == {"version": 1, "status": "error", "reason": "io_error"}
+    assert payload == {"version": 2, "status": "error", "reason": "io_error"}
 
 
 def test_cli_main_prints_one_json_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

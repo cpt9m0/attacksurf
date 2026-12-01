@@ -142,6 +142,16 @@ def test_only_active_findings_are_sent(
     assert bool(_rules(db_session, scan, scan.root_asset_id)) is sent
 
 
+def test_source_suppressed_findings_are_not_selected_for_triage(db_session: Session) -> None:
+    scan = make_scan(db_session)
+    finding = _observed(db_session, scan, scan.root_asset_id, rule_id="dns.caa.missing")
+    finding.suppressed = True
+    finding.suppression_reason = "gitleaksignore"
+    assert _assets(db_session, scan) == []
+    _observed(db_session, scan, scan.root_asset_id, rule_id="dns.email.spf_missing")
+    assert _rules(db_session, scan, scan.root_asset_id) == ["dns.email.spf_missing"]
+
+
 @pytest.mark.parametrize("include_info", [False, True])
 def test_info_findings_are_sent_only_when_included(db_session: Session, include_info: bool) -> None:
     scan = make_scan(db_session)

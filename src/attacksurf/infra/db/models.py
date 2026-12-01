@@ -345,6 +345,9 @@ class Finding(TenantScoped, Timestamps, Base):
         _same_org_fk_set_null("last_seen_scan_id", "scans"),
         CheckConstraint("last_seen >= first_seen", name="last_seen_after_first_seen"),
         CheckConstraint("(status = 'fixed') = (fixed_at IS NOT NULL)", name="fixed_at_matches"),
+        CheckConstraint(
+            "(suppressed) = (suppression_reason IS NOT NULL)", name="suppression_reason_matches"
+        ),
     )
 
     asset_id: Mapped[UUID] = mapped_column(index=True)
@@ -367,6 +370,11 @@ class Finding(TenantScoped, Timestamps, Base):
     status: Mapped[FindingStatus] = mapped_column(
         _str_enum(FindingStatus, "finding_status"), server_default=FindingStatus.OPEN.value
     )
+    # The source itself declares this result ignored (a repository's `.gitleaksignore`, #217).
+    # Distinct from the user's `accepted_risk`/`false_positive` status: it stays visible with its
+    # reason and the user can still act on it.
+    suppressed: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    suppression_reason: Mapped[str | None] = mapped_column(String(64))
     first_seen: Mapped[datetime]
     last_seen: Mapped[datetime]
     # The fixing scan's start (ADR 0027), not wall-clock time: it orders fixes against scans.
@@ -397,6 +405,7 @@ class FindingObservation(TenantScoped, Base):
     finding_id: Mapped[UUID] = mapped_column(index=True)
     severity: Mapped[Severity] = mapped_column(_str_enum(Severity, "severity"))
     regressed: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    suppressed: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
 
 
 class Evidence(TenantScoped, Base):

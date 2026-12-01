@@ -125,6 +125,8 @@ class ScanDetail:
     can_cancel: bool
     diff: DiffSummary | None
     jobs_truncated: bool = False
+    secrets_suppressed: int | None = None
+    secrets_ignore_file_ignored: bool = False
 
 
 def list_scans(session: Session, org_id: UUID, flt: ScanFilter, page: int = 1) -> ScanPage:
@@ -260,6 +262,8 @@ def get_scan_detail(session: Session, org_id: UUID, scan_id: UUID) -> ScanDetail
         )
         for job, asset_value in job_rows
     )
+    secrets_scan = (scan.stats or {}).get("secrets_scan")
+    suppressed = secrets_scan.get("suppressed") if isinstance(secrets_scan, dict) else None
     return ScanDetail(
         scan=_scan_row(scan, root_value or "", finished, jobs_total),
         jobs=jobs,
@@ -269,6 +273,10 @@ def get_scan_detail(session: Session, org_id: UUID, scan_id: UUID) -> ScanDetail
         can_cancel=scan.status not in TERMINAL,
         diff=parse_diff(scan.stats),
         jobs_truncated=jobs_truncated,
+        secrets_suppressed=suppressed if type(suppressed) is int and suppressed >= 0 else None,
+        secrets_ignore_file_ignored=(
+            isinstance(secrets_scan, dict) and secrets_scan.get("ignore_file_ignored") is True
+        ),
     )
 
 
