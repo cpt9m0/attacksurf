@@ -22,6 +22,7 @@ from attacksurf.sandbox_launcher.catalog import CATALOG, FIXTURE_SPECS, Analyzer
 from attacksurf.sandbox_launcher.proxy import ProxyClient, ProxyError
 from attacksurf.sandbox_launcher.runner import run_sandbox
 from attacksurf.sandbox_launcher.server import make_server
+from attacksurf.sandbox_staging import UnsafeStagingRoot, ensure_staging_root
 
 log = structlog.get_logger(__name__)
 
@@ -58,6 +59,12 @@ def _fail(reason: str) -> NoReturn:
 def main() -> None:
     settings = SandboxLauncherSettings()
     prod = settings.env == "prod"
+    # Before any other work: the launcher reads plaintext artifacts out of this root, so a root
+    # another account owns or can write must stop the process (ADR 0016, #214).
+    try:
+        ensure_staging_root(Path(settings.sandbox_artifact_root))
+    except UnsafeStagingRoot:
+        _fail("the artifact staging root is not safe to use")
     specs = select_specs(prod=prod, fixtures=settings.sandbox_fixture_analyzers)
     try:
         catalog = load_catalog(Path(settings.sandbox_images_lock), specs)

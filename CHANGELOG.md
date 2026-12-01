@@ -5,6 +5,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
 
 ## [Unreleased]
 
+### Security
+- Sandbox staging root hardening (`#214`): added `attacksurf/sandbox_staging.py` with
+  `ensure_staging_root()`, called at start-up by `worker-analysis`, `sandbox-launcher` and
+  `sandbox-proxy`. Each refuses a root that is a symlink, is owned by another account, or is
+  group/other-writable, and creates a missing root `0755` so the sandbox uid (65532) can traverse
+  it. Moved the dev default off `/tmp` to `/var/lib/attacksurf/artifacts` in `compose.yaml` and
+  mounted it read-only into the proxy so its check sees the real host path.
+
 ### Fixed
 - Stray sandbox container cleanup after proxy restarts or launcher crashes (`#213`): persisted
   proxy-created container IDs and `attacksurf-<32-hex>` pending names to

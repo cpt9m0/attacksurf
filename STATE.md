@@ -2,21 +2,32 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-11-30 · **Branch:** `213-stray-sandbox-containers` · **Issue:** #213 (Remove stray sandbox containers after a proxy restart)
+**Updated:** 2026-12-01 · **Branch:** `214-safe-staging-root` · **Epic:** #67 (codebase module)
 
 ## Status
-Implemented #213 (durable proxy container tracking in `sandbox_proxy/state.py`, startup stray sweep + periodic hung-container killer and auto-remove reaper in `sandbox_proxy/server.py`, `SANDBOX_PROXY_STATE_PATH` config/compose volume, unit + real-container tests, and docs); running full verification gates before opening PR.
+Working through the Epic 67 execution plan (`docs/plans/67-epic/67-epic-execution-plan.md`, also
+posted on issue #67) in phase order: #214, #98, #93, #94, #95, #96, #217, then #88 / #215, then the
+rest.
+
+In progress: **#214** (refuse an unsafe sandbox staging root). Added
+`attacksurf/sandbox_staging.py` (`ensure_staging_root`), wired into the worker, launcher and proxy
+start-up, moved the dev default to `/var/lib/attacksurf/artifacts`, mounted the root read-only into
+the proxy, and updated tests, docs and the CHANGELOG. Local gates pass; PR next.
 
 ## Last task
-- Squash-merged #212 (PR #222) after all 11 CI checks + `@codex review` passed.
-- Added `sandbox_proxy/state.py`, startup/periodic `sweep_once()` in `sandbox_proxy/server.py`, `SANDBOX_PROXY_STATE_PATH` in `SandboxProxySettings` / `.env.example` / `compose.yaml`, and unit + real-container restart/launcher-crash tests.
+- Squash-merged #213 (PR #223): durable proxy container tracking, startup stray sweep, periodic
+  hung-container killer (`sandbox_proxy/state.py`, `sandbox_proxy/server.py`).
 
 ## Next step
-Open PR for #213 (`Closes #213`), confirm CI checks + `@codex review` pass, squash-merge, then proceed to #214 (`Refuse a sandbox staging root that the service user doesn't own`).
+Open the #214 PR (`Closes #214`), run the codex review loop, squash-merge. Then #98 (ADR 0037,
+docs only), then the #93/#94/#95 scanners.
 
 ## Open threads
-- Epic #67 Wave 1 issues `#214`, `#88`, `#90`, `#98`, `#93`–`#96` and blocked Wave 2–4 issues remain open.
-- `sandbox-images.lock` remains `{}` and `compose.prod.yaml` runs no sandbox services until #215.
+- Epic #67: #88–#100 and #214–#217 open; #97 is the only UI-touching issue.
+- `sandbox-images.lock` stays `{}` and `compose.prod.yaml` runs no sandbox services until #215.
 
 ## Notes for the next agent
-- Use `SCALE_BUDGET_SECONDS=180` for the full test suite on this 2-core dev machine.
+- `gh issue view` fails on this repo (Projects classic GraphQL deprecation); use
+  `gh api repos/cpt9m0/attacksurf/issues/<n>`.
+- Full suite: `uv run pytest` (~4 min; DB tests need `TEST_DATABASE_URL`). The plan file has a
+  PostgreSQL-from-tarball recipe for sandboxes without Docker.

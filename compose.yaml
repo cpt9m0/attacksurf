@@ -70,7 +70,7 @@ x-sandbox: &sandbox
     ENV: dev
     # Dev hosts rarely have gVisor; a host with `runsc` still uses it. Refused when ENV=prod.
     SANDBOX_ALLOW_RUNC: ${SANDBOX_ALLOW_RUNC:-true}
-    SANDBOX_ARTIFACT_ROOT: ${SANDBOX_ARTIFACT_ROOT:-/tmp/attacksurf-sandbox}
+    SANDBOX_ARTIFACT_ROOT: ${SANDBOX_ARTIFACT_ROOT:-/var/lib/attacksurf/artifacts}
     SANDBOX_IMAGES_LOCK: ${SANDBOX_IMAGES_LOCK:-sandbox-images.lock}
 
 services:
@@ -167,13 +167,13 @@ services:
     environment:
       <<: *app-env
       SANDBOX_LAUNCHER_URL: http://sandbox-launcher:8791
-      SANDBOX_ARTIFACT_ROOT: ${SANDBOX_ARTIFACT_ROOT:-/tmp/attacksurf-sandbox}
+      SANDBOX_ARTIFACT_ROOT: ${SANDBOX_ARTIFACT_ROOT:-/var/lib/attacksurf/artifacts}
     # Lists are replaced by a merge, so the `x-app` ones are repeated. The staging folder is
     # read-write here (it stages decrypted artifacts) and read-only in the launcher.
     volumes:
       - ./src:/app/src
       - artifact-store:/var/lib/attacksurf/artifact-store
-      - ${SANDBOX_ARTIFACT_ROOT:-/tmp/attacksurf-sandbox}:${SANDBOX_ARTIFACT_ROOT:-/tmp/attacksurf-sandbox}
+      - ${SANDBOX_ARTIFACT_ROOT:-/var/lib/attacksurf/artifacts}:${SANDBOX_ARTIFACT_ROOT:-/var/lib/attacksurf/artifacts}
     depends_on:
       postgres:
         condition: service_healthy
@@ -206,6 +206,9 @@ services:
     volumes:
       - ./src:/app/src:ro
       - ./.sandbox:/app/.sandbox:ro
+      # Read-only, so the proxy checks the same host root the launcher binds (#214): the path
+      # check is only real when the process can see the path.
+      - ${SANDBOX_ARTIFACT_ROOT:-/var/lib/attacksurf/artifacts}:${SANDBOX_ARTIFACT_ROOT:-/var/lib/attacksurf/artifacts}:ro
       - sandbox-proxy-state:/var/lib/attacksurf/sandbox-proxy
       - /var/run/docker.sock:/var/run/docker.sock
     # The image's HEALTHCHECK probes port 5000. The proxy has no health route, so a TCP connect
@@ -229,7 +232,7 @@ services:
     volumes:
       - ./src:/app/src:ro
       - ./.sandbox:/app/.sandbox:ro
-      - ${SANDBOX_ARTIFACT_ROOT:-/tmp/attacksurf-sandbox}:${SANDBOX_ARTIFACT_ROOT:-/tmp/attacksurf-sandbox}:ro
+      - ${SANDBOX_ARTIFACT_ROOT:-/var/lib/attacksurf/artifacts}:${SANDBOX_ARTIFACT_ROOT:-/var/lib/attacksurf/artifacts}:ro
     depends_on:
       sandbox-proxy:
         condition: service_healthy
