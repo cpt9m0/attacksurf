@@ -14,7 +14,7 @@ in this catalog (`src/attacksurf/domain/rules/`).
 | `web_active` | UI, API, CLI | `web.probe` | `web.components`, `web.tls`, `web.headers`, `web.cors`, `web.exposures`, `web.wordpress` | `1000` assets / root |
 | `dns_scheduled` | Scheduled rescans only (internal) | — | `dns.resolve`, `dns.email`, `dns.dnssec` | `1000` assets / root |
 | `binary_static` | Binary upload (`POST /assets/upload-binary`, internal) | — | `binary.native` | — |
-| `code` | Codebase upload (`POST /assets/upload`, internal) | — | `code.secrets` | — |
+| `code` | Codebase upload (`POST /assets/upload`, internal) | — | `code.secrets`, `code.sast` | — |
 
 > [!NOTE]
 > `dns_scheduled` is absent from user-selectable `PROFILES` so scheduled rescans run read-only DNS
@@ -52,10 +52,11 @@ job status when active scans are disabled or the target is unverified.
 | `web.wordpress` | `url` | **Yes** (`TARGET`) | 60 s | `TARGET` HTTP (`GET` on fixed 6-path WP allowlist + 1 soft-404 baseline, `follow_redirects=False`, allowed web ports), 16 DNS lookups | Runs only when `web.probe` detects WordPress: matches core (`/feed/` / generator) and passive `?ver=` plugins/themes against local NVD intel, and checks XML-RPC, REST user enumeration (count only), `/wp-content/debug.log` (structural metadata only), and `/wp-content/uploads/` indexing. |
 | `binary.native` | `binary` | No | 180 s | Networkless sandbox analyzer `binary-native` (120 s wall time, no HTTP/DNS/TLS/RDAP grants) | Runs LIEF and signature extraction statically inside the isolated sandbox to extract ELF, PE, and Mach-O (incl. universal/fat) metadata, linked libraries, exploit mitigations (PIE, NX/DEP, RELRO, stack canary, FORTIFY_SOURCE, RPATH/RUNPATH, ASLR/HIGHENTROPYVA, CFG, signatures, Hardened Runtime, `get-task-allow`), and third-party components (`embedded_string`/`soname`/`import`) matched against local #74 CVE/KEV/EPSS intel. |
 | `code.secrets` | `repo` | No | 240 s | Networkless sandbox analyzer `gitleaks` (180 s wall time, no HTTP/DNS/TLS/RDAP grants) | Safely unpacks an uploaded archive inside the isolated sandbox, runs `gitleaks dir` with the image's fixed config and empty ignore file, drops raw secrets in the sandbox, keys SHA-256 digests with per-org HMAC, and groups redacted previews/locations into deduped findings. Matches named in the repository’s `.gitleaksignore` remain visible with a reason; `secrets_scan` reports their count. |
+| `code.sast` | `repo` | No | 240 s | Networkless sandbox analyzer `opengrep` (180 s wall time, no HTTP/DNS/TLS/RDAP grants) | Safely unpacks an uploaded archive inside the isolated sandbox, removes repo ignore files and skips vendored/minified/generated/large files, runs pinned offline Opengrep 2.0.0 with curated first-party rules for Python, JS/TS, Go, Java, and PHP, redacts secrets from ≤ 10-line snippets and paths (inside the sandbox and again on ingest), and enforces per-rule (50) and per-repo (200) caps. |
 
 ---
 
-## Detection Rules (78)
+## Detection Rules (87)
 
 ### DNS Records (`dns.resolve`)
 
@@ -199,6 +200,20 @@ job status when active scans are disabled or the target is unverified.
 | `code.secrets.google_api_key` | `high` | Hardcoded Google API key in repository | [GCP API Keys](https://cloud.google.com/docs/authentication/api-keys) |
 | `code.secrets.generic_api_key` | `medium` | Potential hardcoded API key or secret in repository | [CWE-798](https://cwe.mitre.org/data/definitions/798.html) |
 | `code.secrets.other` | `medium` | Hardcoded credential or secret in repository | [CWE-798](https://cwe.mitre.org/data/definitions/798.html) |
+
+### Code Static Analysis (`code.sast`)
+
+| Rule ID | Default severity | Title | References |
+|---|---|---|---|
+| `code.sast.sql_injection` | `high` | Potential SQL injection via dynamic query construction | [CWE-89](https://cwe.mitre.org/data/definitions/89.html) |
+| `code.sast.command_injection` | `high` | Potential OS command injection via shell execution | [CWE-78](https://cwe.mitre.org/data/definitions/78.html) |
+| `code.sast.template_injection` | `high` | Potential server-side template or expression injection | [CWE-1336](https://cwe.mitre.org/data/definitions/1336.html) |
+| `code.sast.ssrf` | `high` | Potential server-side request forgery (SSRF) | [CWE-918](https://cwe.mitre.org/data/definitions/918.html) |
+| `code.sast.unsafe_deserialization` | `high` | Unsafe deserialization of untrusted data | [CWE-502](https://cwe.mitre.org/data/definitions/502.html) |
+| `code.sast.path_traversal` | `high` | Potential path traversal in filesystem access | [CWE-22](https://cwe.mitre.org/data/definitions/22.html) |
+| `code.sast.weak_crypto` | `medium` | Weak or deprecated cryptographic algorithm | [CWE-327](https://cwe.mitre.org/data/definitions/327.html) |
+| `code.sast.tls_verify_disabled` | `medium` | TLS certificate verification disabled in code | [CWE-295](https://cwe.mitre.org/data/definitions/295.html) |
+| `code.sast.debug_mode` | `medium` | Debug mode enabled in application or production configuration | [CWE-489](https://cwe.mitre.org/data/definitions/489.html) |
 
 ---
 

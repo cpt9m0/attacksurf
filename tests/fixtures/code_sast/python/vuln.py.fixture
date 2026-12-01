@@ -1,0 +1,51 @@
+# Intentionally vulnerable Python SAST fixture (#94). Never imported or executed.
+import hashlib
+import os
+import pickle
+import subprocess
+import flask
+import jinja2
+import requests
+import yaml
+from flask import request
+
+
+def sql_vuln(cursor, user_id):
+    return cursor.execute(f"SELECT * FROM users WHERE id = {user_id}")
+
+
+def cmd_vuln(host):
+    subprocess.run(f"ping -c 1 {host}", shell=True)
+    os.system(f"echo {host}")
+
+
+def ssti_vuln(tpl):
+    jinja2.Template(tpl).render()
+    return flask.render_template_string(tpl)
+
+
+def ssrf_vuln():
+    target = request.args.get("url")
+    return requests.get(target, timeout=5)
+
+
+def deser_vuln(raw):
+    pickle.loads(raw)
+    return yaml.load(raw)
+
+
+def path_vuln():
+    name = request.args.get("file")
+    return open(f"/srv/uploads/{name}").read()
+
+
+def weak_crypto_vuln(data):
+    return hashlib.md5(data).hexdigest()
+
+
+def tls_vuln(url):
+    return requests.get(url, verify=False, timeout=5)
+
+
+def debug_vuln(app):
+    app.run(host="0.0.0.0", debug=True)

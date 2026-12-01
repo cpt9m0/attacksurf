@@ -57,8 +57,8 @@ def write_lock(tmp_path: Path, content: str) -> Path:
     return path
 
 
-def test_catalog_contains_binary_native_and_gitleaks_with_bounded_wall_times() -> None:
-    assert [spec.name for spec in CATALOG] == ["binary-native", "gitleaks"]
+def test_catalog_contains_binary_native_gitleaks_and_opengrep_with_bounded_wall_times() -> None:
+    assert [spec.name for spec in CATALOG] == ["binary-native", "gitleaks", "opengrep"]
     native = CATALOG[0]
     assert native.command == (
         "/usr/local/bin/python",
@@ -78,6 +78,17 @@ def test_catalog_contains_binary_native_and_gitleaks_with_bounded_wall_times() -
     )
     assert gitleaks.wall_time_seconds == 180
     assert gitleaks.limits == SandboxLimits()
+
+    opengrep = CATALOG[2]
+    assert opengrep.command == (
+        "/usr/local/bin/python",
+        "-I",
+        "-m",
+        "attacksurf.sandbox_tools.sast",
+        "/input/artifact",
+    )
+    assert opengrep.wall_time_seconds == 180
+    assert opengrep.limits == SandboxLimits()
 
 
 def test_every_catalog_wall_time_plus_grace_fits_scanner_ceiling() -> None:

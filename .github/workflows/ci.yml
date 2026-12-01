@@ -127,6 +127,8 @@ jobs:
           echo "SANDBOX_BINARY_NATIVE_IMAGE=${built_native#binary-native }" >> "$GITHUB_ENV"
           built_gitleaks=$(scripts/build-sandbox-images.sh gitleaks)
           echo "SANDBOX_GITLEAKS_IMAGE=${built_gitleaks#gitleaks }" >> "$GITHUB_ENV"
+          built_opengrep=$(scripts/build-sandbox-images.sh opengrep)
+          echo "SANDBOX_OPENGREP_IMAGE=${built_opengrep#opengrep }" >> "$GITHUB_ENV"
       # Only meaningful while runsc is missing, so it runs before the install.
       - name: Production refuses to start without runsc
         env:

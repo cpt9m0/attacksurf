@@ -1,0 +1,165 @@
+# Curated Java SAST rules for attacksurf (AGPL-3.0-or-later, #94).
+rules:
+  - id: java-sql-injection
+    languages: [java]
+    severity: ERROR
+    message: SQL statement constructed via string concatenation or String.format instead of PreparedStatement.
+    metadata:
+      attacksurf_rule: code.sast.sql_injection
+      cwe: CWE-89
+      confidence: HIGH
+    pattern-either:
+      - pattern: $STMT.executeQuery("..." + $X)
+      - pattern: $STMT.executeUpdate("..." + $X)
+      - pattern: $STMT.execute("..." + $X)
+      - pattern: $STMT.executeQuery(String.format(...))
+      - pattern: $STMT.executeUpdate(String.format(...))
+      - pattern: $EM.createNativeQuery("..." + $X, ...)
+      - pattern: $EM.createQuery("..." + $X, ...)
+
+  - id: java-command-injection
+    languages: [java]
+    severity: ERROR
+    message: OS process invoked with dynamic command string or shell invocation.
+    metadata:
+      attacksurf_rule: code.sast.command_injection
+      cwe: CWE-78
+      confidence: HIGH
+    pattern-either:
+      - patterns:
+          - pattern: Runtime.getRuntime().exec($CMD, ...)
+          - pattern-not: Runtime.getRuntime().exec("...", ...)
+      - patterns:
+          - pattern: new ProcessBuilder($SHELL, "-c", $CMD, ...)
+          - metavariable-regex:
+              metavariable: $SHELL
+              regex: ^"(sh|bash|/bin/sh|/bin/bash)"$
+          - pattern-not: new ProcessBuilder($SHELL, "-c", "...")
+
+  - id: java-template-injection
+    languages: [java]
+    severity: ERROR
+    message: Dynamic template or expression evaluated directly, risking template or EL injection.
+    metadata:
+      attacksurf_rule: code.sast.template_injection
+      cwe: CWE-1336
+      confidence: HIGH
+    pattern-either:
+      - patterns:
+          - pattern: Velocity.evaluate($CTX, $OUT, $TAG, $TPL)
+          - pattern-not: Velocity.evaluate($CTX, $OUT, $TAG, "...")
+      - patterns:
+          - pattern: new Template($NAME, new StringReader($TPL), ...)
+          - pattern-not: new Template($NAME, new StringReader("..."), ...)
+      - patterns:
+          - pattern: $PARSER.parseExpression($EXPR)
+          - pattern-not: $PARSER.parseExpression("...")
+
+  - id: java-ssrf
+    languages: [java]
+    severity: ERROR
+    message: Outbound HTTP request URL is derived from servlet or controller input (potential SSRF).
+    metadata:
+      attacksurf_rule: code.sast.ssrf
+      cwe: CWE-918
+      confidence: MEDIUM
+    mode: taint
+    pattern-sources:
+      - pattern: $REQ.getParameter(...)
+      - pattern: $REQ.getHeader(...)
+      - pattern: $REQ.getQueryString()
+    pattern-sinks:
+      - pattern: new URL($U).openConnection(...)
+      - pattern: new URL($U).openStream()
+      - pattern: HttpRequest.newBuilder(URI.create($U))
+      - pattern: $RT.getForObject($U, ...)
+      - pattern: $RT.exchange($U, ...)
+
+  - id: java-unsafe-deserialization
+    languages: [java]
+    severity: ERROR
+    message: Unsafe Java deserialization can execute arbitrary code on untrusted input.
+    metadata:
+      attacksurf_rule: code.sast.unsafe_deserialization
+      cwe: CWE-502
+      confidence: HIGH
+    pattern-either:
+      - pattern: new ObjectInputStream(...).readObject()
+      - pattern: (ObjectInputStream $OIS).readObject()
+      - pattern: (ObjectInputStream $OIS).readUnshared()
+      - pattern: new XMLDecoder(...).readObject()
+      - pattern: (XMLDecoder $DEC).readObject()
+      - pattern: new Yaml().load(...)
+      - pattern: $MAPPER.enableDefaultTyping(...)
+
+  - id: java-path-traversal
+    languages: [java]
+    severity: ERROR
+    message: File path derived from HTTP request input without filename sanitization.
+    metadata:
+      attacksurf_rule: code.sast.path_traversal
+      cwe: CWE-22
+      confidence: MEDIUM
+    mode: taint
+    pattern-sources:
+      - pattern: $REQ.getParameter(...)
+      - pattern: $REQ.getHeader(...)
+    pattern-sanitizers:
+      - pattern: FilenameUtils.getName(...)
+    pattern-sinks:
+      - pattern: new File($P)
+      - pattern: new File($BASE, $P)
+      - pattern: new FileInputStream($P)
+      - pattern: Files.readAllBytes(Paths.get($P, ...))
+      - pattern: Files.readString(Paths.get($P, ...))
+      - pattern: Files.readAllBytes(Path.of($P, ...))
+      - pattern: Files.readString(Path.of($P, ...))
+
+  - id: java-weak-crypto
+    languages: [java]
+    severity: WARNING
+    message: Weak cryptographic digest or cipher algorithm (MD5, SHA-1, DES, RC4, or ECB).
+    metadata:
+      attacksurf_rule: code.sast.weak_crypto
+      cwe: CWE-327
+      confidence: MEDIUM
+    pattern-either:
+      - patterns:
+          - pattern: MessageDigest.getInstance($ALG, ...)
+          - metavariable-regex:
+              metavariable: $ALG
+              regex: (?i)^"(md5|sha-1|sha1)"$
+      - patterns:
+          - pattern: Cipher.getInstance($ALG, ...)
+          - metavariable-regex:
+              metavariable: $ALG
+              regex: (?i)^"(des(/.*)?|desede(/.*)?|rc4(/.*)?|aes/ecb/.*|aes)"$
+
+  - id: java-tls-verify-disabled
+    languages: [java]
+    severity: WARNING
+    message: TLS certificate or hostname verification is bypassed.
+    metadata:
+      attacksurf_rule: code.sast.tls_verify_disabled
+      cwe: CWE-295
+      confidence: HIGH
+    pattern-either:
+      - pattern: NoopHostnameVerifier.INSTANCE
+      - pattern: TrustAllStrategy.INSTANCE
+      - pattern: |
+          public void checkServerTrusted(X509Certificate[] $A, String $B) { }
+      - pattern: |
+          public boolean verify(String $H, SSLSession $S) { return true; }
+
+  - id: java-debug-mode
+    languages: [java]
+    severity: WARNING
+    message: Security or framework debug mode is enabled explicitly.
+    metadata:
+      attacksurf_rule: code.sast.debug_mode
+      cwe: CWE-489
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: |
+          @EnableWebSecurity(debug = true)
+      - pattern: $CFG.setDebug(true)

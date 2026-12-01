@@ -1,0 +1,180 @@
+# Curated PHP SAST rules for attacksurf (AGPL-3.0-or-later, #94).
+rules:
+  - id: php-sql-injection
+    languages: [php]
+    severity: ERROR
+    message: SQL query constructed with string concatenation or interpolation instead of prepared statements.
+    metadata:
+      attacksurf_rule: code.sast.sql_injection
+      cwe: CWE-89
+      confidence: HIGH
+    pattern-either:
+      - pattern: mysqli_query($CONN, "..." . $X)
+      - pattern: mysqli_query($CONN, "...$X...")
+      - pattern: $PDO->query("..." . $X)
+      - pattern: $PDO->query("...$X...")
+      - pattern: $PDO->exec("..." . $X)
+      - pattern: $PDO->exec("...$X...")
+
+  - id: php-command-injection
+    languages: [php]
+    severity: ERROR
+    message: Shell execution function called with dynamic input.
+    metadata:
+      attacksurf_rule: code.sast.command_injection
+      cwe: CWE-78
+      confidence: HIGH
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: system($CMD, ...)
+              - pattern: exec($CMD, ...)
+              - pattern: shell_exec($CMD)
+              - pattern: passthru($CMD, ...)
+              - pattern: popen($CMD, ...)
+              - pattern: proc_open($CMD, ...)
+          - pattern-not: system("...", ...)
+          - pattern-not: exec("...", ...)
+          - pattern-not: shell_exec("...")
+          - pattern-not: passthru("...", ...)
+          - pattern-not: popen("...", ...)
+          - pattern-not: proc_open("...", ...)
+
+  - id: php-template-injection
+    languages: [php]
+    severity: ERROR
+    message: Dynamic template or code evaluated directly from non-literal input.
+    metadata:
+      attacksurf_rule: code.sast.template_injection
+      cwe: CWE-1336
+      confidence: HIGH
+    pattern-either:
+      - patterns:
+          - pattern: $TWIG->createTemplate($TPL, ...)
+          - pattern-not: $TWIG->createTemplate("...", ...)
+      - patterns:
+          - pattern: eval($CODE)
+          - pattern-not: eval("...")
+
+  - id: php-ssrf
+    languages: [php]
+    severity: ERROR
+    message: Outbound URL request derived from HTTP request input (potential SSRF).
+    metadata:
+      attacksurf_rule: code.sast.ssrf
+      cwe: CWE-918
+      confidence: MEDIUM
+    mode: taint
+    pattern-sources:
+      - pattern: $_GET[...]
+      - pattern: $_POST[...]
+      - pattern: $_REQUEST[...]
+    pattern-sinks:
+      - pattern: curl_init($URL)
+      - pattern: curl_setopt($CH, CURLOPT_URL, $URL)
+
+  - id: php-unsafe-deserialization
+    languages: [php]
+    severity: ERROR
+    message: unserialize() called without disabling class instantiation.
+    metadata:
+      attacksurf_rule: code.sast.unsafe_deserialization
+      cwe: CWE-502
+      confidence: HIGH
+    patterns:
+      - pattern: unserialize($DATA, ...)
+      - pattern-not: unserialize($DATA, ['allowed_classes' => false])
+
+  - id: php-path-traversal
+    languages: [php]
+    severity: ERROR
+    message: File path derived from HTTP request input without basename confinement.
+    metadata:
+      attacksurf_rule: code.sast.path_traversal
+      cwe: CWE-22
+      confidence: MEDIUM
+    mode: taint
+    pattern-sources:
+      - pattern: $_GET[...]
+      - pattern: $_POST[...]
+      - pattern: $_REQUEST[...]
+    pattern-sanitizers:
+      - pattern: basename(...)
+    pattern-sinks:
+      - pattern: file_get_contents($P, ...)
+      - pattern: readfile($P, ...)
+      - pattern: fopen($P, ...)
+
+  - id: php-weak-crypto
+    languages: [php]
+    severity: WARNING
+    message: Weak cryptographic hash or cipher algorithm (MD5, SHA-1, DES, RC4, or ECB).
+    metadata:
+      attacksurf_rule: code.sast.weak_crypto
+      cwe: CWE-327
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: md5(...)
+      - pattern: sha1(...)
+      - patterns:
+          - pattern: hash($ALG, ...)
+          - metavariable-regex:
+              metavariable: $ALG
+              regex: (?i)^['"](md5|sha1|sha-1)['"]$
+      - patterns:
+          - pattern: openssl_encrypt($D, $ALG, ...)
+          - metavariable-regex:
+              metavariable: $ALG
+              regex: (?i)^['"](des|des-ecb|des-cbc|rc4|aes-128-ecb|aes-192-ecb|aes-256-ecb)['"]$
+
+  - id: php-tls-verify-disabled
+    languages: [php]
+    severity: WARNING
+    message: TLS peer or host certificate verification is disabled.
+    metadata:
+      attacksurf_rule: code.sast.tls_verify_disabled
+      cwe: CWE-295
+      confidence: HIGH
+    pattern-either:
+      - pattern: curl_setopt($CH, CURLOPT_SSL_VERIFYPEER, false)
+      - pattern: curl_setopt($CH, CURLOPT_SSL_VERIFYPEER, 0)
+      - pattern: curl_setopt($CH, CURLOPT_SSL_VERIFYHOST, false)
+      - pattern: curl_setopt($CH, CURLOPT_SSL_VERIFYHOST, 0)
+      - pattern: |
+          [..., 'verify_peer' => false, ...]
+      - pattern: |
+          [..., 'verify' => false, ...]
+
+  - id: php-debug-mode
+    languages: [php]
+    severity: WARNING
+    message: Debug output or error display is enabled unconditionally.
+    metadata:
+      attacksurf_rule: code.sast.debug_mode
+      cwe: CWE-489
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: ini_set("display_errors", "1")
+      - pattern: ini_set("display_errors", 1)
+      - pattern: ini_set("display_errors", "On")
+      - pattern: ini_set("display_errors", true)
+      - pattern: define("WP_DEBUG", true)
+
+  - id: php-debug-mode-config
+    languages: [php]
+    severity: WARNING
+    message: Debug mode is enabled in PHP production configuration.
+    metadata:
+      attacksurf_rule: code.sast.debug_mode
+      cwe: CWE-489
+      confidence: MEDIUM
+    paths:
+      include:
+        - "*config*"
+        - "*prod*"
+      exclude:
+        - "*dev*"
+        - "*local*"
+        - "*test*"
+    pattern: |
+      [..., 'debug' => true, ...]
