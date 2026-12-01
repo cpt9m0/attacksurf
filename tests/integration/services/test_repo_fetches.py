@@ -427,6 +427,54 @@ def test_run_repo_fetch_passes_authorization_seam_without_persisting_it(
     assert secret_header not in repr(persisted)
 
 
+def test_run_repo_fetch_fails_scan_and_deletes_artifact_on_commit_error(
+    db_session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org, user = _org_and_user(db_session)
+    added = repos.add_repo_url(
+        db_session,
+        FakeQueue(db_session),
+        org_id=org.id,
+        raw_url="https://github.com/octocat/Hello-World",
+        actor_id=user.id,
+    )
+    store, store_root = _make_store(tmp_path)
+    gate = _FixtureFetchGate(_github_v2_responses())
+
+    def _boom(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise RuntimeError("db commit failed")
+
+    monkeypatch.setattr(repo_fetches, "_commit_fetch", _boom)
+
+    record = repo_fetches.run_repo_fetch(
+        db_session,
+        org.id,
+        added.job_id,
+        gate=gate,
+        store=store,
+        policy=_policy(),
+        fetcher=DulwichGitFetcher(),
+        depth=50,
+        timeout_seconds=180.0,
+        retry_allowed=False,
+    )
+
+    assert record is None
+    scan = db_session.get(Scan, added.scan_id)
+    job = db_session.get(Job, added.job_id)
+    assert scan is not None
+    assert scan.status == ScanStatus.FAILED
+    assert job is not None
+    assert job.status == JobStatus.FAILED
+    # Artifact was deleted (ciphertext gone, key envelope erased) rather than left orphaned.
+    artifact = db_session.scalars(select(Artifact).where(Artifact.org_id == org.id)).one()
+    assert artifact.deleted_at is not None
+    assert artifact.key_envelope is None
+    ciphertext_files = [p for p in store_root.rglob("*") if p.is_file() and p.suffix != ".lock"]
+    assert ciphertext_files == []
+
+
 def test_fetch_repository_celery_task_runs_end_to_end(
     db_session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

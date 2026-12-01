@@ -17,6 +17,7 @@ from uuid import UUID
 
 import structlog
 from sqlalchemy import func
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from attacksurf.domain.artifacts import (
@@ -211,7 +212,24 @@ def run_repo_fetch(
     finally:
         grant.transport.close()
 
-    return _commit_fetch(session, store, prepared, artifact, fetched, depth=depth)
+    artifact_id = artifact.id
+    try:
+        return _commit_fetch(session, store, prepared, artifact, fetched, depth=depth)
+    except Exception as exc:
+        session.rollback()
+        try:
+            delete_artifact(
+                session,
+                store,
+                prepared.org_id,
+                artifact_id,
+                actor_id=None,
+                reason="fetch_commit_failed",
+            )
+        except (ArtifactError, SQLAlchemyError):
+            session.rollback()
+        _fail_fetch(session, prepared, exc)
+        return None
 
 
 def _handle_stream_error(
