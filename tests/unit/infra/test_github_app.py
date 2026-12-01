@@ -16,6 +16,7 @@ from attacksurf.domain.github_app import (
     JWT_TTL_SECONDS,
     GitHubApiError,
     GitHubAppNotConfigured,
+    GitHubInstallationMeta,
     GitHubInstallationRevoked,
     GitHubInstallationUnauthorized,
 )
@@ -328,6 +329,89 @@ def test_http_client_oauth_exchange_and_user_installation_check(
     )
     with pytest.raises(GitHubAppNotConfigured):
         no_oauth.exchange_oauth_code("oauth-code-123")
+
+
+def test_http_client_user_is_installation_admin_enforces_installation_wide_authority(
+    rsa_keypair: tuple[str, str],
+) -> None:
+    private_pem, _ = rsa_keypair
+    http = _FixtureHttp(
+        {
+            ("POST", "https://github.com/login/oauth/access_token"): HttpBody(
+                200, _load_fixture("oauth_token.json")
+            ),
+            ("GET", "https://api.github.com/user/memberships/orgs/acme-corp"): HttpBody(
+                200, _load_fixture("org_membership_admin.json")
+            ),
+            ("GET", "https://api.github.com/user"): HttpBody(
+                200, b'{"id": 2002, "login": "alice"}'
+            ),
+        }
+    )
+    client = HttpGitHubAppClient(
+        app_id="987654",
+        private_key_pem=SecretStr(private_pem),
+        http=http,
+        client_id="Iv1.testclientid",
+        client_secret=SecretStr("client-secret-value"),
+    )
+    user_token = client.exchange_oauth_code("oauth-code-123")
+
+    org_meta = GitHubInstallationMeta(
+        installation_id=424242,
+        account_login="acme-corp",
+        account_type="Organization",
+        account_id=1001,
+    )
+    # Active org admin -> allowed.
+    assert client.user_is_installation_admin(user_token, org_meta) is True
+
+    # Regular org member (not admin) -> refused.
+    http.routes[("GET", "https://api.github.com/user/memberships/orgs/acme-corp")] = HttpBody(
+        200,
+        b'{"state":"active","role":"member","organization":{"login":"acme-corp","id":1001}}',
+    )
+    assert client.user_is_installation_admin(user_token, org_meta) is False
+
+    # Pending org admin -> refused.
+    http.routes[("GET", "https://api.github.com/user/memberships/orgs/acme-corp")] = HttpBody(
+        200,
+        b'{"state":"pending","role":"admin","organization":{"login":"acme-corp","id":1001}}',
+    )
+    assert client.user_is_installation_admin(user_token, org_meta) is False
+
+    # Outside collaborator (404/403 from org membership endpoint) -> refused.
+    http.routes[("GET", "https://api.github.com/user/memberships/orgs/acme-corp")] = HttpBody(
+        404, b'{"message": "Not Found"}'
+    )
+    assert client.user_is_installation_admin(user_token, org_meta) is False
+    http.routes[("GET", "https://api.github.com/user/memberships/orgs/acme-corp")] = HttpBody(
+        403, b'{"message": "Resource not accessible by integration"}'
+    )
+    assert client.user_is_installation_admin(user_token, org_meta) is False
+
+    # Rate-limited 403 -> raises GitHubApiError rather than silent False.
+    http.routes[("GET", "https://api.github.com/user/memberships/orgs/acme-corp")] = HttpBody(
+        403, b'{"message": "API rate limit exceeded"}', headers={"x-ratelimit-remaining": "0"}
+    )
+    with pytest.raises(GitHubApiError, match="rate limit"):
+        client.user_is_installation_admin(user_token, org_meta)
+
+    # Personal User installation: owner passes, collaborator on a single repo fails.
+    alice_meta = GitHubInstallationMeta(
+        installation_id=777, account_login="alice", account_type="User", account_id=2002
+    )
+    bob_meta = GitHubInstallationMeta(
+        installation_id=778, account_login="bob", account_type="User", account_id=3003
+    )
+    assert client.user_is_installation_admin(user_token, alice_meta) is True
+    assert client.user_is_installation_admin(user_token, bob_meta) is False
+
+    # Unknown account type fails closed.
+    unknown_meta = GitHubInstallationMeta(
+        installation_id=779, account_login="bot", account_type="Enterprise"
+    )
+    assert client.user_is_installation_admin(user_token, unknown_meta) is False
 
 
 def test_http_client_rejects_truncated_and_invalid_json_responses(

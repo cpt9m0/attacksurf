@@ -6,11 +6,12 @@ with DNS public-address pinning and zero redirects (so Authorization headers nev
 """
 
 import json
+import re
 import time
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Protocol
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import jwt
 from pydantic import SecretStr
@@ -64,6 +65,7 @@ _HTTP_OK = 200
 _HTTP_CREATED = 201
 _HTTP_FORBIDDEN = 403
 _HTTP_NOT_FOUND = 404
+_GITHUB_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 
 
 class GitHubApiHttpClient(Protocol):
@@ -247,6 +249,56 @@ class HttpGitHubAppClient:
                 break
         return False
 
+    def user_is_installation_admin(
+        self, user_token: OAuthUserToken, meta: GitHubInstallationMeta
+    ) -> bool:
+        """Require installation-wide authority before granting access to all installation repos.
+
+        - Personal (`User`) installation: authenticated GitHub user must be the account owner.
+        - Organization installation: authenticated user must have an active `admin` membership
+          in that organization (`GET /user/memberships/orgs/{org}`).
+        - Unknown account types fail closed.
+        """
+        if meta.account_type == "User":
+            return self._user_owns_account(user_token, meta)
+        if meta.account_type == "Organization":
+            return self._user_is_org_admin(user_token, meta)
+        return False
+
+    def _user_owns_account(self, user_token: OAuthUserToken, meta: GitHubInstallationMeta) -> bool:
+        data = self._request_json(
+            "GET",
+            f"{GITHUB_API_BASE_URL}/user",
+            auth_token=user_token.token,
+            expected_status=_HTTP_OK,
+        )
+        return _matches_account(data, meta)
+
+    def _user_is_org_admin(self, user_token: OAuthUserToken, meta: GitHubInstallationMeta) -> bool:
+        if not _GITHUB_LOGIN_RE.match(meta.account_login):
+            return False
+        org_segment = quote(meta.account_login, safe="")
+        url = f"{GITHUB_API_BASE_URL}/user/memberships/orgs/{org_segment}"
+        response = self._raw_request("GET", url, auth_token=user_token.token)
+        if response.status_code == _HTTP_NOT_FOUND:
+            return False
+        if response.status_code == _HTTP_FORBIDDEN:
+            if _is_rate_limited(response):
+                raise GitHubApiError("GitHub API rate limit exceeded. Try again later.")
+            return False
+        if response.status_code != _HTTP_OK:
+            raise GitHubApiError(f"GitHub API returned HTTP {response.status_code}.")
+        data = _parse_json_dict(response.content)
+        if data is None:
+            raise GitHubApiError("GitHub API returned invalid JSON.")
+        org_obj = data.get("organization")
+        return (
+            data.get("state") == "active"
+            and data.get("role") == "admin"
+            and isinstance(org_obj, dict)
+            and _matches_account(org_obj, meta)
+        )
+
     def get_app(self) -> GitHubAppInfo:
         data = self._request_json(
             "GET",
@@ -297,11 +349,20 @@ class HttpGitHubAppClient:
             or not account_type.strip()
         ):
             raise GitHubApiError("GitHub returned an installation without an account.")
+        account_id_raw = account.get("id")
+        account_id = (
+            account_id_raw
+            if isinstance(account_id_raw, int)
+            and not isinstance(account_id_raw, bool)
+            and account_id_raw > 0
+            else None
+        )
         suspended = data.get("suspended_at") is not None
         return GitHubInstallationMeta(
             installation_id=raw_id,
             account_login=login.strip()[:MAX_GITHUB_ACCOUNT_LENGTH],
             account_type=account_type.strip()[:MAX_GITHUB_ACCOUNT_TYPE_LENGTH],
+            account_id=account_id,
             suspended=suspended,
         )
 
@@ -375,18 +436,15 @@ class HttpGitHubAppClient:
     def _app_jwt(self) -> str:
         return sign_app_jwt(self._app_id, self._private_key_pem.get_secret_value())
 
-    def _request_json(
+    def _raw_request(
         self,
         method: str,
         url: str,
         *,
         auth_token: str,
-        expected_status: int,
         body: bytes = b"",
-        not_found_revoked: bool = False,
-        forbidden_revoked: bool = False,
-    ) -> dict[str, Any]:
-        headers = {
+    ) -> HttpBody:
+        headers: dict[str, str] = {
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {auth_token}",
             "X-GitHub-Api-Version": GITHUB_API_VERSION,
@@ -404,6 +462,20 @@ class HttpGitHubAppClient:
             raise GitHubApiError("GitHub API request could not be completed.") from exc
         if response.truncated:
             raise GitHubApiError("GitHub API response exceeded the maximum size.")
+        return response
+
+    def _request_json(
+        self,
+        method: str,
+        url: str,
+        *,
+        auth_token: str,
+        expected_status: int,
+        body: bytes = b"",
+        not_found_revoked: bool = False,
+        forbidden_revoked: bool = False,
+    ) -> dict[str, Any]:
+        response = self._raw_request(method, url, auth_token=auth_token, body=body)
         if response.status_code == _HTTP_NOT_FOUND and not_found_revoked:
             raise GitHubInstallationRevoked(
                 "This GitHub App installation was uninstalled or is no longer accessible."
@@ -439,6 +511,21 @@ def build_github_app_client(settings: Settings, resolver: AddressResolver) -> Ht
         http=http,
         client_id=settings.github_app_client_id,
         client_secret=settings.github_app_client_secret,
+    )
+
+
+def _matches_account(account_obj: Mapping[str, Any], meta: GitHubInstallationMeta) -> bool:
+    """Confirm a GitHub user/org payload matches the installation account login and optional ID."""
+    login = account_obj.get("login")
+    if not isinstance(login, str) or login.strip().lower() != meta.account_login.lower():
+        return False
+    if meta.account_id is None:
+        return True
+    account_id = account_obj.get("id")
+    return (
+        isinstance(account_id, int)
+        and not isinstance(account_id, bool)
+        and account_id == meta.account_id
     )
 
 

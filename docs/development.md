@@ -205,7 +205,8 @@ submit the following manifest JSON (replacing `https://attacksurf.example` with 
   "public": false,
   "default_permissions": {
     "contents": "read",
-    "metadata": "read"
+    "metadata": "read",
+    "members": "read"
   },
   "default_events": [
     "installation",
@@ -214,9 +215,9 @@ submit the following manifest JSON (replacing `https://attacksurf.example` with 
 }
 ```
 
-You can also create the App manually under **GitHub → Settings → Developer settings → GitHub Apps → New GitHub App** with the same permissions (`Contents: Read-only`, `Metadata: Read-only`), events (`Installation`, `Push`), **Request user authorization (OAuth) during installation** enabled, Callback URL and Setup URL (`/settings/github/callback`), and Webhook URL (`/webhooks/github`), then generate a client secret and private key and copy all five values into `.env`.
+You can also create the App manually under **GitHub → Settings → Developer settings → GitHub Apps → New GitHub App** with the same permissions (`Contents: Read-only`, `Metadata: Read-only`, Organization `Members: Read-only`), events (`Installation`, `Push`), **Request user authorization (OAuth) during installation** enabled, Callback URL and Setup URL (`/settings/github/callback`), and Webhook URL (`/webhooks/github`), then generate a client secret and private key and copy all five values into `.env`.
 
-Once configured, an organization admin opens `/settings`, clicks **Connect GitHub** (which binds a single-use `state` token to the session), installs the App on a GitHub account or organization, and selects repositories to import as `repo` assets. During the callback, attacksurf exchanges GitHub's one-time OAuth `code` for an ephemeral user token (never stored) and verifies via `GET /user/installations` that the caller's GitHub account actually has access to the requested `installation_id` before binding it to the organization. Installation access tokens are minted on demand per job via `services.github_app.mint_repo_fetch_token` and are never stored.
+Once configured, an organization admin opens `/settings`, clicks **Connect GitHub** (which binds a single-use `state` token to the session), installs the App on a GitHub account or organization, and selects repositories to import as `repo` assets. During the callback, attacksurf exchanges GitHub's one-time OAuth `code` for an ephemeral user token (never stored), verifies via `GET /user/installations` that the caller can access `installation_id`, and requires installation-wide authority (`GET /user` account ownership for personal installations; active `admin` membership via `GET /user/memberships/orgs/{org}` for organization installations) before binding it to the organization. Installation access tokens are minted on demand per job via `services.github_app.mint_repo_fetch_token` and are never stored.
 
 ### AI provider (instance key)
 

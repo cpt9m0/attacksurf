@@ -79,6 +79,11 @@ def complete_installation(
             "Your GitHub account does not have access to this installation."
         )
     meta = client.get_installation(installation_id)
+    if not client.user_is_installation_admin(user_token, meta):
+        raise GitHubInstallationUnauthorized(
+            "You must own the GitHub account or be an active organization admin "
+            "to connect this installation."
+        )
     status = InstallationStatus.SUSPENDED if meta.suspended else InstallationStatus.ACTIVE
     existing = session.scalars(
         select(GitHubInstallation).where(GitHubInstallation.installation_id == meta.installation_id)

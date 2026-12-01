@@ -91,6 +91,7 @@ class GitHubInstallationMeta:
     installation_id: int
     account_login: str
     account_type: str
+    account_id: int | None = None
     suspended: bool = False
 
 
@@ -198,6 +199,10 @@ class GitHubAppClient(Protocol):
     def exchange_oauth_code(self, code: str) -> OAuthUserToken: ...
 
     def user_has_installation(self, user_token: OAuthUserToken, installation_id: int) -> bool: ...
+
+    def user_is_installation_admin(
+        self, user_token: OAuthUserToken, meta: GitHubInstallationMeta
+    ) -> bool: ...
 
     def get_installation(self, installation_id: int) -> GitHubInstallationMeta: ...
 

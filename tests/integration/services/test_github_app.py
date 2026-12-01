@@ -38,6 +38,7 @@ class FakeGitHubAppClient:
         repos_by_installation: dict[int, tuple[GitHubRepository, ...]] | None = None,
         revoked_installations: dict[int, bool] | None = None,
         user_installations_by_code: dict[str, set[int]] | None = None,
+        admin_installations_by_code: dict[str, set[int]] | None = None,
         rate_limited_installations: set[int] | None = None,
     ) -> None:
         self.app_slug = app_slug
@@ -70,6 +71,11 @@ class FakeGitHubAppClient:
         self.user_installations_by_code = user_installations_by_code or {
             "valid-oauth-code": set(self.installations),
         }
+        self.admin_installations_by_code = (
+            admin_installations_by_code
+            if admin_installations_by_code is not None
+            else self.user_installations_by_code
+        )
         self.rate_limited_installations = rate_limited_installations or set()
         self.minted_calls: list[tuple[int, tuple[str, ...] | None, dict[str, str] | None]] = []
         self._counter = 0
@@ -85,6 +91,12 @@ class FakeGitHubAppClient:
     def user_has_installation(self, user_token: OAuthUserToken, installation_id: int) -> bool:
         code = user_token.token.removeprefix("user-oauth:")
         return installation_id in self.user_installations_by_code.get(code, set())
+
+    def user_is_installation_admin(
+        self, user_token: OAuthUserToken, meta: GitHubInstallationMeta
+    ) -> bool:
+        code = user_token.token.removeprefix("user-oauth:")
+        return meta.installation_id in self.admin_installations_by_code.get(code, set())
 
     def get_installation(self, installation_id: int) -> GitHubInstallationMeta:
         if installation_id in self.revoked_installations:
@@ -193,6 +205,29 @@ def test_complete_installation_rejects_unlinked_installation_caller_cannot_acces
             org_id=acme.id,
             installation_id=424242,
             oauth_code="attacker-code",
+            actor_id=user.id,
+        )
+
+    assert github_app_service.list_installations(db_session, acme.id) == ()
+
+
+def test_complete_installation_rejects_single_repo_collaborator_without_installation_admin(
+    db_session: Session, orgs_and_user: tuple[Org, Org, User]
+) -> None:
+    acme, _, user = orgs_and_user
+    # Collaborator appears in /user/installations for 424242, but is NOT an installation admin.
+    client = FakeGitHubAppClient(
+        user_installations_by_code={"collaborator-code": {424242}},
+        admin_installations_by_code={"collaborator-code": set()},
+    )
+
+    with pytest.raises(GitHubInstallationUnauthorized, match="active organization admin"):
+        github_app_service.complete_installation(
+            db_session,
+            client,
+            org_id=acme.id,
+            installation_id=424242,
+            oauth_code="collaborator-code",
             actor_id=user.id,
         )
 

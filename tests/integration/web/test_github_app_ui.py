@@ -53,6 +53,9 @@ class _RecordedGitHubHttp:
                 "GET",
                 "https://api.github.com/user/installations?per_page=100&page=1",
             ): HttpBody(200, (FIXTURES / "user_installations.json").read_bytes()),
+            ("GET", "https://api.github.com/user/memberships/orgs/acme-corp"): HttpBody(
+                200, (FIXTURES / "org_membership_admin.json").read_bytes()
+            ),
             ("GET", "https://api.github.com/app/installations/424242"): HttpBody(
                 200, (FIXTURES / "installation.json").read_bytes()
             ),
@@ -261,6 +264,41 @@ def test_forged_missing_expired_and_replayed_callback_state_are_rejected(
         f"/settings/github/callback?installation_id=999999&setup_action=install&state={state4}&code=valid-oauth-code"
     )
     assert unauthorized.status_code == 403
+    assert db_session.scalars(select(GitHubInstallation)).all() == []
+
+
+def test_collaborator_without_org_admin_role_cannot_bind_unlinked_installation(
+    configured_app: Flask,
+    db_session: Session,
+    test_rsa_pem: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    http = _RecordedGitHubHttp()
+    # Caller has /user/installations access via a single repo, but is only a non-admin member.
+    http.routes[("GET", "https://api.github.com/user/memberships/orgs/acme-corp")] = HttpBody(
+        200,
+        b'{"state":"active","role":"member","organization":{"login":"acme-corp","id":1001}}',
+    )
+    monkeypatch.setattr(
+        github_web,
+        "get_github_app_client",
+        lambda: HttpGitHubAppClient(
+            app_id="987654",
+            private_key_pem=SecretStr(test_rsa_pem),
+            http=http,
+            client_id="Iv1.testclientid",
+            client_secret=SecretStr("test-github-client-secret"),
+        ),
+    )
+
+    mallory = _signup(configured_app, "mallory@example.com")
+    connect = mallory.post("/settings/github/connect", data={"csrf_token": _csrf(mallory)})
+    state = parse_qs(urlsplit(connect.headers["Location"]).query)["state"][0]
+
+    res = mallory.get(
+        f"/settings/github/callback?installation_id=424242&setup_action=install&state={state}&code=valid-oauth-code"
+    )
+    assert res.status_code == 403
     assert db_session.scalars(select(GitHubInstallation)).all() == []
 
 
