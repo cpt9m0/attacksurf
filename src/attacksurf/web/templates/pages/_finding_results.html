@@ -1,4 +1,4 @@
-{% from "components/badges.html" import severity_badge, status_pill %}
+{% from "components/badges.html" import severity_badge, source_suppression, status_pill %}
 {% from "components/empty_state.html" import empty_state %}
 {% from "components/form.html" import csrf_field %}
 {% from "components/table.html" import data_table, pagination %}
@@ -67,7 +67,7 @@ links and the bulk form's filter args always match what is on screen. #}
     {%- if row.root_id %}<a class="mono" href="{{ url_for('ui.asset_detail', asset_id=row.root_id) }}">{{ row.root_value
       }}</a>{% else %}<span class="muted">Root</span>{% endif %}
     {%- elif key == "status" -%}
-    {{ status_pill(row.status) }}
+    {{ status_pill(row.status) }} {{ source_suppression(row) }}
     {%- elif key == "first_seen" -%}
     {{ relative_time(row.first_seen) }}
     {%- elif key == "last_seen" -%}

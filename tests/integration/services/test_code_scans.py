@@ -101,10 +101,13 @@ def _upload_sample(
     return upload, jobs_by_stage
 
 
-def _ok_payload(*, sha256_hex: str, path: str = "src/app.py", line: int = 10) -> bytes:
+def _ok_payload(
+    *, sha256_hex: str, path: str = "src/app.py", line: int = 10, suppressed: bool = False
+) -> bytes:
     return json.dumps(
         {
-            "version": 1,
+            "version": 2,
+            "suppressed": int(suppressed),
             "status": "ok",
             "extraction": {
                 "format": "zip",
@@ -120,6 +123,8 @@ def _ok_payload(*, sha256_hex: str, path: str = "src/app.py", line: int = 10) ->
                     "line": line,
                     "preview": "AKIA…WXYZ",
                     "sha256": sha256_hex,
+                    "suppressed": suppressed,
+                    "suppression_reason": "gitleaksignore" if suppressed else None,
                 }
             ],
         }
@@ -247,6 +252,50 @@ def test_rescanning_clean_repo_marks_previous_secret_fixed(db_session: Session) 
         ).all()
     }
     assert statuses == {FindingStatus.FIXED}
+
+
+def test_rescanning_repo_updates_source_suppression_on_same_finding(db_session: Session) -> None:
+    org_id, store = _org(db_session), FakeArtifactStore()
+    events = _RecordingEvents()
+    raw_sha = hashlib.sha256(b"secret-material").hexdigest()
+    finding_id = None
+    # Absence does not auto-fix a source-suppressed finding. A live re-observation clears it.
+    for payload, suppressed, count in (
+        (_ok_payload(sha256_hex=raw_sha, suppressed=True), True, 1),
+        (_clean_payload(), True, None),
+        (_ok_payload(sha256_hex=raw_sha), False, 0),
+    ):
+        upload, stages = _upload_sample(db_session, store, org_id, POLICY_KEEP)
+        code_scans.run_code_scan(
+            db_session,
+            org_id,
+            stages["analysis"].id,
+            store=store,
+            policy=POLICY_KEEP,
+            registry=registry,
+            gate=_gate(_FakeSandbox(SandboxResult(0, payload))),
+            events=events,
+            retry_allowed=True,
+        )
+        scan_diff.diff_scan(db_session, org_id, stages["diff"].id, events)
+        jobs.mark_job_completed(db_session, org_id, stages["diff"].id)
+        scans.finalize_scan(
+            db_session, FakeQueue(db_session), org_id, stages["finalize"].id, events
+        )
+        finding = db_session.scalars(
+            select(Finding).where(Finding.asset_id == upload.asset_id)
+        ).one()
+        if finding_id is None:
+            finding_id = finding.id
+        assert finding.id == finding_id
+        assert finding.status is FindingStatus.OPEN
+        assert finding.suppressed is suppressed
+        assert finding.suppression_reason == ("gitleaksignore" if suppressed else None)
+        if count is not None:
+            assert (
+                db_session.get_one(Scan, upload.scan_id).stats["secrets_scan"]["suppressed"]
+                == count
+            )
 
 
 def test_tenant_isolation_blocks_foreign_artifact_wrong_kind_and_deleted_artifact(

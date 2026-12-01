@@ -1,14 +1,14 @@
-"""Strict contract-v1 parser and normalizer for `sandbox_tools/secrets.py` output (ADR 0035)."""
+"""Strict contract parser and normalizer for `sandbox_tools/secrets.py` output (ADR 0035, #217)."""
 
 import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
-from typing import Any, Literal
+from typing import Any, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
 
 from attacksurf.domain.findings import Confidence, EvidenceKind
 from attacksurf.domain.sandbox import SandboxResult
@@ -139,17 +139,45 @@ class WrapperFinding(_StrictModel):
     line: int = Field(ge=1)
     preview: str = Field(pattern=PREVIEW_RE.pattern)
     sha256: str = Field(pattern=SHA256_RE.pattern)
+    # Contract v2 (#217): the repository's own `.gitleaksignore` names this result.
+    suppressed: bool = False
+    suppression_reason: Literal["gitleaksignore"] | None = None
 
 
 class SecretsOkPayload(_StrictModel):
-    version: Literal[1]
+    version: Literal[1, 2]
     status: Literal["ok"]
     extraction: ExtractionPayload
     findings: tuple[WrapperFinding, ...] = Field(max_length=MAX_FINDINGS)
+    # v2 only: how many results the repository's own ignore file suppressed, and an oversized
+    # file was ignored rather than applied.
+    suppressed: int = Field(default=0, ge=0)
+    ignore_file_ignored: bool = False
+
+    @model_validator(mode="after")
+    def check_suppression(self) -> Self:
+        count_fields = {"suppressed", "ignore_file_ignored"}
+        finding_fields = {"suppressed", "suppression_reason"}
+        if self.version == 1:
+            if self.model_fields_set & count_fields or any(
+                item.model_fields_set & finding_fields for item in self.findings
+            ):
+                raise ValueError("contract v1 has no suppression fields")
+        elif "suppressed" not in self.model_fields_set or any(
+            finding_fields - item.model_fields_set for item in self.findings
+        ):
+            raise ValueError("contract v2 requires suppression fields")
+        if any(item.suppressed != (item.suppression_reason is not None) for item in self.findings):
+            raise ValueError("suppression flag and reason do not match")
+        if self.ignore_file_ignored and self.suppressed:
+            raise ValueError("an ignored file cannot suppress findings")
+        if self.suppressed != sum(1 for finding in self.findings if finding.suppressed):
+            raise ValueError("suppressed count does not match the findings")
+        return self
 
 
 class SecretsFailurePayload(_StrictModel):
-    version: Literal[1]
+    version: Literal[1, 2]
     status: Literal["rejected", "error"]
     reason: str = Field(min_length=1, max_length=64)
 
@@ -179,7 +207,7 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _parse_contract_v1(result: SandboxResult) -> SecretsOkPayload:
+def _parse_contract(result: SandboxResult) -> SecretsOkPayload:
     if result.timed_out:
         raise ScannerError("Code secret scan timed out.")
     if result.output_exceeded or len(result.stdout) > MAX_ANALYZER_STDOUT_BYTES:
@@ -218,10 +246,13 @@ def _parse_contract_v1(result: SandboxResult) -> SecretsOkPayload:
 class _FindingGroup:
     preview: str
     gitleaks_rules: set[str] = field(default_factory=set)
-    occurrences: dict[tuple[str, int], bool] = field(default_factory=dict)
+    # `(path, line) -> (test_path, suppressed_by_the_repository)`
+    occurrences: dict[tuple[str, int], tuple[bool, bool]] = field(default_factory=dict)
 
 
-def _bounded_extraction_details(extraction: ExtractionPayload) -> dict[str, JsonValue]:
+def _bounded_extraction_details(
+    extraction: ExtractionPayload, *, suppressed: int | None, ignore_file_ignored: bool
+) -> dict[str, JsonValue]:
     sample: list[JsonValue] = [
         {"path": entry.path, "reason": entry.reason} for entry in extraction.skipped_sample
     ]
@@ -234,6 +265,10 @@ def _bounded_extraction_details(extraction: ExtractionPayload) -> dict[str, Json
             "skipped": extraction.skipped,
             "skipped_sample": sample,
         }
+        if suppressed is not None:
+            details["suppressed"] = suppressed
+        if ignore_file_ignored:
+            details["ignore_file_ignored"] = True
         if truncated:
             details["skipped_sample_truncated"] = True
         encoded = json.dumps({"secrets_scan": details}, ensure_ascii=False, allow_nan=False).encode(
@@ -262,7 +297,7 @@ def parse_secrets_output(
     secret_hasher: SecretHasher,
 ) -> ScanOutput:
     """Validate wrapper output, key-hash secrets per org, group occurrences, and cap details."""
-    ok = _parse_contract_v1(result)
+    ok = _parse_contract(result)
 
     groups: dict[tuple[str, str], _FindingGroup] = {}
     for item in ok.findings:
@@ -277,17 +312,34 @@ def parse_secrets_output(
             group = _FindingGroup(preview=item.preview)
             groups[key] = group
         group.gitleaks_rules.add(item.rule)
-        group.occurrences[(item.path, item.line)] = is_test_path(item.path)
+        occurrence = (item.path, item.line)
+        # Several rules or redacted paths can map to the same displayed occurrence. Never let
+        # a duplicate that was ignored overwrite a live match at that location.
+        _, prior_suppressed = group.occurrences.get(occurrence, (False, True))
+        group.occurrences[occurrence] = (
+            is_test_path(item.path),
+            prior_suppressed and item.suppressed,
+        )
 
     findings: list[RawFinding] = []
     for (catalog_rule, keyed_hash), group in sorted(groups.items()):
         sorted_occ = sorted(group.occurrences.items(), key=lambda pair: pair[0])
         shown_occ: list[JsonValue] = [
-            {"path": path, "line": line, "test_path": test_flag}
-            for (path, line), test_flag in sorted_occ[:MAX_OCCURRENCES]
+            {
+                "path": path,
+                "line": line,
+                "test_path": test_flag,
+                "suppressed": suppressed_flag,
+            }
+            for (path, line), (test_flag, suppressed_flag) in sorted_occ[:MAX_OCCURRENCES]
         ]
         gitleaks_rule = sorted(group.gitleaks_rules)[0]
-        test_only = all(test_flag for _, test_flag in sorted_occ)
+        test_only = all(test_flag for _, (test_flag, _suppressed) in sorted_occ)
+        suppressed_occurrences = sum(
+            1 for _, (_test_flag, suppressed_flag) in sorted_occ if suppressed_flag
+        )
+        # Only a fully ignored group is suppressed: one live occurrence keeps the finding real.
+        source_suppressed = suppressed_occurrences == len(sorted_occ)
         evidence = RawEvidence(
             kind=EvidenceKind.RAW,
             data={
@@ -297,6 +349,8 @@ def parse_secrets_output(
                 "occurrences": shown_occ,
                 "occurrences_truncated": len(sorted_occ) > MAX_OCCURRENCES,
                 "test_only": test_only,
+                "source_suppressed": source_suppressed,
+                "suppressed_occurrences": suppressed_occurrences,
             },
         )
         remediation_ctx = {"gitleaks_rule": gitleaks_rule} if catalog_rule == FALLBACK_RULE else {}
@@ -307,11 +361,19 @@ def parse_secrets_output(
                 confidence=Confidence.HIGH,
                 remediation_context=remediation_ctx,
                 evidence=(evidence,),
+                suppressed=source_suppressed,
+                suppression_reason="gitleaksignore" if source_suppressed else None,
             )
         )
 
     observation = AssetObservation(
         asset=target,
-        details={"secrets_scan": _bounded_extraction_details(ok.extraction)},
+        details={
+            "secrets_scan": _bounded_extraction_details(
+                ok.extraction,
+                suppressed=None if ok.version == 1 else ok.suppressed,
+                ignore_file_ignored=ok.ignore_file_ignored,
+            )
+        },
     )
     return ScanOutput(findings=tuple(findings), observations=(observation,))

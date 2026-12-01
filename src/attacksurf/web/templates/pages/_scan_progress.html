@@ -64,6 +64,12 @@
     {%- endif %}
     {%- endif %}
 
+    {%- if detail.secrets_suppressed is defined and detail.secrets_suppressed is not none %}
+    <p>Secret matches suppressed by <code>.gitleaksignore</code>: {{ detail.secrets_suppressed }}</p>
+    {%- if detail.secrets_ignore_file_ignored %}
+    <p class="muted"><code>.gitleaksignore</code> exceeded a limit and was not applied.</p>
+    {%- endif %}
+    {%- endif %}
     {%- if detail.diff %}
     <h3>Changes since the last scan</h3>
     <div class="table-wrap">

@@ -104,6 +104,22 @@ def alice_org(db_session: Session, alice: FlaskClient) -> UUID:
     return _org_id(db_session, "alice@example.com")
 
 
+def test_source_suppression_is_visible_beside_the_workflow_status(
+    alice: FlaskClient, db_session: Session, alice_org: UUID
+) -> None:
+    asset = _asset(db_session, alice_org)
+    finding = _finding(db_session, alice_org, asset.id)
+    finding.suppressed, finding.suppression_reason = True, "gitleaksignore"
+    db_session.commit()
+    finding_id = finding.id
+
+    for path in ("/findings", f"/findings/{finding_id}"):
+        response = alice.get(path)
+        assert response.status_code == 200
+        assert b"Suppressed by <code>.gitleaksignore</code>" in response.data
+        assert b">open</span>" in response.data
+
+
 def test_findings_page_lists_and_filters(
     alice: FlaskClient, db_session: Session, alice_org: UUID
 ) -> None:

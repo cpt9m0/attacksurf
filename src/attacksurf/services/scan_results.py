@@ -589,6 +589,8 @@ def _upsert_finding(
         severity=severity,
         confidence=raw.confidence,
         scanner=scanner,
+        suppressed=raw.suppressed,
+        suppression_reason=raw.suppression_reason,
         evidence_digest=digest,
         first_seen=seen,
         last_seen=seen,
@@ -601,7 +603,7 @@ def _upsert_finding(
         )
     )
     if created_id is not None:
-        _record_observation(session, scan, created_id, severity)
+        _record_observation(session, scan, created_id, severity, suppressed=raw.suppressed)
         return created_id, True, False
     new = stmt.excluded
     # Equal timestamps still need a deterministic order: replay must not move scan pointers.
@@ -629,6 +631,8 @@ def _upsert_finding(
             "remediation",
             "references",
             "last_seen_scan_id",
+            "suppressed",
+            "suppression_reason",
             "evidence_digest",
         )
     }
@@ -661,11 +665,13 @@ def _upsert_finding(
         ).returning(Finding),
         execution_options={"populate_existing": True},
     ).one()
-    _record_observation(session, scan, finding.id, severity)
+    _record_observation(session, scan, finding.id, severity, suppressed=raw.suppressed)
     return finding.id, False, reopen and finding.status is FindingStatus.OPEN
 
 
-def _record_observation(session: Session, scan: Scan, finding_id: UUID, severity: Severity) -> None:
+def _record_observation(
+    session: Session, scan: Scan, finding_id: UUID, severity: Severity, *, suppressed: bool
+) -> None:
     """Remember that this scan observed the finding; a replay cannot add a second row."""
     session.execute(
         insert(FindingObservation)
@@ -675,6 +681,7 @@ def _record_observation(session: Session, scan: Scan, finding_id: UUID, severity
             scan_id=scan.id,
             finding_id=finding_id,
             severity=severity,
+            suppressed=suppressed,
         )
         .on_conflict_do_nothing(
             index_elements=[
