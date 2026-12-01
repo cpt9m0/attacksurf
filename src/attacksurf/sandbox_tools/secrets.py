@@ -14,10 +14,12 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 from attacksurf.sandbox_tools.extract import ArchiveRejected, Manifest, extract_archive
+from attacksurf.sandbox_tools.references import extract_references
 
 CONTRACT_VERSION = 1
 MAX_FINDINGS = 1000
@@ -263,11 +265,20 @@ def scan_archive(
             ignore_path=ignore_path,
         )
         findings, replacements = _parse_report(report_path, tree_dir)
+        try:
+            refs = extract_references(
+                tree_dir,
+                (entry.path for entry in manifest.files),
+                secrets=(secret for secret, _ in replacements),
+            )
+        except OSError as exc:
+            raise _WrapperOutcome(EXIT_ERROR, "error", "io_error") from exc
         payload: dict[str, Any] = {
             "version": CONTRACT_VERSION,
             "status": "ok",
             "extraction": _extraction_summary(manifest, replacements),
             "findings": findings,
+            "references": [asdict(ref) for ref in refs],
         }
         encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(encoded) > MAX_OUTPUT_BYTES:

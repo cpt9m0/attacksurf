@@ -46,14 +46,16 @@ sandbox to production with the first analyzer, but this one ships before product
 - Only the current files are scanned. `git`, which ADR 0018 ships for history, comes with #216.
 
 ### Output contract v1
-The wrapper prints one JSON document. A successful run has exactly these keys:
+The wrapper prints one JSON document. A successful run has the following fields (the
+`references` field was added in #96; the worker also accepts older output without it):
 
 ```json
 {"version": 1, "status": "ok",
  "extraction": {"format": "zip", "files": 12, "total_bytes": 4096, "skipped": 1,
                 "skipped_sample": [{"path": "docs/link", "reason": "symlink"}]},
  "findings": [{"rule": "aws-access-token", "path": "src/a.py", "line": 12,
-               "preview": "AKIA…WXYZ", "sha256": "<64 lowercase hex>"}]}
+               "preview": "AKIA…WXYZ", "sha256": "<64 lowercase hex>"}],
+ "references": [{"host": "api.example.com", "scheme": "https", "port": null, "in_config": true}]}
 ```
 
 Otherwise it is `{"version": 1, "status": "rejected" | "error", "reason": "<code>"}`.

@@ -626,6 +626,13 @@ Server-rendered Jinja templates + HTMX for partial updates (polling for job prog
   concurrent upload of the same name; an enqueue failure fails the scan, deletes the artifact and
   raises `ScanNotQueued` (503). The store-artifact, scan, audit and workflow part is
   `services.uploads.store_and_queue_analysis`, shared with the binary upload.
+- Static repository references (#96) use the same sandbox run and extracted tree. The worker
+  validates bounded host, IP, cloud-storage name, and HTTP(S) origin candidates; only hostnames
+  at or under a currently verified root of the same org yield `references` edges. New
+  subdomains and supported web origins are children of that DNS root, not the repo. Other
+  candidates are metadata (`Asset.details["static_references"]`), never scan targets. The
+  scanner adds at most one `code.references.internal_host` finding for shipped config. The
+  common `ScanOutput.static_references` contract and persistence also accept binary roots (#68).
 - `POST /assets/upload-binary` → `services.binaries.upload_binary` (#101): gates on the leading
   bytes (`domain.artifacts.sniff_binary`: ELF, `MZ`, Mach-O, universal Mach-O or zip; 415
   otherwise, nothing written), hashes the spooled upload in chunks (413 over the cap), checks that its

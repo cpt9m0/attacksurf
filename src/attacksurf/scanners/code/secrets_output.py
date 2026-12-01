@@ -11,6 +11,8 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
 from attacksurf.domain.findings import Confidence, EvidenceKind
+from attacksurf.domain.references import MAX_STATIC_REFERENCES, StaticReference
+from attacksurf.domain.rules.code import INTERNAL_HOST
 from attacksurf.domain.sandbox import SandboxResult
 from attacksurf.domain.scanners import (
     MAX_ASSET_DETAILS_BYTES,
@@ -146,6 +148,9 @@ class SecretsOkPayload(_StrictModel):
     status: Literal["ok"]
     extraction: ExtractionPayload
     findings: tuple[WrapperFinding, ...] = Field(max_length=MAX_FINDINGS)
+    references: tuple[StaticReference, ...] | None = Field(
+        default=None, max_length=MAX_STATIC_REFERENCES
+    )
 
 
 class SecretsFailurePayload(_StrictModel):
@@ -310,8 +315,27 @@ def parse_secrets_output(
             )
         )
 
+    if internal := _internal_host_finding(ok.references or ()):
+        if len(findings) >= MAX_FINDINGS:
+            raise ScannerError("Code analysis produced too many findings.")
+        findings.append(internal)
     observation = AssetObservation(
         asset=target,
         details={"secrets_scan": _bounded_extraction_details(ok.extraction)},
     )
-    return ScanOutput(findings=tuple(findings), observations=(observation,))
+    return ScanOutput(
+        findings=tuple(findings), observations=(observation,), static_references=ok.references
+    )
+
+
+def _internal_host_finding(references: tuple[StaticReference, ...]) -> RawFinding | None:
+    # Keep the finding identity stable as hosts move or change within the evidence sample.
+    hosts = sorted({ref.host for ref in references if ref.in_config and ref.is_internal})
+    if not hosts:
+        return None
+    limit = 20
+    shown: list[JsonValue] = list(hosts[:limit])
+    return RawFinding(
+        rule_id=INTERNAL_HOST.id,
+        evidence=(RawEvidence(data={"hosts": shown, "truncated": len(hosts) > limit}),),
+    )

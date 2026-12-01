@@ -51,6 +51,7 @@ class RelationKind(StrEnum):
     CNAME_TO = "cname_to"
     SUBDOMAIN_OF = "subdomain_of"
     SERVES = "serves"
+    REFERENCES = "references"
 
 
 class AssetError(Exception):
