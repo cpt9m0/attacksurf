@@ -439,9 +439,25 @@ flowchart LR
   discovered assets per root (`max_discovered_assets`), enforced by the scanner and at
   persistence; CT discovery marks wildcard zones in `Asset.details`, and `dns.resolve` does not
   deactivate a marked zone on an empty answer.
-- Repository fetches (ADR 0017, not built yet) use `ScopeGuard.check_fetch` and a separate
-  streaming port for git smart HTTP (dulwich over the pinned client). There's no `git` binary
-  with network access, hosts come from an allowlist in code, and packs are stored unparsed.
+- **Repository fetches (#88, ADR 0017):** public `https://` repositories on the fixed code
+  allowlist (`github.com`, `gitlab.com`; exact host match, never settings or user input) are
+  registered via `services.repos.add_repo_url` (`POST /assets/repo-url`, stored as `host/path`)
+  and queued onto the dedicated `fetch` queue as `fetch.repository` (`workers/tasks/fetch.py`),
+  consumed by `worker-fetch` (internet egress, no `sandbox-launcher` access).
+  `services.repo_fetches.run_repo_fetch` calls `ScopeGuard.check_fetch` (`infra/scope_guard.py`)
+  to obtain a `FetchGrant` backed by `PinnedGitTransport` (`infra/git_transport.py`, streaming
+  `GET /<path>.git/info/refs?service=git-upload-pack` and `POST /<path>.git/git-upload-pack`
+  over a pinned public IP, `Accept-Encoding: identity`, rejecting any 3xx redirect, any
+  `Content-Encoding`, or non-smart `Content-Type`, capped at 8 MiB ref advertisement, 256 MiB
+  total body, `REPO_FETCH_TIMEOUT` 180 s wall clock, and 30 s read stall).
+  `DulwichGitFetcher` (`infra/git_fetcher.py`, the sole module allowed to import `dulwich`,
+  enforced by import-linter; `urllib3` is banned everywhere) drives smart HTTP v2/v1 shallow
+  fetches (`REPO_HISTORY_DEPTH`, default 50) without ever running a `git` binary with network
+  access, calling `get_transport_and_path`, following submodules/LFS, or unpacking objects
+  outside the sandbox. Pack bytes stream straight into encrypted `Artifact` storage (`git_pack`),
+  partial data is deleted on any abort/timeout/stall, and the fetched commit SHA is recorded on
+  the scan. An injectable `Authorization` header seam (`AuthorizationProvider`, restricted to
+  `github.com` in `ScopeGuard.check_fetch`) prepares #91 without storing credentials.
   Archives arrive by upload only and are extracted inside the sandbox (`sandbox_tools.extract`).
 
 ## AI layer
@@ -486,6 +502,13 @@ flowchart LR
 - Without an instance key and model, `create_app` logs once that AI is off for orgs without
   their own key.
 - AI consumes **normalized findings only**; scan-derived text is treated as untrusted data.
+- Code and binary content follow ADR 0037: `ai/redaction.py` runs over every snippet before the
+  prompt (secret patterns, `key = value` assignments, high-entropy tokens, home paths, e-mails;
+  an ambiguous token drops the snippet), snippets are capped (≤10 lines / 2,000 chars each, ≤5 per
+  finding, ≤40,000 chars per call), and they are only sent when the org's
+  `OrgSettings.ai_code_snippets` is on (default off, admin-only, audited). Binary findings never
+  carry bytes or disassembly. Each such call records snippet counts on `llm_usage` and an
+  `ai.code_snippets_sent` audit row with finding IDs and a SHA-256 of the `<scan_data>` block.
 - AI output is advisory: adjusted severity is shown next to the scanner's severity and never
   auto-closes findings.
 - Triage (#25, #81, ADR 0029): its reply models live in `ai/schemas.py`
@@ -629,6 +652,13 @@ Server-rendered Jinja templates + HTMX for partial updates (polling for job prog
   fails the scan, deletes the artifact and
   raises `ScanNotQueued` (503). The store-artifact, scan, audit and workflow part is
   `services.uploads.store_and_queue_analysis`, shared with the binary upload.
+- Static repository references (#96) use the same sandbox run and extracted tree. The worker
+  validates bounded host, IP, cloud-storage name, and HTTP(S) origin candidates; only hostnames
+  at or under a currently verified root of the same org yield `references` edges. New
+  subdomains and supported web origins are children of that DNS root, not the repo. Other
+  candidates are metadata (`Asset.details["static_references"]`), never scan targets. The
+  scanner adds at most one `code.references.internal_host` finding for shipped config. The
+  common `ScanOutput.static_references` contract and persistence also accept binary roots (#68).
 - `POST /assets/upload-binary` → `services.binaries.upload_binary` (#101): gates on the leading
   bytes (`domain.artifacts.sniff_binary`: ELF, `MZ`, Mach-O, universal Mach-O or zip; 415
   otherwise, nothing written), hashes the spooled upload in chunks (413 over the cap), checks that its

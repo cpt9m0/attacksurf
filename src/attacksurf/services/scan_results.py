@@ -41,6 +41,7 @@ from attacksurf.services.assets import (
     record_relations,
 )
 from attacksurf.services.scans import TERMINAL
+from attacksurf.services.static_references import record_static_references
 
 OBSERVED_AT = "observed_at"
 
@@ -125,6 +126,21 @@ def persist_scan_output(
         seen=seen,
         scan_id=scan.id,
     )
+    if output.static_references is not None:
+        if asset.id != root.id or asset.type not in {AssetType.REPO, AssetType.BINARY}:
+            raise ValueError("static references require a repository or binary root")
+        details = record_static_references(
+            session, scan, asset, output.static_references, seen=seen
+        )
+        _observe(
+            asset,
+            AssetObservation(
+                asset=AssetRef(type=asset.type, value=asset.value),
+                details={"static_references": details},
+            ),
+            seen,
+            scan.id,
+        )
     # The cap may have dropped a discovered name; links to it are skipped, never guessed.
     _persist_relations(
         session,

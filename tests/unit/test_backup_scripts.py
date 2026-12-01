@@ -320,6 +320,8 @@ def test_restore_live_preserves_image_stages_clean_db_and_migrates(tmp_path: Pat
     )
     assert "worker-active" in stop_line
     assert "worker-active" in up_line
+    assert "worker-fetch" in stop_line
+    assert "worker-fetch" in up_line
     assert (
         calls.index(stop_line)
         < calls.index(migrate_line)
