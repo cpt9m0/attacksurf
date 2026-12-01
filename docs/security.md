@@ -213,14 +213,12 @@ must confirm the artifact belongs to the org before asking. What it guarantees:
   only outside prod with `SANDBOX_ALLOW_RUNC=true`, and logs `sandbox_launcher_runc_fallback`. If
   the proxy can't be asked, it exits rather than retry. Dev Compose defaults to
   `SANDBOX_ALLOW_RUNC=true` (weaker isolation than `runsc`); prod refuses it.
-- **Dev topology (ADR 0031, prod has none yet).** Behind the opt-in `sandbox` profile, the
-  `sandbox` network is `internal` (no route outside; Postgres and Redis are not on it). Only
-  `sandbox-proxy` mounts the Docker socket. The launcher and proxy read the process environment
-  only, so no `.env`, database URL or encryption key reaches them. `worker-analysis` is on both
-  networks; the launcher mounts the staging folder read-only and the worker read-write.
-- **Known limit: proxy trust.** The proxy has no caller authentication and the worker shares its
-  network, so a compromised worker could ask Docker for any create the proxy policy allows. Dev
-  accepts this; #92 must close it before prod.
+- **Compose topology (dev and prod).** The unauthenticated proxy and launcher share an
+  internal link with no other members. The launcher and `worker-analysis` communicate over a
+  separate internal link. Only the worker shares a network with Postgres and Redis, and only the
+  proxy mounts the Docker socket. The launcher and proxy have neither app secrets nor access to
+  the ciphertext store; both mount the plaintext staging root read-only. Only the worker writes
+  there. Dev keeps the stack behind the opt-in `sandbox` profile.
 - **Known limit.** A container that exits and is removed before Docker registers the removed-wait
   makes the wait fail, so the run fails (503) instead of reporting an unconfirmed exit code.
 
@@ -236,12 +234,10 @@ must confirm the artifact belongs to the org before asking. What it guarantees:
 - **Fixtures never run in prod.** `SANDBOX_FIXTURE_ANALYZERS` is refused when `ENV=prod`, the
   launcher's own selection ignores it there, and tests keep fixture names out of `CATALOG` and
   the committed `sandbox-images.lock`.
-- **Compose isolation (dev only).** `tests/unit/test_sandbox_compose.py` fails if the rendered
-  `compose.yaml` gives the launcher or proxy another setting, an env file or secrets, changes the
-  mounts of the three sandbox services or the members of the internal network, or publishes a
-  port from them. Its all-services socket check matches only paths containing `docker.sock`, so
-  it misses another service mounting `/run` or `/var/run`. `compose.prod.yaml` has no sandbox
-  services yet; #92 must extend these checks when it adds them.
+- **Compose isolation.** `tests/unit/test_sandbox_compose.py` renders both Compose files and checks
+  the sandbox networks, mounts, secrets, ports and profiles. In prod, the exact allowlist of host
+  binds also catches socket aliases or a parent mount such as `/run` or `/var/run`. The gVisor CI
+  job starts the production services and checks that a worker cannot connect directly to the proxy.
 
 #### Worker-side client and tenant safety
 

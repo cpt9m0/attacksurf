@@ -1,4 +1,4 @@
-"""The dev stack's sandbox walls (ADRs 0016 and 0028), read from the rendered `compose.yaml` (#84).
+"""The dev and production sandbox walls (ADRs 0016 and 0028), from rendered Compose config.
 
 Nothing is started and the daemon isn't contacted. Only the committed file is rendered: no
 `compose.override.yaml`, no `.env` and no shell variables. Failures name services, keys and
@@ -7,6 +7,7 @@ mounts, never environment values.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -42,6 +43,15 @@ Mount = tuple[str, str, str, bool]
 
 @pytest.fixture(scope="module")
 def config(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+    return _render_config(tmp_path_factory, "compose.yaml")
+
+
+@pytest.fixture(scope="module")
+def production(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+    return _render_config(tmp_path_factory, "compose.prod.yaml")
+
+
+def _render_config(tmp_path_factory: pytest.TempPathFactory, compose_file: str) -> dict[str, Any]:
     if DOCKER is None:
         reason = "the sandbox compose guard needs Docker Compose"
         if os.environ.get("CI") == "true":
@@ -55,13 +65,15 @@ def config(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
         name: os.environ[name] for name in ("PATH", "HOME", "DOCKER_CONFIG") if name in os.environ
     }
 
+    if compose_file == "compose.prod.yaml":
+        env["SANDBOX_DOCKER_GID"] = "21415"  # synthetic host socket GID
     result = subprocess.run(  # noqa: S603 (fixed local Compose config, no daemon or secrets)
         [
             DOCKER,
             "compose",
             # Naming the file also keeps a local `compose.override.yaml` out.
             "-f",
-            str(ROOT / "compose.yaml"),
+            str(ROOT / compose_file),
             "--env-file",
             str(empty_env_file),
             "--profile",
@@ -131,22 +143,25 @@ def test_sandbox_services_get_only_their_own_settings(
     assert not other_sources, f"{name} must not use {other_sources}"
 
 
-@pytest.mark.parametrize("name", [PROXY, LAUNCHER])
-def test_sandbox_services_are_only_on_the_internal_sandbox_network(
-    config: dict[str, Any], name: str
+@pytest.mark.parametrize(
+    ("config_name", "app_link"), [("config", "default"), ("production", "internal")]
+)
+def test_proxy_network_is_reachable_only_by_launcher(
+    request: pytest.FixtureRequest, config_name: str, app_link: str
 ) -> None:
-    joined = set(config["services"][name].get("networks", {}))
-
-    assert joined == {"sandbox"}, f"{name} is on networks {sorted(joined)}"
-    assert config["networks"]["sandbox"].get("internal") is True, "`sandbox` must be internal"
-
-
-def test_sandbox_network_holds_only_the_sandbox_services(services: dict[str, Any]) -> None:
-    members = {
-        name for name, service in services.items() if "sandbox" in service.get("networks", {})
-    }
-
-    assert members == set(SANDBOX_SERVICES), f"services on `sandbox`: {sorted(members)}"
+    rendered = request.getfixturevalue(config_name)
+    services = rendered["services"]
+    proxy_link, launcher_link = "sandbox-proxy", "sandbox-launcher"
+    assert set(services[PROXY]["networks"]) == {proxy_link}
+    assert set(services[LAUNCHER]["networks"]) == {launcher_link, proxy_link}
+    assert set(services[WORKER]["networks"]) == {app_link, launcher_link}
+    for link, expected in ((proxy_link, {LAUNCHER, PROXY}), (launcher_link, {WORKER, LAUNCHER})):
+        assert rendered["networks"][link].get("internal") is True
+        assert {
+            name for name, svc in services.items() if link in svc.get("networks", {})
+        } == expected
+    for name, service in services.items():
+        assert not service.get("network_mode"), name
 
 
 def test_launcher_mounts_the_artifact_root_read_only_at_the_same_path(
@@ -199,10 +214,8 @@ def test_analysis_worker_stages_artifacts_without_the_docker_socket(
         ("bind", root, root, False),
     }
 
-    joined = set(worker.get("networks", {}))
     found = mounts(worker)
 
-    assert joined == {"default", "sandbox"}, f"{WORKER} is on networks {sorted(joined)}"
     assert worker_uses_same_root, f"{WORKER} and {LAUNCHER} differ on SANDBOX_ARTIFACT_ROOT"
     assert found == expected, (
         f"{WORKER}: unexpected mounts {sorted(found - expected)}, "
@@ -210,7 +223,11 @@ def test_analysis_worker_stages_artifacts_without_the_docker_socket(
     )
 
 
-def test_only_the_analysis_worker_knows_the_launcher_url(services: dict[str, Any]) -> None:
+@pytest.mark.parametrize("config_name", ["config", "production"])
+def test_only_the_analysis_worker_knows_the_launcher_url(
+    request: pytest.FixtureRequest, config_name: str
+) -> None:
+    services = request.getfixturevalue(config_name)["services"]
     key = "SANDBOX_LAUNCHER_URL"
     # A service with an env file must pin the key to "", or `.env` could supply a URL.
     wrong = sorted(
@@ -236,5 +253,63 @@ def test_sandbox_services_publish_no_ports_and_are_opt_in(
     assert profiles == ["sandbox"], f"{name} has profiles {profiles}"
 
 
-def test_committed_sandbox_images_lock_stays_empty_until_prod() -> None:
-    assert json.loads((ROOT / "sandbox-images.lock").read_text()) == {}
+def test_production_sandbox_only_the_proxy_can_mount_the_socket(production: dict[str, Any]) -> None:
+    services = production["services"]
+    root = "/var/lib/attacksurf/sandbox-staging"
+    # Exact bind sources: catches aliases, parent mounts (including /run, /var/run and /),
+    # and a socket mounted at any container path. Named volumes cannot hide host binds.
+    expected = {
+        PROXY: {("bind", DOCKER_SOCKET, DOCKER_SOCKET, True), ("bind", root, root, True)},
+        LAUNCHER: {("bind", root, root, True)},
+        WORKER: {("bind", root, root, False)},
+    }
+    for name, service in services.items():
+        assert {mount for mount in mounts(service) if mount[0] == "bind"} == expected.get(
+            name, set()
+        ), name
+        assert not service.get("volumes_from"), name
+        assert not service.get("privileged"), name
+    for volume in production["volumes"].values():
+        assert volume.get("driver", "local") == "local"
+        assert not volume.get("driver_opts")
+        assert not volume.get("external")
+
+
+def test_production_sandbox_starts_hardened_without_app_secrets(production: dict[str, Any]) -> None:
+    services = production["services"]
+    for name in SANDBOX_SERVICES:
+        service = services[name]
+        assert not service.get("profiles"), name
+        assert service["healthcheck"]["test"][0] != "NONE", name
+        assert service["environment"]["ENV"] == "prod", name
+        assert (
+            service["environment"]["SANDBOX_ARTIFACT_ROOT"] == "/var/lib/attacksurf/sandbox-staging"
+        )
+        if name != WORKER:
+            assert not {"env_file", "secrets", "configs"} & set(service), name
+            assert not service.get("cap_add"), name
+            assert set(service["environment"]) == (
+                PROXY_SETTINGS if name == PROXY else LAUNCHER_SETTINGS
+            )
+            assert service["environment"]["SANDBOX_ALLOW_RUNC"] == "false", name
+            assert service["environment"]["SANDBOX_IMAGES_LOCK"] == "/app/sandbox-images.lock", name
+    assert services[LAUNCHER]["environment"]["SANDBOX_FIXTURE_ANALYZERS"] == "false"
+    assert services[LAUNCHER]["depends_on"][PROXY]["condition"] == "service_healthy"
+    assert services[PROXY]["group_add"] == ["21415"]
+    assert all(not service.get("group_add") for name, service in services.items() if name != PROXY)
+    assert services[PROXY]["image"] == services[LAUNCHER]["image"] == services["web"]["image"]
+    assert ("volume", "sandbox-proxy-state", PROXY_STATE_TARGET, False) in mounts(services[PROXY])
+    assert all(
+        mount[1] != "artifact-store"
+        for name in (PROXY, LAUNCHER)
+        for mount in mounts(services[name])
+    )
+
+
+def test_production_lock_allows_only_real_analyzers_by_registry_digest() -> None:
+    images = json.loads((ROOT / "sandbox-images.lock").read_text())
+    assert set(images) == {"binary-native", "gitleaks"}
+    for analyzer, image in images.items():
+        assert re.fullmatch(
+            rf"ghcr\.io/cpt9m0/attacksurf-sandbox-{analyzer}@sha256:[0-9a-f]{{64}}", image
+        )

@@ -44,7 +44,7 @@ running exits immediately without doing anything.
 
 | File | Purpose |
 |---|---|
-| `compose.prod.yaml` | the stack: `cloudflared`, `caddy`, `web`, `worker-passive`, `worker-ai`, `beat`, `postgres`, `redis`, one-off `migrate`; all hardened with `read_only`, `cap_drop: [ALL]`, `no-new-privileges`, resource/PID caps, `internal` network isolation, and bounded `json-file` log rotation |
+| `compose.prod.yaml` | the stack: ingress, web, workers, sandbox, beat, Postgres and Redis; all hardened with read-only root filesystems, dropped capabilities, resource caps, isolated networks and bounded logs |
 | `deploy/Caddyfile` | `www` → apex redirect, security headers, visitor IP forwarding, proxy to `web` |
 | `deploy/Caddy.Dockerfile` | non-root Caddy (`uid 10001`) with this Caddyfile baked in (no plugins needed) |
 | `deploy/attacksurf.env.example` | copy of the app env file; filled copy lives on the host |
@@ -496,17 +496,57 @@ healthchecks: worker probes use `celery inspect ping` targeting `passive@$HOSTNA
 `ai@$HOSTNAME`; the beat probe checks the broker connection. All substitute the Redis password
 from the secret at probe time, the same way the entrypoint does for the main process. An unhealthy worker fails the deploy and rolls back.
 
-## Analysis sandbox (not deployed yet)
+## Analysis sandbox
 
-Production runs none of the sandbox services: `sandbox-proxy`, `sandbox-launcher` and
-`worker-analysis` exist only in the dev `compose.yaml` (ADR 0031). Until #92 adds them, upload
-jobs stay queued. This is a checklist for that change, not steps to follow now:
+Before the first deploy of #215, prepare the Docker host (Linux amd64 or arm64):
 
-- register `runsc` (gVisor) in the VPS `/etc/docker/daemon.json`; prod refuses `runc`;
-- pick a host staging folder and mount it at the same path in the worker and the launcher;
-- give the proxy's Docker socket group to uid 10001 (`group_add`);
-- remember that `deploy.sh` waits for every service to be healthy, so a sandbox service that
-  cannot start fails the deploy and rolls it back.
+```bash
+sudo apt-get install -y jq zstd
+scripts/install-runsc.sh   # checks the pinned archive, registers runsc and reloads Docker
+sudo install -d -m 0755 -o 10001 -g 10001 /var/lib/attacksurf/sandbox-staging
+sudo docker info --format '{{with index .Runtimes "runsc"}}{{.Path}}{{end}}'
+```
+
+The staging directory must be a real directory, owned by uid 10001, not group/other-writable,
+with a trusted host parent. It contains temporary **plaintext**, not the encrypted artifact store;
+never share it with another stack or back it up. The worker writes to it; the launcher and proxy
+mount it read-only. Only the proxy mounts `/var/run/docker.sock`. `deploy.sh` reads the socket's
+actual numeric GID and passes `SANDBOX_DOCKER_GID` to Compose; only `sandbox-proxy` gets that group.
+If running Compose by hand as root, export that GID first (`stat -Lc '%g' /var/run/docker.sock`).
+
+Two private networks carry worker → launcher and launcher → proxy traffic, respectively. Do not
+attach other services to either, or publish their ports: the proxy has no caller authentication.
+The launcher exits without `runsc`; neither fixtures nor `runc` are allowed in production.
+
+### Analyzer images and first rollout
+
+CI checks that the built amd64/arm64 OCI indexes match the committed `sandbox-images.lock`. Only a
+push to `main` can run `publish-analyzers`, which publishes the exact digests to GHCR after the
+sandbox tests pass. GitHub makes new packages private by default; after the first publish, make
+`attacksurf-sandbox-gitleaks` and `attacksurf-sandbox-binary-native` public (or give root on the VPS
+read-only registry credentials if keeping packages private). The deploy timer leaves the old stack
+running and retries if a digest cannot be pulled. It checks the staging root and runtime, pulls the
+locked references before migrating or replacing services, and waits for all three services to be
+healthy. For a manual Compose deploy, pull in advance with
+`jq -er '.[]' sandbox-images.lock | xargs -r -n1 sudo docker pull`.
+
+To update an analyzer, regenerate `sandbox-images.lock` with
+`scripts/build-production-analyzers.sh --print-lock` using the digest-pinned BuildKit builder in
+`.github/workflows/ci.yml`. Review the resulting lock changes with the analyzer source changes;
+keep previously deployed digests in GHCR for rollback. Do not switch to tags for deploys.
+
+### Post-deploy smoke test
+
+With `APP_ENCRYPTION_KEY` configured, check all three health statuses:
+
+```bash
+sudo docker compose -f compose.prod.yaml ps worker-analysis sandbox-launcher sandbox-proxy
+```
+
+In a test organization, upload a small zip containing a deliberately fake AWS access-key-shaped
+value on the Assets page. The archive scan should finish with an AWS access key finding whose
+preview shows only four leading and four trailing characters. Never use a real credential for
+this check. CI runs the same check against a disposable production Compose stack under gVisor.
 
 ## Deploying tagged releases from GHCR (self-hosting)
 
@@ -518,9 +558,13 @@ so no registry pull credentials or webhooks are needed on the VPS. Self-hosters 
 prebuilt images can set `WEB_IMAGE` (note that `v0.1.0` Git tags publish `:0.1.0`, `:0.1`,
 `:sha-<short>`, and `:latest`, without a `v` prefix) and pull directly:
 
+Prepare the sandbox host and pull the locked analyzer digests as [described above](#analysis-sandbox)
+first. Run the following from a root shell (to read the mounted secrets):
+
 ```bash
+export SANDBOX_DOCKER_GID=$(stat -Lc '%g' /var/run/docker.sock)
 export WEB_IMAGE=ghcr.io/cpt9m0/attacksurf:0.1.0
-docker compose -f compose.prod.yaml pull web worker-passive worker-ai beat migrate
+docker compose -f compose.prod.yaml pull web worker-passive worker-ai worker-active worker-analysis sandbox-proxy sandbox-launcher beat migrate
 docker compose -f compose.prod.yaml build caddy
 docker compose -f compose.prod.yaml run --rm migrate
 docker compose -f compose.prod.yaml up -d --wait

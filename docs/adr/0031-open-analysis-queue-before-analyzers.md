@@ -7,6 +7,9 @@
   for #102), production waits for #215, and the guard test changes instead of being removed
 - Date: 2026-11-19
 
+#215 completes the production rollout described below. See [Deployment](../deployment.md#analysis-sandbox)
+for the runsc requirement, digest-pinned images, and isolated worker/launcher and launcher/proxy links.
+
 ## Context
 [ADR 0016](0016-analysis-sandbox.md) kept the `analysis` queue reserved until the worker,
 launcher, proxy and at least one analyzer all exist. Since then the upload services have started

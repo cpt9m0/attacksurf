@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Sandbox analyzer for native executables: ELF, PE, and Mach-O (ADR 0016, ADR 0018, #102).
 # Same digest-pinned base as the root Dockerfile; Dependabot watches both.
 
@@ -11,7 +11,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     TMPDIR=/scratch
 
 COPY sandbox/images/binary-native/requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir --no-deps --require-hashes --only-binary=:all: -r /tmp/requirements.txt && \
+RUN pip install --no-cache-dir --no-deps --no-compile --require-hashes --only-binary=:all: -r /tmp/requirements.txt && \
     rm -f /tmp/requirements.txt && \
     mkdir -p -m 0755 /usr/share/licenses/lief /opt/binary-native
 
