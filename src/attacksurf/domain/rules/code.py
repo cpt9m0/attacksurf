@@ -149,7 +149,20 @@ OTHER_SECRET = Rule(
     references=("https://cwe.mitre.org/data/definitions/798.html",),
 )
 
+INTERNAL_HOST = Rule(
+    id="code.references.internal_host",
+    title="Internal endpoint in repository configuration",
+    description="Repository configuration contains private addresses or internal hostnames.",
+    default_severity=Severity.INFO,
+    remediation=(
+        "Review whether the configuration on $target is shipped to untrusted environments. "
+        "Set internal endpoints at deployment time rather than embedding them in distributed files."
+    ),
+    references=(),
+)
+
 CODE_RULES: tuple[Rule, ...] = (
+    INTERNAL_HOST,
     AWS_ACCESS_KEY,
     GITHUB_TOKEN,
     GITLAB_TOKEN,

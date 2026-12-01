@@ -47,9 +47,10 @@ own key) **triages, prioritizes, and explains** them in plain language with fix 
 - **DNS hygiene**: DNSSEC, nameserver and MX configuration, CAA, zone transfer (AXFR) exposure
 - **Domain expiry** monitoring via RDAP
 - **Codebase upload** (dev sandbox): source archives are stored encrypted and scanned in a
-  networkless sandbox for hardcoded secrets with redacted evidence; matches named in
-  `.gitleaksignore` stay visible as suppressed, with a count on the scan (`#212`, `#217`;
-  production waits for `#215`)
+  networkless sandbox for hardcoded secrets with redacted evidence and for static endpoint
+  references; matches named in `.gitleaksignore` stay visible as suppressed, with a count on the
+  scan (`#212`, `#217`), and only references covered by your verified domains are linked as scan
+  targets (`#96`; production waits for `#215`)
 - **Binary and mobile app upload** (early): upload an ELF, PE or Mach-O executable, an APK or an IPA; it is identified by its SHA-256, stored encrypted, never run, and queued for analysis (analyzers are coming)
 - **Asset inventory**: add the domains you own, then browse everything discovered under them
   (filters, search, open findings per asset) and the asset graph: domain → subdomain → CNAME → IP

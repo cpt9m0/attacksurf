@@ -104,6 +104,53 @@ def _ok_result(
     return SandboxResult(exit_code=0, stdout=json.dumps(payload).encode("utf-8"))
 
 
+def test_parse_reference_output_caps_internal_host_evidence_and_ignores_source_only() -> None:
+    payload = json.loads(_ok_result([]).stdout)
+    payload["references"] = [
+        *({"host": f"db-{i:02d}.internal", "in_config": True} for i in range(25)),
+        {"host": "192.168.2.3"},
+        {"host": "127.0.0.1", "in_config": True, "scheme": "http"},
+        {"host": "203.0.113.1", "in_config": True},
+        {"host": "::ffff:100.64.0.1", "in_config": True},
+        {"host": "db-01.internal", "in_config": True, "scheme": "https"},
+    ]
+
+    output = parse_secrets_output(
+        SandboxResult(0, json.dumps(payload).encode()),
+        org_id=uuid4(),
+        target=TARGET,
+        secret_hasher=HmacSecretHasher(b"k" * 32),
+    )
+
+    [finding] = output.findings
+    assert finding.rule_id == "code.references.internal_host"
+    assert finding.evidence[0].data == {
+        "hosts": ["127.0.0.1", "::ffff:100.64.0.1", *(f"db-{i:02d}.internal" for i in range(18))],
+        "truncated": True,
+    }
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        {"host": "https://api.example.com/path"},
+        {"host": "user@api.example.com"},
+        {"host": "api.example.com", "port": 443},
+        {"host": "a.com", "in_config": "true"},
+    ],
+)
+def test_parse_reference_output_rejects_malformed_candidates(reference: dict[str, object]) -> None:
+    payload = json.loads(_ok_result([]).stdout)
+    payload["references"] = [reference]
+    with pytest.raises(ScannerError, match="invalid result"):
+        parse_secrets_output(
+            SandboxResult(0, json.dumps(payload).encode()),
+            org_id=uuid4(),
+            target=TARGET,
+            secret_hasher=HmacSecretHasher(b"k" * 32),
+        )
+
+
 def test_parse_secrets_output_groups_occurrences_keys_hash_and_caps_at_20() -> None:
     org_id = uuid4()
     hasher = HmacSecretHasher(b"k" * 32)
