@@ -37,7 +37,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   findings grouped as secrets / vulnerable dependencies / code patterns / CI/CD & infrastructure
   with `path:line` occurrences linked to the forge blob at the scanned commit (`github.com`,
   `gitlab.com`), and a `Rescan` action that re-queues `analysis.code_scan` for the stored snapshot
-  (`services.repo_views`, `services.repos.start_repo_rescan`, `/api/v1/repositories*`). Tenant
+  (`services.repo_views`, `services.repos.start_repo_rescan`, `/api/v1/repositories*`). A repository
+  fetched as an opaque Git pack is refused with a reason instead of queueing a scan the archive
+  analyzer cannot read, until pack-aware analysis lands (`#216`); finding cards keep their
+  source-suppression marker (`.gitleaksignore`), so an ignored match is never shown as a live
+  secret. Tenant
   isolation, route-security matrix, Playwright layout and screenshot coverage included. On phones
   the nav row now starts at the current page's item, so the new sixth tab is never hidden.
 - Codebase hardcoded secret scanning (`#212`): added repo-root sandbox image builds with allow-list
