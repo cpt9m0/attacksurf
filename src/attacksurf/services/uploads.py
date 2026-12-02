@@ -134,42 +134,8 @@ def store_and_queue_analysis(
         )
         # Commits everything above, then sends.
         if request.pipeline:
-            if not callable(getattr(queue, "enqueue_workflow", None)):
-                raise TypeError("pipeline upload requires a WorkflowQueue")
-            pipeline_queue = cast(PipelineQueue, queue)
-            scanner_names: tuple[str | None, ...] = (
-                request.scanners if request.scanners else (request.scanner,)
-            )
-            analysis_tasks = tuple(
-                JobTask(
-                    request.task_name,
-                    org_id,
-                    jobs.record_job(
-                        session,
-                        org_id=org_id,
-                        scan_id=scan_id,
-                        stage="analysis",
-                        scanner=scanner_name,
-                        asset_id=asset_id,
-                    ).id,
-                )
-                for scanner_name in scanner_names
-            )
-            diff_job = jobs.record_job(session, org_id=org_id, scan_id=scan_id, stage="diff")
-            finalize_job = jobs.record_job(
-                session, org_id=org_id, scan_id=scan_id, stage="finalize"
-            )
-            error_job = jobs.record_job(session, org_id=org_id, scan_id=scan_id, stage="failure")
-            jobs.enqueue_workflow(
-                session,
-                pipeline_queue,
-                (),
-                (
-                    *analysis_tasks,
-                    JobTask("passive.diff", org_id, diff_job.id),
-                    JobTask("passive.finalize", org_id, finalize_job.id),
-                ),
-                JobTask("passive.fail_scan", org_id, error_job.id),
+            enqueue_analysis_workflow(
+                session, queue, request, org_id=org_id, scan_id=scan_id, asset_id=asset_id
             )
         else:
             jobs.create_job(
@@ -195,3 +161,47 @@ def store_and_queue_analysis(
         discard("enqueue_failed")
         raise ScanNotQueued("The scan could not be queued. Try again in a moment.") from exc
     return artifact_id, scan_id
+
+
+def enqueue_analysis_workflow(
+    session: Session,
+    queue: TaskQueue | WorkflowQueue,
+    request: AnalysisRequest,
+    *,
+    org_id: UUID,
+    scan_id: UUID,
+    asset_id: UUID,
+) -> None:
+    """Record the ordered analysis jobs, commit them with the scan, then publish the chain."""
+    if not callable(getattr(queue, "enqueue_workflow", None)):
+        raise TypeError("analysis workflow requires a WorkflowQueue")
+    scanner_names: tuple[str | None, ...] = request.scanners or (request.scanner,)
+    analysis_tasks = tuple(
+        JobTask(
+            request.task_name,
+            org_id,
+            jobs.record_job(
+                session,
+                org_id=org_id,
+                scan_id=scan_id,
+                stage="analysis",
+                scanner=scanner_name,
+                asset_id=asset_id,
+            ).id,
+        )
+        for scanner_name in scanner_names
+    )
+    diff_job = jobs.record_job(session, org_id=org_id, scan_id=scan_id, stage="diff")
+    finalize_job = jobs.record_job(session, org_id=org_id, scan_id=scan_id, stage="finalize")
+    error_job = jobs.record_job(session, org_id=org_id, scan_id=scan_id, stage="failure")
+    jobs.enqueue_workflow(
+        session,
+        cast(PipelineQueue, queue),
+        (),
+        (
+            *analysis_tasks,
+            JobTask("passive.diff", org_id, diff_job.id),
+            JobTask("passive.finalize", org_id, finalize_job.id),
+        ),
+        JobTask("passive.fail_scan", org_id, error_job.id),
+    )

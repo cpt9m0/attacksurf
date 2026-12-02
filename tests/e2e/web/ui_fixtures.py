@@ -36,6 +36,7 @@ from attacksurf.services import (
     llm_usage,
     notifications,
     org_settings,
+    repo_views,
     scan_schedules,
     scan_views,
     summary_views,
@@ -51,6 +52,8 @@ IP_ID = UUID("01934e10-0000-7000-8000-000000000004")
 REPO_ID = UUID("01934e10-0000-7000-8000-000000000005")
 BINARY_ID = UUID("01934e10-0000-7000-8000-000000000006")
 URL_ID = UUID("01934e10-0000-7000-8000-000000000007")
+
+REPO_COMMIT = "3f786850e387550fdab836ed7e6dc881de23001b"
 
 SCAN_RUNNING_ID = UUID("01934e20-0000-7000-8000-000000000001")
 SCAN_DONE_ID = UUID("01934e20-0000-7000-8000-000000000002")
@@ -116,6 +119,13 @@ def patch_empty_ui() -> Iterator[None]:
             patch.object(asset_views, "list_assets", lambda *_a, **_kw: empty_assets)
         )
         stack.enter_context(patch.object(asset_views, "list_root_domains", lambda *_a, **_kw: ()))
+        stack.enter_context(
+            patch.object(
+                repo_views,
+                "list_repositories",
+                lambda *_a, **_kw: repo_views.RepoPage(items=(), page=1, pages=1, total=0),
+            )
+        )
         stack.enter_context(patch.object(scan_views, "list_scans", lambda *_a, **_kw: empty_scans))
         stack.enter_context(
             patch.object(scan_views, "active_scan_for_root", lambda *_a, **_kw: None)
@@ -173,8 +183,13 @@ def patch_empty_ui() -> Iterator[None]:
 
 
 @contextmanager
-def patch_populated_ui(*, export_warning: bool = False) -> Iterator[None]:  # noqa: PLR0915
+def patch_populated_ui(  # noqa: PLR0915
+    *, export_warning: bool = False, fetched_pack: bool = False, clean_scan: bool = False
+) -> Iterator[None]:
     """Patch service views with realistic populated ASM data across all routes."""
+    if fetched_pack and clean_scan:
+        raise ValueError("a fetched pack has no analysis result to be clean or dirty")
+    repo_has_findings = not (fetched_pack or clean_scan)
     now = datetime.now(UTC)
     two_hours_ago = now - timedelta(hours=2)
     yesterday = now - timedelta(days=1)
@@ -245,17 +260,17 @@ def patch_populated_ui(*, export_warning: bool = False) -> Iterator[None]:  # no
     repo_asset = asset_views.AssetRow(
         id=REPO_ID,
         type=AssetType.REPO,
-        value="checkout-service-2026.11.tar.gz",
+        value="github.com/acme/checkout-service",
         source=AssetSource.USER,
         root_id=None,
         root_value=None,
-        tags=("release-candidate",),
+        tags=("production",),
         first_seen=yesterday,
         last_seen=yesterday,
         is_active=True,
-        open_findings=1,
-        max_severity=Severity.HIGH,
-        verification=OwnershipState.NONE,
+        open_findings=2,
+        max_severity=Severity.CRITICAL,
+        verification=OwnershipState.VERIFIED,
     )
     binary_asset = asset_views.AssetRow(
         id=BINARY_ID,
@@ -642,6 +657,8 @@ def patch_populated_ui(*, export_warning: bool = False) -> Iterator[None]:  # no
                     asset_views.HeaderCheckRow("redirects_to_https", "HTTPS redirect", True),
                 ),
             )
+        if asset.id == REPO_ID:
+            return asset_views.AssetDetail(asset=repo_asset, outgoing=(), incoming=(), discovered=0)
         if asset.id == SUBDOMAIN_ID:
             return asset_views.AssetDetail(
                 asset=subdomain_asset,
@@ -751,6 +768,140 @@ def patch_populated_ui(*, export_warning: bool = False) -> Iterator[None]:  # no
             last_seen=f.last_seen,
         )
         for f in finding_rows
+    )
+
+    # A fetched pack cannot be analyzed yet (#216): no findings exist and the page must say so
+    # rather than claim a clean scan.
+    repo_categories = (
+        (
+            repo_views.CategoryCount(repo_views.FindingCategory.SECRETS, "Secrets", 1),
+            repo_views.CategoryCount(
+                repo_views.FindingCategory.DEPENDENCIES, "Vulnerable dependencies", 1
+            ),
+        )
+        if repo_has_findings
+        else ()
+    )
+    repo_open_findings = 2 if repo_has_findings else 0
+    repo_row = repo_views.RepoRow(
+        id=REPO_ID,
+        value=repo_asset.value,
+        source=repo_views.RepoSource.GITHUB,
+        source_label="GitHub",
+        is_active=True,
+        uploaded_as=None,
+        languages=("Python", "TypeScript"),
+        tags=repo_asset.tags,
+        open_findings=repo_open_findings,
+        max_severity=Severity.CRITICAL if repo_has_findings else None,
+        categories=repo_categories,
+        verification=OwnershipState.VERIFIED,
+        last_scan_id=SCAN_DONE_ID,
+        last_scan_status=ScanStatus.COMPLETED,
+        last_scan_at=two_hours_ago,
+        revision=repo_views.repo_revision(REPO_COMMIT),
+    )
+    repo_secret_finding = repo_views.RepoFinding(
+        id=FINDING_1_ID,
+        rule_id="code.secrets.aws_access_key",
+        title="Hardcoded AWS access key in the production config",
+        severity=Severity.CRITICAL,
+        confidence=Confidence.HIGH,
+        status=FindingStatus.OPEN,
+        suppressed=False,
+        suppression_reason=None,
+        locations=(
+            repo_views.RepoLocation(
+                "app/config/prod.py",
+                12,
+                False,
+                f"https://github.com/acme/checkout-service/blob/{REPO_COMMIT}/app/config/prod.py#L12",
+            ),
+            repo_views.RepoLocation(
+                "tests/test_config.py",
+                3,
+                True,
+                f"https://github.com/acme/checkout-service/blob/{REPO_COMMIT}/tests/test_config.py#L3",
+            ),
+        ),
+        locations_total=2,
+        locations_truncated=False,
+        last_seen=two_hours_ago,
+    )
+    repo_dependency_finding = repo_views.RepoFinding(
+        id=FINDING_2_ID,
+        rule_id="code.deps.vulnerable",
+        title="urllib3 1.26.4 is affected by CVE-2023-43804",
+        severity=Severity.MEDIUM,
+        confidence=Confidence.HIGH,
+        status=FindingStatus.OPEN,
+        suppressed=False,
+        suppression_reason=None,
+        locations=(
+            repo_views.RepoLocation(
+                "requirements.txt",
+                14,
+                False,
+                f"https://github.com/acme/checkout-service/blob/{REPO_COMMIT}/requirements.txt#L14",
+            ),
+        ),
+        locations_total=1,
+        locations_truncated=False,
+        last_seen=two_hours_ago,
+    )
+    repo_detail_view = repo_views.RepoDetail(
+        repo=repo_row,
+        groups=(
+            ()
+            if not repo_has_findings
+            else (
+                repo_views.FindingGroup(
+                    category=repo_views.FindingCategory.SECRETS,
+                    label="Secrets",
+                    description=repo_views.CATEGORY_INFO[
+                        repo_views.FindingCategory.SECRETS
+                    ].description,
+                    active_count=1,
+                    findings=(repo_secret_finding,),
+                ),
+                repo_views.FindingGroup(
+                    category=repo_views.FindingCategory.DEPENDENCIES,
+                    label="Vulnerable dependencies",
+                    description=repo_views.CATEGORY_INFO[
+                        repo_views.FindingCategory.DEPENDENCIES
+                    ].description,
+                    active_count=1,
+                    findings=(repo_dependency_finding,),
+                ),
+            )
+        ),
+        open_findings=repo_open_findings,
+        scans=(
+            repo_views.RepoScan(
+                id=SCAN_DONE_ID,
+                status=ScanStatus.COMPLETED,
+                created_at=yesterday,
+                finished_at=two_hours_ago,
+                revision=repo_views.repo_revision(REPO_COMMIT),
+            ),
+        ),
+        manifest=repo_views.ManifestSummary(
+            format="zip",
+            files=284,
+            total_bytes=5 * 1024 * 1024,
+            skipped=2,
+            skipped_sample=(("vendor/native/blob.bin", "unsupported_type"),),
+            scanned_at=two_hours_ago,
+        ),
+        running_scan_id=None,
+        has_snapshot=True,
+        awaiting_pack_analysis=fetched_pack,
+        rescan_blocked_reason=(
+            "Fetched repositories can't be rescanned yet; upload an archive to analyze a copy."
+            if fetched_pack
+            else None
+        ),
+        findings_truncated=False,
     )
 
     asset_scan_rows = (
@@ -1230,6 +1381,16 @@ def patch_populated_ui(*, export_warning: bool = False) -> Iterator[None]:  # no
             patch.object(
                 asset_views, "list_technologies", lambda *_a, **_kw: ("Nginx", "WordPress")
             )
+        )
+        stack.enter_context(
+            patch.object(
+                repo_views,
+                "list_repositories",
+                lambda *_a, **_kw: repo_views.RepoPage(items=(repo_row,), page=1, pages=1, total=1),
+            )
+        )
+        stack.enter_context(
+            patch.object(repo_views, "get_repository", lambda *_a, **_kw: repo_detail_view)
         )
         stack.enter_context(
             patch.object(

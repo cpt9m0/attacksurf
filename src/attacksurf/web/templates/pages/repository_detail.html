@@ -1,0 +1,191 @@
+{% extends "layouts/fragment.html" if is_htmx else "layouts/base.html" %}
+{% from "components/badges.html" import severity_badge, status_pill %}
+{% from "components/code_findings.html" import finding_group %}
+{% from "components/empty_state.html" import empty_state %}
+{% from "components/form.html" import csrf_field %}
+{% from "components/table.html" import data_table %}
+{% from "components/time.html" import relative_time %}
+{% from "components/verification.html" import ownership_badge %}
+{% block title %}{{ repo.value }}{% endblock %}
+{% block content %}
+{% set verification_labels = {"none": "Not verified", "pending": "Pending", "verified": "Verified", "expired":
+"Expired", "revoked": "Revoked"} %}
+{% set is_upload = repo.source == "upload" %}
+<nav class="breadcrumb" aria-label="Breadcrumb">
+  <a href="{{ url_for('ui.repositories') }}">Repositories</a>
+</nav>
+
+<div class="page-header">
+  <h1 class="mono">{{ repo.value }}</h1>
+  {%- if not repo.is_active %} {{ status_pill("archived") }}{% endif %}
+  {%- if not is_upload and repo.verification != "none" %} {{ ownership_badge(repo.verification) }}{% endif %}
+  {%- if detail.running_scan_id or not detail.rescan_blocked_reason %}
+  <div class="page-actions">
+    {%- if detail.running_scan_id %}
+    <a class="btn btn-secondary" href="{{ url_for('ui.scan_detail', scan_id=detail.running_scan_id) }}">View
+      running scan</a>
+    {%- else %}
+    <form method="post" action="{{ url_for('ui.rescan_repository', repo_id=repo.id) }}">
+      {{ csrf_field() }}
+      <button type="submit" class="btn btn-primary">Rescan</button>
+    </form>
+    {%- endif %}
+  </div>
+  {%- endif %}
+</div>
+{%- if detail.rescan_blocked_reason and not detail.running_scan_id %}
+<p class="muted">{{ detail.rescan_blocked_reason }}</p>
+{%- endif %}
+
+<dl class="meta card card-body">
+  <div>
+    <dt>Type</dt>
+    <dd>Code repository</dd>
+  </div>
+  <div>
+    <dt>Source</dt>
+    <dd>{{ repo.source_label }}</dd>
+  </div>
+  {%- if repo.uploaded_as %}
+  <div>
+    <dt>Uploaded file</dt>
+    <dd class="mono">{{ repo.uploaded_as }}</dd>
+  </div>
+  {%- endif %}
+  {%- if repo.revision %}
+  <div>
+    <dt>{{ "Snapshot" if repo.revision.kind == "snapshot" else "Commit" }}</dt>
+    <dd class="mono" title="{{ repo.revision.full }}">{{ repo.revision.short }}</dd>
+  </div>
+  {%- endif %}
+  <div>
+    <dt>Last scan</dt>
+    <dd>
+      {%- if repo.last_scan_id %}
+      <a href="{{ url_for('ui.scan_detail', scan_id=repo.last_scan_id) }}">{{ relative_time(repo.last_scan_at) }}</a>
+      {{ status_pill(repo.last_scan_status) }}
+      {%- else %}<span class="muted">Never scanned</span>{% endif %}
+    </dd>
+  </div>
+  <div>
+    <dt>Verification</dt>
+    <dd>{% if is_upload %}<span class="muted">Not required for an uploaded archive</span>{% else %}{{
+      verification_labels.get(repo.verification, repo.verification) }}{% endif %}</dd>
+  </div>
+  <div>
+    <dt>Open findings</dt>
+    <dd>
+      {%- if detail.open_findings %}{{ detail.open_findings }} {{ severity_badge(repo.max_severity) }}{% else
+      %}None{% endif %}</dd>
+  </div>
+  <div>
+    <dt>Tags</dt>
+    <dd>{% for tag in repo.tags %}<span class="tag">{{ tag }}</span>{% else %}<span class="muted">—</span>{% endfor %}
+    </dd>
+  </div>
+</dl>
+
+{%- if not is_upload and repo.verification != "verified" %}
+<section class="card" aria-labelledby="repo-ownership-title">
+  <h2 class="card-title" id="repo-ownership-title">Ownership not verified</h2>
+  <div class="card-body">
+    <p class="muted">Scans of a fetched repository run only after its owner proves control of the source.
+      {%- if repo.verification == "none" %} No verification has been started for this repository yet.{% endif %}
+    </p>
+    <p class="muted">If you don't control the remote repository, upload an archive of the code instead.</p>
+  </div>
+</section>
+{%- endif %}
+
+<section class="card" aria-labelledby="repo-manifest-title">
+  <h2 class="card-title" id="repo-manifest-title">Repository contents</h2>
+  <div class="card-body">
+    {%- if detail.manifest %}
+    <dl class="meta">
+      {%- if detail.manifest.format %}
+      <div>
+        <dt>Archive format</dt>
+        <dd class="mono">{{ detail.manifest.format }}</dd>
+      </div>
+      {%- endif %}
+      <div>
+        <dt>Files</dt>
+        <dd>{{ detail.manifest.files if detail.manifest.files is not none else "—" }}</dd>
+      </div>
+      <div>
+        <dt>Total size</dt>
+        <dd>{{ detail.manifest.total_bytes | filesize }}</dd>
+      </div>
+      <div>
+        <dt>Skipped entries</dt>
+        <dd>{{ detail.manifest.skipped }}</dd>
+      </div>
+      {%- if repo.languages %}
+      <div>
+        <dt>Languages</dt>
+        <dd>{% for language in repo.languages %}<span class="tag">{{ language }}</span>{% endfor %}</dd>
+      </div>
+      {%- endif %}
+      {%- if detail.manifest.scanned_at %}
+      <div>
+        <dt>Last analyzed</dt>
+        <dd>{{ relative_time(detail.manifest.scanned_at) }}</dd>
+      </div>
+      {%- endif %}
+    </dl>
+    {%- if detail.manifest.skipped_sample %}
+    <p class="muted">Entries the extractor skipped:</p>
+    <ul class="file-list">
+      {%- for path, reason in detail.manifest.skipped_sample %}
+      <li><span class="mono">{{ path }}</span> <span class="muted">— {{ reason | replace("_", " ") }}</span></li>
+      {%- endfor %}
+    </ul>
+    {%- endif %}
+    <p class="muted">Read from the last analysis. The archive stays encrypted and is never opened outside the
+      sandbox.</p>
+    {%- else %}
+    <p class="muted">No manifest yet. It appears after the first completed analysis.</p>
+    {%- endif %}
+  </div>
+</section>
+
+{%- if detail.groups %}
+{%- for group in detail.groups %}{{ finding_group(group, repo.value) }}{% endfor %}
+{%- if detail.findings_truncated %}
+<p class="muted">Showing the highest-severity findings. <a href="{{ url_for('ui.findings', asset=repo.value) }}">Open
+  the findings table</a> for the complete list.</p>
+{%- endif %}
+{%- else %}
+<section class="card">
+  {%- if not repo.last_scan_id %}
+  {{ empty_state("This repository hasn't been scanned yet", "Findings appear here after its first analysis.") }}
+  {%- elif detail.awaiting_pack_analysis %}
+  {{ empty_state("Waiting for Git-pack analysis", "The fetch completed, but this Git pack cannot be
+  analyzed yet. Upload an archive to get code findings today.") }}
+  {%- elif repo.last_scan_status in ("queued", "running") %}
+  {{ empty_state("The first analysis hasn't finished yet", "Findings appear here when the scan completes.") }}
+  {%- elif repo.last_scan_status == "completed" %}
+  {{ empty_state("No code findings yet", "The completed checks found no issues.
+  Rescan after changing the code.") }}
+  {%- else %}
+  {{ empty_state("The last scan did not finish", "No findings were recorded because the analysis failed or was
+  cancelled. Rescan the repository to try again.") }}
+  {%- endif %}
+</section>
+{%- endif %}
+
+{%- if detail.scans %}
+<section class="card" aria-label="Recent scans">
+  {% call(row, key) data_table([("created_at", "Queued"), ("status", "Status"), ("revision", "Revision"),
+  ("finished_at", "Finished")], detail.scans, "Recent scans of this repository", "No scans yet", "") %}
+  {%- if key == "created_at" %}<a href="{{ url_for('ui.scan_detail', scan_id=row.id) }}">{{ relative_time(row.created_at)
+    }}</a>
+  {%- elif key == "status" %}{{ status_pill(row.status) }}
+  {%- elif key == "revision" %}{% if row.revision %}<span class="mono">{{ row.revision.label }}</span>{% else
+  %}<span class="muted">—</span>{% endif %}
+  {%- elif key == "finished_at" %}{% if row.finished_at %}{{ relative_time(row.finished_at) }}{% else %}<span
+    class="muted">—</span>{% endif %}{% endif %}
+  {% endcall %}
+</section>
+{%- endif %}
+{% endblock %}

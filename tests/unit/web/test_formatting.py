@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
-from attacksurf.web.formatting import exact_time, humanize_delta
+from attacksurf.web.formatting import exact_time, humanize_bytes, humanize_delta
 
 NOW = datetime(2026, 10, 31, 12, 0, tzinfo=UTC)
 
@@ -35,3 +35,20 @@ def test_exact_time_is_utc() -> None:
     tehran = timezone(timedelta(hours=3, minutes=30))
 
     assert exact_time(datetime(2026, 10, 31, 15, 30, tzinfo=tehran)) == "2026-10-31 12:00 UTC"
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        (0, "0 B"),
+        (1023, "1023 B"),
+        (1024, "1.0 KiB"),
+        (1536, "1.5 KiB"),
+        (3 * 1024 * 1024, "3.0 MiB"),
+        (5 * 1024**3, "5.0 GiB"),
+        (2 * 1024**4, "2.0 TiB"),
+        (None, "—"),
+    ],
+)
+def test_humanize_bytes(value: int | None, text: str) -> None:
+    assert humanize_bytes(value) == text

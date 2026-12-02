@@ -477,9 +477,10 @@ def test_discovered_limit_drops_overflow_and_their_findings(
     )
 
     assert created == []
-    assert [row.value for row in db_session.scalars(scoped(Asset, scan.org_id)).all()][1:] == [
-        "a.acme.example"
-    ]
+    # No ORDER BY here: compare values, not row positions.
+    values = {row.value for row in db_session.scalars(scoped(Asset, scan.org_id)).all()}
+    assert "a.acme.example" in values
+    assert "b.acme.example" not in values
     assert db_session.scalars(scoped(Finding, scan.org_id)).all() == []
 
 
