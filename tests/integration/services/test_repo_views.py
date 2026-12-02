@@ -108,6 +108,8 @@ def _finding(
     occurrences: list[dict[str, object]] | None = None,
     data: dict[str, object] | None = None,
     title: str = "Hardcoded AWS access key",
+    suppressed: bool = False,
+    suppression_reason: str | None = None,
 ) -> UUID:
     payload: dict[str, object] = data if data is not None else {"occurrences": occurrences or []}
     finding = make_finding(
@@ -121,6 +123,8 @@ def _finding(
         location="secret:abcd",
         scanner="code.secrets",
         evidence=((EvidenceKind.RAW, payload),),
+        suppressed=suppressed,
+        suppression_reason=suppression_reason,
     )
     session.commit()
     return finding.id
@@ -339,6 +343,26 @@ def test_detail_blocks_rescan_of_a_fetched_git_pack(db_session: Session) -> None
     assert detail.rescan_blocked_reason == (
         "Fetched repositories can't be rescanned yet; upload an archive to analyze a copy."
     )
+
+
+def test_detail_keeps_a_findings_source_suppression(db_session: Session) -> None:
+    """`.gitleaksignore` matches keep their open status; the page must still flag them."""
+    org = _org(db_session)
+    repo = _repo(db_session, org)
+    _scan(db_session, org, repo)
+    _finding(
+        db_session,
+        org,
+        repo,
+        suppressed=True,
+        suppression_reason="gitleaksignore",
+        occurrences=[{"path": "src/main.py", "line": 7}],
+    )
+
+    detail = get_repository(db_session, org.id, repo.id)
+
+    finding = detail.groups[0].findings[0]
+    assert (finding.suppressed, finding.suppression_reason) == (True, "gitleaksignore")
 
 
 def test_detail_reports_a_running_scan(db_session: Session) -> None:

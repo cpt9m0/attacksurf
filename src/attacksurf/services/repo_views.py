@@ -178,6 +178,8 @@ class RepoFinding:
     severity: Severity
     confidence: Confidence
     status: FindingStatus
+    suppressed: bool  # source suppression (`.gitleaksignore`), not a workflow status
+    suppression_reason: str | None
     locations: tuple[RepoLocation, ...]
     locations_total: int
     last_seen: datetime
@@ -585,6 +587,8 @@ def _groups(
                 severity=finding.severity,
                 confidence=finding.confidence,
                 status=finding.status,
+                suppressed=finding.suppressed,
+                suppression_reason=finding.suppression_reason,
                 locations=tuple(
                     RepoLocation(path, line, test_path, blob_url(repo_value, revision, path, line))
                     for path, line, test_path in found[0]

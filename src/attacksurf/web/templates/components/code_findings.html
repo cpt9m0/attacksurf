@@ -1,7 +1,7 @@
 {#- Code findings grouped by category (#97). Everything here is scan data: autoescaped, never
     `|safe`. `location.href` is the only link and comes from `services.repo_views.blob_url`, which
     builds it from a known forge and a commit revision; an uploaded snapshot has no href. -#}
-{%- from "components/badges.html" import severity_badge, status_pill -%}
+{%- from "components/badges.html" import severity_badge, source_suppression, status_pill -%}
 {%- from "components/time.html" import relative_time -%}
 
 {#- Open findings by category, for the repo list row: a compact read of what is inside. -#}
@@ -42,6 +42,7 @@
     {{ severity_badge(finding.severity) }}
     <a class="code-finding-title" href="{{ url_for('ui.finding_detail', finding_id=finding.id) }}">{{ finding.title }}</a>
     {{ status_pill(finding.status) }}
+    {{ source_suppression(finding) }}
     <code class="code-finding-rule">{{ finding.rule_id }}</code>
     <span class="muted code-finding-meta">{{ finding.confidence }} confidence · last seen {{ relative_time(finding.last_seen) }}</span>
   </div>

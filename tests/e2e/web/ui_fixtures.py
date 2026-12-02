@@ -183,7 +183,9 @@ def patch_empty_ui() -> Iterator[None]:
 
 
 @contextmanager
-def patch_populated_ui(*, export_warning: bool = False) -> Iterator[None]:  # noqa: PLR0915
+def patch_populated_ui(  # noqa: PLR0915
+    *, export_warning: bool = False, fetched_pack: bool = False
+) -> Iterator[None]:
     """Patch service views with realistic populated ASM data across all routes."""
     now = datetime.now(UTC)
     two_hours_ago = now - timedelta(hours=2)
@@ -795,6 +797,8 @@ def patch_populated_ui(*, export_warning: bool = False) -> Iterator[None]:  # no
         severity=Severity.CRITICAL,
         confidence=Confidence.HIGH,
         status=FindingStatus.OPEN,
+        suppressed=False,
+        suppression_reason=None,
         locations=(
             repo_views.RepoLocation(
                 "app/config/prod.py",
@@ -819,6 +823,8 @@ def patch_populated_ui(*, export_warning: bool = False) -> Iterator[None]:  # no
         severity=Severity.MEDIUM,
         confidence=Confidence.HIGH,
         status=FindingStatus.OPEN,
+        suppressed=False,
+        suppression_reason=None,
         locations=(
             repo_views.RepoLocation(
                 "requirements.txt",
@@ -872,7 +878,11 @@ def patch_populated_ui(*, export_warning: bool = False) -> Iterator[None]:  # no
         ),
         running_scan_id=None,
         has_snapshot=True,
-        rescan_blocked_reason=None,
+        rescan_blocked_reason=(
+            "Fetched repositories can't be rescanned yet; upload an archive to analyze a copy."
+            if fetched_pack
+            else None
+        ),
         findings_truncated=False,
     )
 

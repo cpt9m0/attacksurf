@@ -122,6 +122,8 @@ def _finding(
     title: str = "Hardcoded AWS access key",
     severity: Severity = Severity.HIGH,
     occurrences: list[dict[str, object]] | None = None,
+    suppressed: bool = False,
+    suppression_reason: str | None = None,
 ) -> UUID:
     finding = make_finding(
         session,
@@ -133,6 +135,8 @@ def _finding(
         location="secret:abcd",
         scanner="code.secrets",
         evidence=((EvidenceKind.RAW, {"occurrences": occurrences or []}),),
+        suppressed=suppressed,
+        suppression_reason=suppression_reason,
     )
     session.commit()
     return finding.id
@@ -534,6 +538,38 @@ def test_json_rescan_refuses_a_fetched_git_pack(
     assert "Fetched repositories" in response.get_json()["message"]
     assert queued.workflows == []
     assert db_session.scalars(select(Scan)).all() == []
+
+
+def test_repository_findings_keep_source_suppression_metadata(
+    db_app: Flask, db_session: Session
+) -> None:
+    client = signup(db_app, "alice@example.com")
+    org = _org_of(db_session, "alice@example.com")
+    repo = _repo(db_session, org)
+    _finding(
+        db_session,
+        org,
+        repo,
+        suppressed=True,
+        suppression_reason="gitleaksignore",
+        occurrences=[{"path": "src/main.py", "line": 7}],
+    )
+    _finding(db_session, org, repo, rule_id="code.deps.vulnerable", title="urllib3 is vulnerable")
+
+    html = client.get(f"/repositories/{repo.id}").get_data(as_text=True)
+    detail = client.get(f"/api/v1/repositories/{repo.id}").get_json()
+
+    assert html.count("Suppressed by") == 1
+    assert ".gitleaksignore" in html
+    findings = {item["rule_id"]: item for group in detail["groups"] for item in group["findings"]}
+    assert (
+        findings["code.secrets.aws_access_key"]["suppressed"],
+        findings["code.secrets.aws_access_key"]["suppression_reason"],
+    ) == (True, "gitleaksignore")
+    assert (
+        findings["code.deps.vulnerable"]["suppressed"],
+        findings["code.deps.vulnerable"]["suppression_reason"],
+    ) == (False, None)
 
 
 def test_findings_that_are_not_code_findings_do_not_change_the_total(
