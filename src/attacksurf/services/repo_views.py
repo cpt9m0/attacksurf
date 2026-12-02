@@ -182,6 +182,7 @@ class RepoFinding:
     suppression_reason: str | None
     locations: tuple[RepoLocation, ...]
     locations_total: int
+    locations_truncated: bool  # the scanner itself capped the list, so `locations_total` is a floor
     last_seen: datetime
 
 
@@ -578,7 +579,7 @@ def _groups(
     grouped: dict[FindingCategory, list[RepoFinding]] = {}
     for finding in findings:
         category = finding_category(finding.rule_id)
-        found = locations.get(finding.id, ((), 0))
+        found = locations.get(finding.id, ((), 0, False))
         grouped.setdefault(category, []).append(
             RepoFinding(
                 id=finding.id,
@@ -594,6 +595,7 @@ def _groups(
                     for path, line, test_path in found[0]
                 ),
                 locations_total=found[1],
+                locations_truncated=found[2],
                 last_seen=finding.last_seen,
             )
         )
@@ -615,7 +617,7 @@ def _groups(
 
 def _locations_by_finding(
     session: Session, org_id: UUID, finding_ids: list[UUID]
-) -> dict[UUID, tuple[tuple[tuple[str, int, bool], ...], int]]:
+) -> dict[UUID, tuple[tuple[tuple[str, int, bool], ...], int, bool]]:
     """The newest evidence of each finding, reduced to `(path, line, test_path)` occurrences.
 
     Each scan appends a new evidence row per finding, so the newest one is picked in the database
@@ -645,13 +647,14 @@ def _locations_by_finding(
     return {finding_id: _occurrences(data) for finding_id, data in rows}
 
 
-def _occurrences(data: Any) -> tuple[tuple[tuple[str, int, bool], ...], int]:
-    """`((path, line, test_path), ...)` and the total count, from one evidence blob (bounded)."""
+def _occurrences(data: Any) -> tuple[tuple[tuple[str, int, bool], ...], int, bool]:
+    """`((path, line, test_path), ...)`, the reported total and the scanner's truncation flag."""
     if not isinstance(data, dict):
-        return (), 0
+        return (), 0, False
     raw = data.get("occurrences")
     if not isinstance(raw, list):
-        return _single_occurrence(data)
+        single, total = _single_occurrence(data)
+        return single, total, False
     parsed: list[tuple[str, int, bool]] = []
     for item in raw[:MAX_LOCATIONS]:
         if not isinstance(item, dict):
@@ -662,7 +665,9 @@ def _occurrences(data: Any) -> tuple[tuple[tuple[str, int, bool], ...], int]:
             continue
         parsed.append((path, line, item.get("test_path") is True))
     total = len(raw)
-    return tuple(parsed), total
+    # The secret scanner caps `occurrences` at 20 per finding and sets this flag; without it the
+    # page would present the capped list as complete and `locations_total` as the real count.
+    return tuple(parsed), total, data.get("occurrences_truncated") is True
 
 
 def _single_occurrence(data: dict[str, Any]) -> tuple[tuple[tuple[str, int, bool], ...], int]:

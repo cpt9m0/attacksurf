@@ -122,9 +122,11 @@ def _finding(
     title: str = "Hardcoded AWS access key",
     severity: Severity = Severity.HIGH,
     occurrences: list[dict[str, object]] | None = None,
+    data: dict[str, object] | None = None,
     suppressed: bool = False,
     suppression_reason: str | None = None,
 ) -> UUID:
+    payload: dict[str, object] = data if data is not None else {"occurrences": occurrences or []}
     finding = make_finding(
         session,
         org.id,
@@ -134,7 +136,7 @@ def _finding(
         severity=severity,
         location="secret:abcd",
         scanner="code.secrets",
-        evidence=((EvidenceKind.RAW, {"occurrences": occurrences or []}),),
+        evidence=((EvidenceKind.RAW, payload),),
         suppressed=suppressed,
         suppression_reason=suppression_reason,
     )
@@ -570,6 +572,29 @@ def test_repository_findings_keep_source_suppression_metadata(
         findings["code.deps.vulnerable"]["suppressed"],
         findings["code.deps.vulnerable"]["suppression_reason"],
     ) == (False, None)
+
+
+def test_repository_findings_show_when_the_scanner_capped_locations(
+    db_app: Flask, db_session: Session
+) -> None:
+    client = signup(db_app, "alice@example.com")
+    org = _org_of(db_session, "alice@example.com")
+    repo = _repo(db_session, org)
+    occurrences = [{"path": f"src/file_{index}.py", "line": index + 1} for index in range(20)]
+    _finding(
+        db_session,
+        org,
+        repo,
+        data={"occurrences": occurrences, "occurrences_truncated": True},
+    )
+
+    html = client.get(f"/repositories/{repo.id}").get_data(as_text=True)
+    detail = client.get(f"/api/v1/repositories/{repo.id}").get_json()
+
+    assert "the scanner caps this list, so more may exist" in html
+    assert "Showing 20 of 20 locations" not in html
+    finding = detail["groups"][0]["findings"][0]
+    assert finding["locations_truncated"] is True
 
 
 def test_findings_that_are_not_code_findings_do_not_change_the_total(

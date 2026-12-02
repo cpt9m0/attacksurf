@@ -814,6 +814,7 @@ def patch_populated_ui(  # noqa: PLR0915
             ),
         ),
         locations_total=2,
+        locations_truncated=False,
         last_seen=two_hours_ago,
     )
     repo_dependency_finding = repo_views.RepoFinding(
@@ -834,6 +835,7 @@ def patch_populated_ui(  # noqa: PLR0915
             ),
         ),
         locations_total=1,
+        locations_truncated=False,
         last_seen=two_hours_ago,
     )
     repo_detail_view = repo_views.RepoDetail(

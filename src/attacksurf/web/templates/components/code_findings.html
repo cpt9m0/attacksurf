@@ -28,7 +28,9 @@
   </li>
   {%- endfor %}
 </ul>
-{%- if finding.locations_total > finding.locations | length %}
+{%- if finding.locations_truncated %}
+<p class="muted code-finding-extra">Showing the first {{ finding.locations | length }} locations; the scanner caps this list, so more may exist.</p>
+{%- elif finding.locations_total > finding.locations | length %}
 <p class="muted code-finding-extra">Showing {{ finding.locations | length }} of {{ finding.locations_total }} locations.</p>
 {%- endif %}
 {%- else %}

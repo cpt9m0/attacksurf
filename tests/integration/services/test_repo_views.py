@@ -247,6 +247,28 @@ def test_detail_caps_locations_and_keeps_the_total(db_session: Session) -> None:
     finding = detail.groups[0].findings[0]
     assert len(finding.locations) == MAX_LOCATIONS
     assert finding.locations_total == 25
+    assert finding.locations_truncated is False
+
+
+def test_detail_reports_when_the_scanner_capped_the_locations(db_session: Session) -> None:
+    """The secret scanner caps `occurrences` at 20 and flags it: that list is never complete."""
+    org = _org(db_session)
+    repo = _repo(db_session, org)
+    occurrences = [
+        {"path": f"src/file_{index}.py", "line": index + 1} for index in range(MAX_LOCATIONS)
+    ]
+    _finding(
+        db_session,
+        org,
+        repo,
+        data={"occurrences": occurrences, "occurrences_truncated": True},
+    )
+
+    detail = get_repository(db_session, org.id, repo.id)
+
+    finding = detail.groups[0].findings[0]
+    assert len(finding.locations) == MAX_LOCATIONS
+    assert finding.locations_truncated is True
 
 
 def test_detail_links_github_locations_at_the_scanned_commit(db_session: Session) -> None:
