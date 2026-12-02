@@ -39,6 +39,7 @@ from tests.unit.infra.test_scope_guard import StubDns, StubHttp
 ROOT = Path(__file__).resolve().parents[3]
 OSV_FIXTURES = ROOT / "tests" / "fixtures" / "osv"
 OSV_VOLUME = "attacksurf_osv"
+_TEST_VOLUME_LABEL = "1"
 
 pytestmark = [
     pytest.mark.sandbox_runtime,
@@ -72,24 +73,35 @@ def no_osv_container_survives(osv_image_id: str) -> Iterator[None]:
         pytest.fail(f"osv-scanner containers were left behind (now removed): {left}")
 
 
-def _volume_exists(name: str) -> bool:
+def _is_foreign_volume(name: str) -> bool:
+    """True when `name` exists and was not created by this test module."""
     binary = shutil.which("docker")
     if binary is None:
         return False
     result = subprocess.run(  # noqa: S603 (read-only docker inspection)
-        [binary, "volume", "inspect", name],
+        [
+            binary,
+            "volume",
+            "inspect",
+            "--format",
+            '{{index .Labels "attacksurf.sandbox-test"}}',
+            name,
+        ],
         capture_output=True,
         text=True,
         check=False,
     )
-    return result.returncode == 0
+    if result.returncode != 0:
+        return False
+    return result.stdout.strip() != _TEST_VOLUME_LABEL
 
 
 def _populate_osv_volume(osv_image_id: str, *, synced_at: datetime) -> None:
     """Seed the `attacksurf_osv` Docker volume with the recorded 3-ecosystem fixture snapshot."""
     # The application and the launcher hardcode this volume name, so it may hold the live
-    # snapshot of a running stack on the same daemon. Never overwrite or prune it.
-    if _volume_exists(OSV_VOLUME):
+    # snapshot of a running stack on the same daemon. Only overwrite a volume this test module
+    # created (marked with a label); anything else is refused before it is modified.
+    if _is_foreign_volume(OSV_VOLUME):
         pytest.fail(
             f"refusing to overwrite the existing Docker volume {OSV_VOLUME!r}: it may hold the "
             "application's OSV snapshots. Run the sandbox tests on a dedicated daemon, or "
@@ -120,7 +132,13 @@ def _populate_osv_volume(osv_image_id: str, *, synced_at: datetime) -> None:
         link.linkname = f"snapshots/{snap_id}"
         tf.addfile(link)
 
-    docker("volume", "create", OSV_VOLUME)
+    docker(
+        "volume",
+        "create",
+        "--label",
+        "attacksurf.sandbox-test=1",
+        OSV_VOLUME,
+    )
     # Extract tar stream into the named volume using the built image as root (setup only).
     script = (
         "import io, os, shutil, sys, tarfile\n"
