@@ -72,8 +72,29 @@ def no_osv_container_survives(osv_image_id: str) -> Iterator[None]:
         pytest.fail(f"osv-scanner containers were left behind (now removed): {left}")
 
 
+def _volume_exists(name: str) -> bool:
+    binary = shutil.which("docker")
+    if binary is None:
+        return False
+    result = subprocess.run(  # noqa: S603 (read-only docker inspection)
+        [binary, "volume", "inspect", name],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.returncode == 0
+
+
 def _populate_osv_volume(osv_image_id: str, *, synced_at: datetime) -> None:
     """Seed the `attacksurf_osv` Docker volume with the recorded 3-ecosystem fixture snapshot."""
+    # The application and the launcher hardcode this volume name, so it may hold the live
+    # snapshot of a running stack on the same daemon. Never overwrite or prune it.
+    if _volume_exists(OSV_VOLUME):
+        pytest.fail(
+            f"refusing to overwrite the existing Docker volume {OSV_VOLUME!r}: it may hold the "
+            "application's OSV snapshots. Run the sandbox tests on a dedicated daemon, or "
+            "remove the volume once the application stack is down."
+        )
     snap_id = "20261201T034500Z-fixture1"
     snap_src = OSV_FIXTURES / "snapshot"
     meta = json.loads((snap_src / "snapshot.json").read_text(encoding="utf-8"))

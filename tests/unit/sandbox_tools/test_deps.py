@@ -445,3 +445,24 @@ def test_scan_archive_handles_tool_error_bad_report_bad_archive_and_cli(
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == 1
     assert json.loads(lines[0])["status"] == "ok"
+
+
+def test_runtime_metadata_or_mixed_groups_are_never_downgraded_to_dev() -> None:
+    def resolve(groups: list[str], meta: tuple[str | None, bool | None]) -> tuple[str, bool | None]:
+        return deps_wrapper._resolve_scope_and_direct(
+            ecosystem="npm",
+            pkg_name="some-pkg",
+            rel_path="package-lock.json",
+            source_kind="lockfile",
+            dep_groups=groups,
+            source_meta={"some-pkg": meta},
+            has_direct_index=False,
+        )
+
+    # A positive runtime classification from a sibling manifest wins over a dev group.
+    assert resolve(["main", "dev"], ("runtime", True)) == ("runtime", True)
+    # Mixed dev + runtime/unknown groups cannot claim development-only.
+    assert resolve(["main", "dev"], (None, None))[0] == "unknown"
+    assert resolve(["dev", "optional"], (None, None))[0] == "unknown"
+    # Exclusively development groups stay development.
+    assert resolve(["dev", "test"], (None, None))[0] == "dev"

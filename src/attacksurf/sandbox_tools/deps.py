@@ -671,8 +671,16 @@ def _resolve_scope_and_direct(
     meta_scope, meta_direct = source_meta.get(key, (None, None))
 
     lowered_groups = {g.strip().lower() for g in dep_groups if isinstance(g, str)}
-    if lowered_groups & _DEV_GROUP_NAMES:
+    if meta_scope == "runtime":
+        # A sibling manifest positively classified this package as a runtime dependency; a
+        # development group elsewhere must not downgrade it.
+        scope = "runtime"
+    elif lowered_groups and lowered_groups <= _DEV_GROUP_NAMES:
         scope = "dev"
+    elif lowered_groups & _DEV_GROUP_NAMES:
+        # Mixed development + runtime/unknown groups: this occurrence alone cannot prove that
+        # every source treats the package as development-only.
+        scope = "unknown"
     elif meta_scope is not None:
         scope = meta_scope
     elif filename in _DEV_AWARE_FILES:
