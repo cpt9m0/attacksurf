@@ -159,6 +159,9 @@
 <section class="card">
   {%- if not repo.last_scan_id %}
   {{ empty_state("This repository hasn't been scanned yet", "Findings appear here after its first analysis.") }}
+  {%- elif detail.awaiting_pack_analysis %}
+  {{ empty_state("Waiting for Git-pack analysis", "The fetch completed, but this Git pack cannot be
+  analyzed yet. Upload an archive to get code findings today.") }}
   {%- elif repo.last_scan_status in ("queued", "running") %}
   {{ empty_state("The first analysis hasn't finished yet", "Findings appear here when the scan completes.") }}
   {%- elif repo.last_scan_status == "completed" %}

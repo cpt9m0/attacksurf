@@ -223,6 +223,7 @@ class RepoDetail:
     manifest: ManifestSummary | None
     running_scan_id: UUID | None
     has_snapshot: bool
+    awaiting_pack_analysis: bool  # a fetched Git pack: the scan completed, but no analysis ran
     rescan_blocked_reason: str | None
     findings_truncated: bool  # `MAX_FINDINGS` hid part of the list; counts still cover all
 
@@ -328,6 +329,7 @@ def get_repository(session: Session, org_id: UUID, repo_id: UUID) -> RepoDetail:
         (scan.id for scan in scans if scan.status in (ScanStatus.QUEUED, ScanStatus.RUNNING)), None
     )
     has_snapshot = context.has_snapshot
+    is_fetched = is_fetched_repository(asset.details)
     groups, truncated = _groups(
         session,
         org_id,
@@ -344,9 +346,10 @@ def get_repository(session: Session, org_id: UUID, repo_id: UUID) -> RepoDetail:
         manifest=_manifest(asset.details, _last_finished(scans)),
         running_scan_id=running,
         has_snapshot=has_snapshot,
+        awaiting_pack_analysis=is_fetched,
         rescan_blocked_reason=_rescan_blocked_reason(
             is_active=row.is_active,
-            is_fetched=is_fetched_repository(asset.details),
+            is_fetched=is_fetched,
             has_snapshot=has_snapshot,
         ),
         findings_truncated=truncated,

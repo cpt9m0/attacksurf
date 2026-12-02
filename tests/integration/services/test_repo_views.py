@@ -332,6 +332,7 @@ def test_detail_rescan_needs_a_live_snapshot(db_session: Session) -> None:
 
     assert kept.has_snapshot is True
     assert kept.rescan_blocked_reason is None
+    assert kept.awaiting_pack_analysis is False
     assert expired.has_snapshot is False
     assert expired.rescan_blocked_reason == (
         "No stored snapshot to rescan; upload the archive again."
@@ -358,10 +359,12 @@ def test_detail_blocks_rescan_of_a_fetched_git_pack(db_session: Session) -> None
         details={"repo": {"source": "url", "commit_sha": COMMIT}},
     )
     _artifact(db_session, org, repo)
+    _scan(db_session, org, repo, revision=COMMIT)
 
     detail = get_repository(db_session, org.id, repo.id)
 
     assert detail.has_snapshot is True
+    assert detail.awaiting_pack_analysis is True
     assert detail.rescan_blocked_reason == (
         "Fetched repositories can't be rescanned yet; upload an archive to analyze a copy."
     )

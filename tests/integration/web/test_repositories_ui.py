@@ -328,13 +328,19 @@ def test_detail_page_hides_rescan_for_a_fetched_git_pack(
         details={"repo": {"source": "url", "commit_sha": COMMIT}},
     )
     _artifact(db_session, org, repo)
+    _scan(db_session, org, repo, revision=COMMIT)
     repo_id = repo.id
 
     html = client.get(f"/repositories/{repo_id}").get_data(as_text=True)
+    detail = client.get(f"/api/v1/repositories/{repo_id}").get_json()
 
     assert "Fetched repositories can" in html
     assert "rescanned yet" in html
     assert f'action="/repositories/{repo_id}/rescan"' not in html
+    # The fetch scan is `completed`, but no analysis ran: never claim a clean scan.
+    assert "Waiting for Git-pack analysis" in html
+    assert "No code findings yet" not in html
+    assert detail["awaiting_pack_analysis"] is True
 
 
 def test_detail_page_has_no_inline_code(db_app: Flask, db_session: Session) -> None:

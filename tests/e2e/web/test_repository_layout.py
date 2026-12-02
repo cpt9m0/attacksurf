@@ -61,6 +61,9 @@ def test_fetched_repository_explains_why_it_cannot_be_rescanned(shell: Shell) ->
     main = page.locator("main").inner_text()
     assert "Fetched repositories can't be rescanned yet" in main
     assert page.get_by_role("button", name="Rescan").count() == 0
+    # The completed fetch scan is not a clean analysis.
+    assert "Waiting for Git-pack analysis" in main
+    assert "No code findings yet" not in main
 
 
 @pytest.mark.parametrize("width", [PHONE_WIDTH, WIDE_WIDTH])

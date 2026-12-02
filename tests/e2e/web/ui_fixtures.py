@@ -767,6 +767,19 @@ def patch_populated_ui(  # noqa: PLR0915
         for f in finding_rows
     )
 
+    # A fetched pack cannot be analyzed yet (#216): no findings exist and the page must say so
+    # rather than claim a clean scan.
+    repo_categories = (
+        ()
+        if fetched_pack
+        else (
+            repo_views.CategoryCount(repo_views.FindingCategory.SECRETS, "Secrets", 1),
+            repo_views.CategoryCount(
+                repo_views.FindingCategory.DEPENDENCIES, "Vulnerable dependencies", 1
+            ),
+        )
+    )
+    repo_open_findings = 0 if fetched_pack else 2
     repo_row = repo_views.RepoRow(
         id=REPO_ID,
         value=repo_asset.value,
@@ -776,14 +789,9 @@ def patch_populated_ui(  # noqa: PLR0915
         uploaded_as=None,
         languages=("Python", "TypeScript"),
         tags=repo_asset.tags,
-        open_findings=2,
-        max_severity=Severity.CRITICAL,
-        categories=(
-            repo_views.CategoryCount(repo_views.FindingCategory.SECRETS, "Secrets", 1),
-            repo_views.CategoryCount(
-                repo_views.FindingCategory.DEPENDENCIES, "Vulnerable dependencies", 1
-            ),
-        ),
+        open_findings=repo_open_findings,
+        max_severity=None if fetched_pack else Severity.CRITICAL,
+        categories=repo_categories,
         verification=OwnershipState.VERIFIED,
         last_scan_id=SCAN_DONE_ID,
         last_scan_status=ScanStatus.COMPLETED,
@@ -841,26 +849,30 @@ def patch_populated_ui(  # noqa: PLR0915
     repo_detail_view = repo_views.RepoDetail(
         repo=repo_row,
         groups=(
-            repo_views.FindingGroup(
-                category=repo_views.FindingCategory.SECRETS,
-                label="Secrets",
-                description=repo_views.CATEGORY_INFO[
-                    repo_views.FindingCategory.SECRETS
-                ].description,
-                active_count=1,
-                findings=(repo_secret_finding,),
-            ),
-            repo_views.FindingGroup(
-                category=repo_views.FindingCategory.DEPENDENCIES,
-                label="Vulnerable dependencies",
-                description=repo_views.CATEGORY_INFO[
-                    repo_views.FindingCategory.DEPENDENCIES
-                ].description,
-                active_count=1,
-                findings=(repo_dependency_finding,),
-            ),
+            ()
+            if fetched_pack
+            else (
+                repo_views.FindingGroup(
+                    category=repo_views.FindingCategory.SECRETS,
+                    label="Secrets",
+                    description=repo_views.CATEGORY_INFO[
+                        repo_views.FindingCategory.SECRETS
+                    ].description,
+                    active_count=1,
+                    findings=(repo_secret_finding,),
+                ),
+                repo_views.FindingGroup(
+                    category=repo_views.FindingCategory.DEPENDENCIES,
+                    label="Vulnerable dependencies",
+                    description=repo_views.CATEGORY_INFO[
+                        repo_views.FindingCategory.DEPENDENCIES
+                    ].description,
+                    active_count=1,
+                    findings=(repo_dependency_finding,),
+                ),
+            )
         ),
-        open_findings=2,
+        open_findings=repo_open_findings,
         scans=(
             repo_views.RepoScan(
                 id=SCAN_DONE_ID,
@@ -880,6 +892,7 @@ def patch_populated_ui(  # noqa: PLR0915
         ),
         running_scan_id=None,
         has_snapshot=True,
+        awaiting_pack_analysis=fetched_pack,
         rescan_blocked_reason=(
             "Fetched repositories can't be rescanned yet; upload an archive to analyze a copy."
             if fetched_pack
