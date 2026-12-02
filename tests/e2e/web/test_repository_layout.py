@@ -53,6 +53,28 @@ def test_repository_detail_shows_the_manifest_and_scan_history(shell: Shell) -> 
     assert "Rescan" in page.locator(".page-actions").inner_text()
 
 
+def test_fetched_repository_explains_why_it_cannot_be_rescanned(shell: Shell) -> None:
+    """A fetched snapshot is a Git pack: the page says so and offers no Rescan button."""
+    with patch_populated_ui(fetched_pack=True):
+        page = shell(DETAIL_PATH, "light", width=WIDE_WIDTH)
+
+    main = page.locator("main").inner_text()
+    assert "Fetched repositories can't be rescanned yet" in main
+    assert page.get_by_role("button", name="Rescan").count() == 0
+
+
+@pytest.mark.parametrize("width", [PHONE_WIDTH, WIDE_WIDTH])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_fetched_repository_notice_does_not_overflow(shell: Shell, width: int, theme: str) -> None:
+    with patch_populated_ui(fetched_pack=True):
+        page = shell(DETAIL_PATH, theme, width=width)
+        scroll_width, inner_width = page.evaluate(
+            "() => [document.documentElement.scrollWidth, window.innerWidth]"
+        )
+    assert inner_width == width
+    assert scroll_width <= inner_width
+
+
 def test_repository_list_shows_category_chips(shell: Shell) -> None:
     with patch_populated_ui():
         page = shell("/repositories", "light", width=WIDE_WIDTH)

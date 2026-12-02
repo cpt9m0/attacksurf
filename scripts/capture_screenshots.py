@@ -105,9 +105,10 @@ def build_screen_specs(
         client: FlaskClient = admin_client,
         *,
         export_warning: bool = False,
+        fetched_pack: bool = False,
     ) -> Callable[[FlaskClient], str]:
         def _render(_c: FlaskClient) -> str:
-            with patch_populated_ui(export_warning=export_warning):
+            with patch_populated_ui(export_warning=export_warning, fetched_pack=fetched_pack):
                 resp = client.get(path)
                 if resp.status_code != HTTPStatus.OK:
                     raise RuntimeError(f"Expected 200 for {path}, got {resp.status_code}")
@@ -201,6 +202,11 @@ def build_screen_specs(
             "23-asset-detail-repo",
             "Asset detail — code repository (link to the repository view)",
             _with_populated(f"/assets/{REPO_ID}"),
+        ),
+        ScreenSpec(
+            "24-repository-detail-fetched-pack",
+            "Repository detail — fetched Git pack (rescan unavailable)",
+            _with_populated(f"/repositories/{REPO_ID}", fetched_pack=True),
         ),
     )
 
