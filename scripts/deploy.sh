@@ -151,6 +151,34 @@ check_checkout() {
 
 # --- deployment steps --------------------------------------------------------
 
+prepare_sandbox() {
+  # Older rollback targets and alternate stacks need neither runsc nor analyzer images.
+  local services staging=/var/lib/attacksurf/sandbox-staging refs ref
+  services=$(compose config --services) || return 1
+  grep -Fxq sandbox-proxy <<< "$services" || return 0
+  if [[ -L "$staging" || ! -d "$staging" || $(stat -c '%u:%a' "$staging") != 10001:755 ]]; then
+    log "ERROR: $staging must be a real directory owned by uid 10001 with mode 0755 (see docs/deployment.md)"
+    return 1
+  fi
+  [ -S /var/run/docker.sock ] || { log 'ERROR: /var/run/docker.sock is missing'; return 1; }
+  SANDBOX_DOCKER_GID=$(stat -Lc '%g' /var/run/docker.sock) || return 1
+  export SANDBOX_DOCKER_GID
+  if [ -z "$(docker info --format '{{with index .Runtimes "runsc"}}{{.Path}}{{end}}')" ]; then
+    log 'ERROR: runsc is not registered; run scripts/install-runsc.sh before deploying'
+    return 1
+  fi
+  refs=$(jq -er '
+    if type == "object" and length > 0 and all(.[];
+        type == "string" and test("^ghcr[.]io/cpt9m0/attacksurf-sandbox-[a-z0-9-]+@sha256:[0-9a-f]{64}$"))
+    then .[] else error("expected a non-empty analyzer digest lock") end
+  ' "$APP_DIR/sandbox-images.lock") || return 1
+  while IFS= read -r ref; do
+    docker image inspect "$ref" >/dev/null 2>&1 || docker pull "$ref" || return 1
+    # Retain digest-only pulls when the deploy prunes dangling images.
+    docker image tag "$ref" "${ref%@*}:${ref##*:}" || return 1
+  done <<< "$refs"
+}
+
 smoke() {
   local attempt
   for ((attempt = 1; attempt <= HEALTH_ATTEMPTS; attempt++)); do
@@ -199,6 +227,10 @@ rollback() {
     return 1
   fi
 
+  if ! prepare_sandbox; then
+    log 'CRITICAL: rollback analyzer prerequisites failed; manual intervention required'
+    return 1
+  fi
   # The list comes from the file just checked out, so a rollback to a commit that predates a
   # service does not ask for a service that file does not define ("no such service"); orphan
   # containers from the failed release are removed.
@@ -292,6 +324,8 @@ main() {
     fi
     log "target $target is deployed but some services are not running; converging"
   fi
+
+  prepare_sandbox || die 'sandbox prerequisites failed; the running stack was not replaced'
 
   log "building $WEB_IMAGE"
   compose build web

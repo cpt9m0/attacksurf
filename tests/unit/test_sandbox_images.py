@@ -467,6 +467,8 @@ def test_binary_native_image_matches_base_runs_as_sandbox_user_and_pins_lief() -
     assert re.findall(r"^USER\s+(\S+)", dockerfile, re.MULTILINE) == [SANDBOX_USER]
     assert "--require-hashes" in dockerfile
     assert "--only-binary=:all:" in dockerfile
+    assert "COPY --chmod=0644 sandbox/images/binary-native/requirements.txt" in dockerfile
+    assert "--no-compile" in dockerfile
     copy_sig = (
         "COPY --chmod=0644 sandbox/images/binary-native/signatures.py "
         "/opt/binary-native/signatures.py"
@@ -491,7 +493,12 @@ def test_gitleaks_image_matches_base_runs_as_sandbox_user_and_pins_release() -> 
     assert re.findall(r"^USER\s+(\S+)", dockerfile, re.MULTILINE) == [SANDBOX_USER]
     assert "TMPDIR=/scratch" in dockerfile
     assert "ARG GITLEAKS_VERSION=8.30.1" in dockerfile
-    assert "ARG GITLEAKS_SHA256=" in dockerfile
+    pins = re.findall(r"'(amd64|arm64)': \('(\w+)', '([0-9a-f]{64})'\)", dockerfile)
+    assert [(target, archive) for target, archive, _ in pins] == [
+        ("amd64", "x64"),
+        ("arm64", "arm64"),
+    ]
+    assert len({digest for _, _, digest in pins}) == 2
     assert (image_dir / "gitleaks.toml").is_file()
     assert (image_dir / "gitleaksignore").is_file()
     assert (image_dir / "gitleaksignore").read_text() == ""

@@ -1,1 +1,4 @@
-{}
+{
+  "binary-native": "ghcr.io/cpt9m0/attacksurf-sandbox-binary-native@sha256:f9c7a6366d6855d4a9c396bf8d555607227ada77731dffe18fa7cb1c8d69af2e",
+  "gitleaks": "ghcr.io/cpt9m0/attacksurf-sandbox-gitleaks@sha256:bc81ecee416d8a8126f2e25305b4c2cae55cd6d9dc810eaa82f53820ec9bda83"
+}

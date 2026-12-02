@@ -23,6 +23,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   verified with unit and real-container `sandbox_runtime` tests.
 
 ### Added
+- Production archive and binary analysis (`#215`): added isolated launcher and Docker proxy
+  services, gVisor-only execution, and digest-pinned analyzer images verified in CI. Production
+  artifact retention also sweeps stale staged plaintext left by interrupted analysis runs.
 - ADR 0037 (`#98`): decided how code- and binary-derived content may reach LLM providers — a
   per-org `ai_code_snippets` opt-in (default off, admin-only, audited), snippet caps (≤10 lines /
   2,000 chars each, ≤5 per finding, ≤40,000 chars per call), a mandatory `ai/redaction.py` pass

@@ -86,8 +86,11 @@ def test_every_catalog_wall_time_plus_grace_fits_scanner_ceiling() -> None:
         assert spec.wall_time_seconds + KILL_GRACE_SECONDS <= MAX_TIMEOUT_SECONDS
 
 
-def test_the_committed_images_lock_runs_no_analyzer() -> None:
-    assert load_catalog(ROOT / "sandbox-images.lock") == {}
+def test_the_committed_images_lock_resolves_every_production_analyzer() -> None:
+    path = ROOT / "sandbox-images.lock"
+    pins = json.loads(path.read_text())
+    assert set(pins) == {spec.name for spec in CATALOG}
+    assert {name: analyzer.image for name, analyzer in load_catalog(path).items()} == pins
 
 
 def test_catalog_has_no_fixture_analyzer() -> None:

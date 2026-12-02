@@ -139,8 +139,8 @@ artifacts can't be stored or read), `ARTIFACT_MAX_BYTES`, `ARTIFACT_ORG_QUOTA_BY
 (#87), public git repository URL intake (#88, `REPO_HISTORY_DEPTH` default 50,
 `REPO_FETCH_TIMEOUT` default 180 s), and binary upload (#101) need `APP_ENCRYPTION_KEY`; without
 it the forms show "not configured". Repository fetches run on `worker-fetch` (`fetch.repository`)
-and store the fetched packfile encrypted; code/binary analysis runs on the opt-in `worker-analysis`
-service (`sandbox` profile).
+and store the fetched packfile encrypted; code/binary analysis runs on `worker-analysis` — the
+opt-in `sandbox` profile locally, a regular service in `compose.prod.yaml` ([deployment.md](deployment.md)).
 
 Auth settings: `ALLOW_SIGNUP` (default `true`; when `false` only the first user can sign up),
 `SESSION_LIFETIME_HOURS` (default 12), `PROXY_COUNT` (trusted proxy hops in front of the app).
@@ -239,9 +239,9 @@ make down                                        # stops everything, profile ser
   others, and create it `0755` when it is missing so the sandbox uid (65532) can still traverse it
   (#214). The proxy mounts it read-only: it checks the path but never reads the plaintext.
 - **Analyzer catalog and local images lock:** `CATALOG` ships `binary-native` (#102) and
-  `gitleaks` (#212). The committed `sandbox-images.lock` stays `{}` until #215, so in local dev run
-  `make sandbox-images` (which writes `.sandbox/images.lock`) and set
-  `SANDBOX_IMAGES_LOCK=.sandbox/images.lock` in `.env` before starting the `sandbox` profile.
+  `gitleaks` (#212). For local builds, run `make sandbox-images` (which writes
+  `.sandbox/images.lock`) and set `SANDBOX_IMAGES_LOCK=.sandbox/images.lock` in `.env` before
+  starting the `sandbox` profile. The committed lock instead names the production GHCR images.
 - **Fixture analyzers:** `SANDBOX_FIXTURE_ANALYZERS=true` (default `false`, refused when
   `ENV=prod`) adds `fixture-ok`, `fixture-probe`, `fixture-sleep` and `fixture-flood`. Each runs
   only if the lock at `SANDBOX_IMAGES_LOCK` maps its name to an image. Never add them to the
@@ -249,7 +249,7 @@ make down                                        # stops everything, profile ser
 - **Launcher URL:** Compose sets `SANDBOX_LAUNCHER_URL` on `worker-analysis` only. The other
   workers keep it unset and refuse every sandbox request.
 - **Analysis tasks:** `worker-analysis` consumes `analysis.binary_static` (#102) and
-  `analysis.code_scan` (#212) in dev; production waits for #215.
+  `analysis.code_scan` (#212), in the dev `sandbox` profile and in production (#215).
 - **Proxy stray cleanup:** `sandbox-proxy` persists its tracked container IDs in
   `SANDBOX_PROXY_STATE_PATH` (backed by the `sandbox-proxy-state` volume in `compose.yaml`) so a
   proxy restart removes leftover sandbox containers without touching app containers (#213).

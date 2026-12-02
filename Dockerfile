@@ -46,7 +46,7 @@ COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-editable \
  && useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin app \
- && install -d -m 700 -o app -g app /var/lib/attacksurf/artifact-store
+ && install -d -m 700 -o app -g app /var/lib/attacksurf/artifact-store /var/lib/attacksurf/sandbox-proxy
 USER app
 EXPOSE 5000
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
