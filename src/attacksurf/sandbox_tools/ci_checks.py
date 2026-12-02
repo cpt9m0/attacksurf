@@ -328,13 +328,52 @@ class _YamlParser:
                 items.append(_parse_flow_or_scalar(after_dash, item_line))
         return _Node(items, start_line)
 
+    def _parse_plain_scalar(self, rest: str, key_line: int, key_indent: int) -> _Node:
+        """Consume a plain scalar's more-indented continuation lines into one value.
+
+        YAML lets a plain scalar continue over more-indented lines, and workflows use this
+        to split a `run` script without a block indicator. Leaving the continuation lines
+        unconsumed makes the rest of the script invisible to the step checks, so the same
+        unsafe script could evade detection depending on how it is formatted. Newlines are
+        kept instead of folded to spaces so a finding's line still maps to the source line.
+        """
+        parts = [_strip_inline_comment(rest).strip()]
+        pending: list[str] = []
+        pos = self._pos
+        while pos < len(self._lines):
+            raw = self._lines[pos]
+            stripped = raw.strip()
+            if not stripped or stripped.startswith("#"):
+                # Blank lines and comments between the parts keep the line numbering honest.
+                pending.append("")
+                pos += 1
+                continue
+            if self._indent(raw) <= key_indent:
+                break
+            parts.extend(pending)
+            pending.clear()
+            parts.append(_strip_inline_comment(stripped).strip())
+            pos += 1
+        self._pos = pos
+        while parts and parts[-1] == "":
+            parts.pop()
+        return _Node("\n".join(parts), key_line)
+
+    def _parse_inline_value(self, rest: str, key_line: int, key_indent: int) -> _Node | None:
+        block_match = _BLOCK_SCALAR_RE.fullmatch(rest)
+        if block_match:
+            return self._parse_block_scalar(key_line, key_indent, block_match.group(1))
+        if rest.startswith("#"):
+            return None
+        if rest.startswith(("'", '"', "[", "{")):
+            return _parse_flow_or_scalar(rest, key_line)
+        return self._parse_plain_scalar(rest, key_line, key_indent)
+
     def _parse_mapping_value(self, rest: str, key_line: int, key_indent: int) -> _Node:
         if rest:
-            block_match = _BLOCK_SCALAR_RE.fullmatch(rest)
-            if block_match:
-                return self._parse_block_scalar(key_line, key_indent, block_match.group(1))
-            if not rest.startswith("#"):
-                return _parse_flow_or_scalar(rest, key_line)
+            inline = self._parse_inline_value(rest, key_line, key_indent)
+            if inline is not None:
+                return inline
 
         self._skip_ignorable()
         if self._pos >= len(self._lines):

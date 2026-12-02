@@ -169,6 +169,45 @@ jobs:
     assert findings[0]["meta"]["expression"] == "${{ github.event.comment.body }}"
 
 
+def test_plain_multiline_run_script_reports_injection_at_its_source_line() -> None:
+    workflow = """name: Plain multiline
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Inspect title
+        run: echo start &&
+          echo "${{ github.event.pull_request.title }}"
+"""
+    findings = scan_workflow(".github/workflows/plain-multiline.yml", workflow)
+
+    assert len(findings) == 1
+    assert findings[0]["rule"] == "code.ci.script_injection"
+    assert findings[0]["line"] == 11
+    assert findings[0]["meta"]["expression"] == "${{ github.event.pull_request.title }}"
+
+
+def test_plain_multiline_run_script_stops_before_sibling_env_mapping() -> None:
+    workflow = """
+name: Safe plain multiline
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  greet:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo start &&
+          echo "$TITLE"
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+"""
+    assert scan_workflow(".github/workflows/plain-safe.yml", workflow) == []
+
+
 def test_pull_request_target_without_pr_head_checkout_is_clean() -> None:
     workflow = """
 name: Safe PRT
