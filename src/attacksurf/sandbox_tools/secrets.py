@@ -18,10 +18,12 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 from attacksurf.sandbox_tools.extract import ArchiveRejected, Manifest, extract_archive
+from attacksurf.sandbox_tools.references import extract_references
 
 CONTRACT_VERSION = 2
 MAX_FINDINGS = 1000
@@ -339,12 +341,21 @@ def scan_archive(
         findings, replacements, suppressed_count = _parse_report(
             report_path, tree_dir, ignore_entries
         )
+        try:
+            refs = extract_references(
+                tree_dir,
+                (entry.path for entry in manifest.files),
+                secrets=(secret for secret, _ in replacements),
+            )
+        except OSError as exc:
+            raise _WrapperOutcome(EXIT_ERROR, "error", "io_error") from exc
         payload: dict[str, Any] = {
             "version": CONTRACT_VERSION,
             "status": "ok",
             "extraction": _extraction_summary(manifest, replacements),
             "findings": findings,
             "suppressed": suppressed_count,
+            "references": [asdict(ref) for ref in refs],
         }
         if ignore_ignored:
             payload["ignore_file_ignored"] = True

@@ -14,6 +14,7 @@ from attacksurf.domain.assets import AssetError, AssetType, RelationKind, normal
 from attacksurf.domain.findings import MAX_LOCATION_LENGTH, Confidence, EvidenceKind, Severity
 from attacksurf.domain.jobs import JobError
 from attacksurf.domain.net import ScannerRuntime
+from attacksurf.domain.references import MAX_STATIC_REFERENCES, StaticReference
 from attacksurf.domain.rules import is_valid_rule_id
 from attacksurf.domain.scope import HttpPermission, ScopeError
 
@@ -120,6 +121,10 @@ class ScanOutput(OutputModel):
     # Assets that are wildcard DNS zones rather than individual hosts. Persistence stores a
     # marker in `Asset.details`, so later resolution must not treat names under them as real.
     wildcard_zones: tuple[AssetRef, ...] = Field(default=(), max_length=100)
+    # Static analyzer candidates are not asset declarations. Persistence checks current ownership.
+    static_references: tuple[StaticReference, ...] | None = Field(
+        default=None, max_length=MAX_STATIC_REFERENCES
+    )
 
     @model_validator(mode="after")
     def cap_size(self) -> Self:
