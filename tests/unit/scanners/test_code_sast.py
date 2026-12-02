@@ -2,6 +2,7 @@
 
 import json
 import secrets
+import time
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -237,6 +238,66 @@ def test_parse_sast_output_redacts_quoted_dict_credentials_and_multiline_pem() -
         pem_body,
     ):
         assert raw not in serialized
+
+
+def test_parse_sast_output_redacts_typed_declarations_and_triple_quoted_values() -> None:
+    typed_secret = "aaaa-bbbb-cccc-dddd-eeeeeeee"
+    triple_1 = "py_triple_quoted_secret_line_111"
+    triple_2 = "py_triple_quoted_secret_line_222"
+    payload = _ok_payload(
+        [
+            _sample_finding(
+                rule="code.sast.unsafe_deserialization",
+                engine_rule="go-unsafe-deserialization",
+                language="go",
+                path="pkg/handler.go",
+                start_line=2,
+                end_line=5,
+                snippet=(
+                    "dec := gob.NewDecoder(r.Body)\n"
+                    f'var password string = "{typed_secret}"\n'
+                    "dec.Decode(dst)"
+                ),
+            ),
+            _sample_finding(
+                rule="code.sast.tls_verify_disabled",
+                engine_rule="python-tls-verify-disabled",
+                start_line=10,
+                end_line=14,
+                snippet=(
+                    'requests.post(url, data={"password": """\n'
+                    + triple_1
+                    + "\n"
+                    + triple_2
+                    + '\n"""}, verify=False)'
+                ),
+            ),
+        ]
+    )
+    asset = AssetRef(type=AssetType.REPO, value="upload/demo.zip")
+
+    output = parse_sast_output(SandboxResult(0, payload), target=asset)
+
+    serialized = json.dumps(output.model_dump(mode="json"), ensure_ascii=False)
+    for raw in (typed_secret, triple_1, triple_2):
+        assert raw not in serialized
+    snippets = [str(finding.evidence[0].data["snippet"]) for finding in output.findings]
+    assert f'var password string = "{typed_secret[:4]}…{typed_secret[-4:]}"' in snippets[0]
+    assert 'data={"password": """[redacted]"""}' in snippets[1]
+
+
+def test_parse_sast_output_redacts_long_backslash_literal_quickly() -> None:
+    snippet = 'password = """' + "\\" * 1900 + "\nsecret_tail_must_not_survive"
+    payload = _ok_payload([_sample_finding(snippet=snippet)])
+    asset = AssetRef(type=AssetType.REPO, value="upload/demo.zip")
+    started = time.perf_counter()
+
+    output = parse_sast_output(SandboxResult(0, payload), target=asset)
+
+    elapsed = time.perf_counter() - started
+    serialized = json.dumps(output.model_dump(mode="json"), ensure_ascii=False)
+    assert "secret_tail_must_not_survive" not in serialized
+    assert elapsed < 2.0
 
 
 def test_parse_sast_output_marks_scan_errors_and_pruned_large_files_incomplete() -> None:

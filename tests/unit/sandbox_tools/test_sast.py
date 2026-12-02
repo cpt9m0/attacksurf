@@ -6,6 +6,7 @@ import secrets
 import stat
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -414,6 +415,82 @@ def test_redacts_go_short_declaration_secret_in_gob_span(tmp_path: Path) -> None
         assert leaked not in serialized
     assert f"{go_secret[:4]}…{go_secret[-4:]}" in payload["findings"][0]["snippet"]
     assert "client_secret := `[redacted]`" in payload["findings"][0]["snippet"]
+
+
+def test_redacts_go_typed_declaration_secret_in_gob_span(tmp_path: Path) -> None:
+    typed_secret = "aaaa-bbbb-cccc-dddd-eeeeeeee"
+    triple_secret_1 = "python_triple_quoted_secret_line_111"
+    triple_secret_2 = "python_triple_quoted_secret_line_222"
+    go_src = (
+        "func handle(r *http.Request, dst any) error {\n"
+        "    dec := gob.NewDecoder(r.Body)\n"
+        f'    var password string = "{typed_secret}"\n'
+        "    _ = password\n"
+        "    return dec.Decode(dst)\n"
+        "}\n"
+    )
+    py_src = (
+        "def send(url, token):\n"
+        "    return requests.post(\n"
+        "        url,\n"
+        '        data={"password": """\n' + triple_secret_1 + "\n" + triple_secret_2 + '"""},\n'
+        "        verify=False,\n"
+        "    )\n"
+    )
+    artifact = tmp_path / "typed.zip"
+    artifact.write_bytes(_zip_bytes({"pkg/handler.go": go_src, "src/client.py": py_src}))
+    scratch_dir = tmp_path / "scratch"
+    tree = scratch_dir / "src" / "tree"
+    report = {
+        "results": [
+            {
+                "check_id": "go-unsafe-deserialization",
+                "path": str(tree / "pkg" / "handler.go"),
+                "start": {"line": 2, "col": 5},
+                "end": {"line": 5, "col": 27},
+                "extra": {"message": "Unsafe gob decode", "lines": ""},
+            },
+            {
+                "check_id": "python-tls-verify-disabled",
+                "path": str(tree / "src" / "client.py"),
+                "start": {"line": 2, "col": 12},
+                "end": {"line": 8, "col": 6},
+                "extra": {"message": "TLS verification disabled", "lines": ""},
+            },
+        ],
+        "errors": [],
+    }
+    fake_bin = _write_fake_opengrep(tmp_path, report=report)
+
+    exit_code, payload = sast_wrapper.scan_archive(
+        artifact,
+        scratch_dir=scratch_dir,
+        opengrep_bin=fake_bin,
+        rules_dir=RULES_DIR,
+    )
+
+    assert exit_code == sast_wrapper.EXIT_OK
+    assert len(payload["findings"]) == 2
+    serialized = json.dumps(payload, ensure_ascii=False)
+    for leaked in (typed_secret, "typed_password", triple_secret_1, triple_secret_2):
+        assert leaked not in serialized
+    snippets = {finding["path"]: finding["snippet"] for finding in payload["findings"]}
+    assert (
+        f'var password string = "{typed_secret[:4]}…{typed_secret[-4:]}"'
+        in snippets["pkg/handler.go"]
+    )
+    assert 'data={"password": """[redacted]"""}' in snippets["src/client.py"]
+
+
+def test_secret_redaction_stays_linear_on_long_backslash_runs() -> None:
+    payload = 'password = """' + "\\" * 5000 + "\nsecret_tail_must_not_survive"
+    started = time.perf_counter()
+
+    redacted = sast_wrapper.redact_snippet(payload)
+
+    elapsed = time.perf_counter() - started
+    assert redacted == "password = [redacted]"
+    assert elapsed < 2.0
 
 
 def test_long_paths_sharing_prefix_remain_distinct(tmp_path: Path) -> None:

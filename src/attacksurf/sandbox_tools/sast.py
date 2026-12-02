@@ -219,19 +219,24 @@ _AUTH_HEADER_RE = re.compile(
     r"(?i)(\bAuthorization['\"`]?\s*(?::=|=>|[:=,])\s*)"
     r'(?:"((?:Bearer|Basic|Token)\s+)((?:\\.|[^"\\\n]){8,})"'
     r"|'((?:Bearer|Basic|Token)\s+)((?:\\.|[^'\\\n]){8,})'"
-    r"|`((?:Bearer|Basic|Token)\s+)((?:\\`|[^`]){8,})`"
+    r"|`((?:Bearer|Basic|Token)\s+)((?:\\[\s\S]|[^`\\]){8,})`"
     r"|((?:Bearer|Basic|Token)\s+)([^\s'\"`,)}\]]{8,}))"
 )
 _SECRET_ASSIGN_RE = re.compile(
     r"(?i)(\b[a-z0-9_]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|"
     r"auth[_-]?token|private[_-]?key|client[_-]?secret|db[_-]?pass)[a-z0-9_]*"
-    r"['\"`]?\s*(?::=|=>|[:=])\s*)"
-    r'(?:"""((?:(?!"\"\")(?:\\.|[\s\S])){4,})"""'
-    r"|'''((?:(?!''')(?:\\.|[\s\S])){4,})'''"
+    r"['\"`]?"
+    # A declared type may sit between the name and `=`: `var password string = "..."`.
+    r"(?:[ \t]+[A-Za-z_][\w.\[\]*<>]{0,40})?"
+    r"\s*(?::=|=>|[:=])\s*)"
+    # Literal bodies are matched with non-overlapping alternatives so a long run of
+    # backslashes cannot backtrack exponentially (`\\x` or a non-backslash, never both).
+    r'(?:"{3}((?:\\[\s\S]|[^\\]){4,}?)"{3}'
+    r"|'''((?:\\[\s\S]|[^\\]){4,}?)'''"
     r'|"((?:\\.|[^"\\\n]){4,})"'
     r"|'((?:\\.|[^'\\\n]){4,})'"
-    r"|`((?:\\`|[^`]){4,})`"
-    r'|(?:"""|\'\'\'|`)([\s\S]{4,})\Z)'
+    r"|`((?:\\[\s\S]|[^`\\]){4,})`"
+    r'|(?:"{3}|\'{3}|`)([\s\S]{4,})\Z)'
 )
 
 
