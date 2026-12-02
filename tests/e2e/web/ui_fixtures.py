@@ -184,9 +184,12 @@ def patch_empty_ui() -> Iterator[None]:
 
 @contextmanager
 def patch_populated_ui(  # noqa: PLR0915
-    *, export_warning: bool = False, fetched_pack: bool = False
+    *, export_warning: bool = False, fetched_pack: bool = False, clean_scan: bool = False
 ) -> Iterator[None]:
     """Patch service views with realistic populated ASM data across all routes."""
+    if fetched_pack and clean_scan:
+        raise ValueError("a fetched pack has no analysis result to be clean or dirty")
+    repo_has_findings = not (fetched_pack or clean_scan)
     now = datetime.now(UTC)
     two_hours_ago = now - timedelta(hours=2)
     yesterday = now - timedelta(days=1)
@@ -770,16 +773,16 @@ def patch_populated_ui(  # noqa: PLR0915
     # A fetched pack cannot be analyzed yet (#216): no findings exist and the page must say so
     # rather than claim a clean scan.
     repo_categories = (
-        ()
-        if fetched_pack
-        else (
+        (
             repo_views.CategoryCount(repo_views.FindingCategory.SECRETS, "Secrets", 1),
             repo_views.CategoryCount(
                 repo_views.FindingCategory.DEPENDENCIES, "Vulnerable dependencies", 1
             ),
         )
+        if repo_has_findings
+        else ()
     )
-    repo_open_findings = 0 if fetched_pack else 2
+    repo_open_findings = 2 if repo_has_findings else 0
     repo_row = repo_views.RepoRow(
         id=REPO_ID,
         value=repo_asset.value,
@@ -790,7 +793,7 @@ def patch_populated_ui(  # noqa: PLR0915
         languages=("Python", "TypeScript"),
         tags=repo_asset.tags,
         open_findings=repo_open_findings,
-        max_severity=None if fetched_pack else Severity.CRITICAL,
+        max_severity=Severity.CRITICAL if repo_has_findings else None,
         categories=repo_categories,
         verification=OwnershipState.VERIFIED,
         last_scan_id=SCAN_DONE_ID,
@@ -850,7 +853,7 @@ def patch_populated_ui(  # noqa: PLR0915
         repo=repo_row,
         groups=(
             ()
-            if fetched_pack
+            if not repo_has_findings
             else (
                 repo_views.FindingGroup(
                     category=repo_views.FindingCategory.SECRETS,

@@ -42,8 +42,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   analyzer cannot read, until pack-aware analysis lands (`#216`); finding cards keep their
   source-suppression marker (`.gitleaksignore`), so an ignored match is never shown as a live
   secret, and say when the scanner's own occurrence cap hid further locations. Tenant
-  isolation, route-security matrix, Playwright layout and screenshot coverage included. On phones
-  the nav row now starts at the current page's item, so the new sixth tab is never hidden.
+  isolation, route-security matrix, Playwright layout and screenshot coverage included. The
+  clean-scan empty state names only the secret scanner that runs today, never dependency,
+  code-pattern or CI/CD checks that have not run. On phones the nav row now starts at the current
+  page's item, so the new sixth tab is never hidden.
 - Codebase hardcoded secret scanning (`#212`): added repo-root sandbox image builds with allow-list
   `Dockerfile.dockerignore` files and local `.sandbox/images.lock` support, the stdlib-only
   `sandbox_tools/secrets.py` wrapper, the digest/SHA-256-pinned `gitleaks` analyzer image (v8.30.1,

@@ -39,8 +39,8 @@ revision: an uploaded snapshot has no forge to link to, and a non-forge host get
   - **Open findings** — count + worst-severity badge + one chip per category that has active
     findings (`Secrets 2`, `Code patterns 1`); `None` when clean.
 - Empty org: empty state "No repositories yet" / "Upload a codebase from the Assets page to scan it
-  for hardcoded secrets, vulnerable dependencies and risky code." with an `Upload a codebase`
-  primary link to `/assets`.
+  for hardcoded secrets." with an `Upload a codebase` primary link to `/assets`. The copy names only
+  the scanner that runs today (`code.secrets`, #212), never checks that have not been built yet.
 - Pagination at 25 per page. No filters (the set is small; Assets keeps the cross-type filters).
 
 ### `GET /repositories/<id>` — repo detail

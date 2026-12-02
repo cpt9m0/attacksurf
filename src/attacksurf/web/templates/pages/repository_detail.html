@@ -165,8 +165,8 @@
   {%- elif repo.last_scan_status in ("queued", "running") %}
   {{ empty_state("The first analysis hasn't finished yet", "Findings appear here when the scan completes.") }}
   {%- elif repo.last_scan_status == "completed" %}
-  {{ empty_state("No code findings yet", "This repository was scanned and no hardcoded secret, vulnerable
-  dependency or risky code pattern was found. Rescan after changing the code.") }}
+  {{ empty_state("No code findings yet", "The secret scan completed and found no hardcoded secrets.
+  Rescan after changing the code.") }}
   {%- else %}
   {{ empty_state("The last scan did not finish", "No findings were recorded because the analysis failed or was
   cancelled. Rescan the repository to try again.") }}

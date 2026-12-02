@@ -106,9 +106,12 @@ def build_screen_specs(
         *,
         export_warning: bool = False,
         fetched_pack: bool = False,
+        clean_scan: bool = False,
     ) -> Callable[[FlaskClient], str]:
         def _render(_c: FlaskClient) -> str:
-            with patch_populated_ui(export_warning=export_warning, fetched_pack=fetched_pack):
+            with patch_populated_ui(
+                export_warning=export_warning, fetched_pack=fetched_pack, clean_scan=clean_scan
+            ):
                 resp = client.get(path)
                 if resp.status_code != HTTPStatus.OK:
                     raise RuntimeError(f"Expected 200 for {path}, got {resp.status_code}")
@@ -207,6 +210,11 @@ def build_screen_specs(
             "24-repository-detail-fetched-pack",
             "Repository detail — fetched Git pack (rescan unavailable)",
             _with_populated(f"/repositories/{REPO_ID}", fetched_pack=True),
+        ),
+        ScreenSpec(
+            "25-repository-detail-clean",
+            "Repository detail — clean secret scan",
+            _with_populated(f"/repositories/{REPO_ID}", clean_scan=True),
         ),
     )
 

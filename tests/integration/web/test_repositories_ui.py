@@ -234,7 +234,14 @@ def test_detail_page_empty_state_only_claims_a_clean_scan_after_a_completed_one(
     html = client.get(f"/repositories/{repo.id}").get_data(as_text=True)
 
     assert message in html
-    if status is not ScanStatus.COMPLETED:
+    if status is ScanStatus.COMPLETED:
+        assert "found no hardcoded secrets" in html
+        # Only `code.secrets` runs today (#212): never claim dependency, code-pattern or CI/CD
+        # checks that did not run.
+        assert "vulnerable" not in html
+        assert "risky code" not in html
+        assert "CI/CD" not in html
+    else:
         assert "No code findings yet" not in html
 
 

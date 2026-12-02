@@ -13,7 +13,7 @@
 
 {%- if result.total %}
 <p class="results-summary" role="status">{{ result.total }} repositor{{ "y" if result.total == 1 else "ies" }}
-  scanned for secrets, vulnerable dependencies, risky code and CI/CD configuration.</p>
+  scanned for hardcoded secrets.</p>
 <div class="card">
   {%- set columns = [("value", "Repository"), ("source", "Source"), ("scan", "Last scan"), ("languages",
   "Languages"), ("findings", "Open findings")] %}
@@ -42,7 +42,7 @@
 {%- else %}
 <div class="card">
   {% call empty_state("No repositories yet", "Upload a codebase from the Assets page to scan it for
-  hardcoded secrets, vulnerable dependencies, risky code and CI/CD configuration.") %}
+  hardcoded secrets.") %}
   <a class="btn btn-primary" href="{{ url_for('ui.assets') }}">Upload a codebase</a>
   {% endcall %}
 </div>
