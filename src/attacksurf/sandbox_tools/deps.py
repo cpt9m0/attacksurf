@@ -837,8 +837,11 @@ def _parse_advisories(
                 "summary": summary,
             }
         )
-        if len(advisories) >= MAX_ADVISORIES_PER_PACKAGE:
-            break
+    if len(advisories) > MAX_ADVISORIES_PER_PACKAGE:
+        # Dropping advisories would understate severity/KEV and poison the vuln-set digest, so
+        # an overflowing package makes the whole scan incomplete; reject it like the cap on
+        # the number of packages.
+        raise _WrapperOutcome(EXIT_REJECTED, "rejected", "too_many_findings")
     return advisories
 
 

@@ -498,3 +498,60 @@ def test_code_deps_scanner_run_invokes_osv_scanner_analyzer() -> None:
             ScanContext(uuid4(), uuid4(), TARGET, "code", runtime=ctx.runtime, artifact_id=None),
             TARGET,
         )
+
+
+def test_fixed_versions_order_is_stable_when_epss_reorders_advisories() -> None:
+    def packages() -> list[dict[str, object]]:
+        return [
+            {
+                "ecosystem": "PyPI",
+                "name": "requests",
+                "version": "2.31.0",
+                "source_path": "uv.lock",
+                "source_kind": "lockfile",
+                "scope": "runtime",
+                "direct": True,
+                "advisories": [
+                    {
+                        "id": "GHSA-aaaa-bbbb-cccc",
+                        "aliases": ["CVE-2024-0001"],
+                        "fixed_versions": ["2.32.0"],
+                        "cvss_score": 5.6,
+                    },
+                    {
+                        "id": "GHSA-dddd-eeee-ffff",
+                        "aliases": ["CVE-2024-0002"],
+                        "fixed_versions": ["2.31.1"],
+                        "cvss_score": 5.6,
+                    },
+                ],
+            }
+        ]
+
+    out1 = parse_deps_output(
+        _ok_payload(packages=packages()),
+        target=TARGET,
+        vuln_intel=_StubVulnIntel(
+            {
+                "CVE-2024-0001": _cve("CVE-2024-0001", epss=0.10),
+                "CVE-2024-0002": _cve("CVE-2024-0002", epss=0.90),
+            }
+        ),
+        now=NOW,
+    )
+    out2 = parse_deps_output(
+        _ok_payload(packages=packages()),
+        target=TARGET,
+        vuln_intel=_StubVulnIntel(
+            {
+                "CVE-2024-0001": _cve("CVE-2024-0001", epss=0.90),
+                "CVE-2024-0002": _cve("CVE-2024-0002", epss=0.10),
+            }
+        ),
+        now=NOW,
+    )
+
+    ev1 = out1.findings[0].evidence[0].data
+    ev2 = out2.findings[0].evidence[0].data
+    assert ev1["fixed_versions"] == ev2["fixed_versions"] == ["2.31.1", "2.32.0"]
+    assert ev1["vuln_set_sha256"] == ev2["vuln_set_sha256"]

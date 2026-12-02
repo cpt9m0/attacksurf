@@ -372,7 +372,7 @@ def _bounded_package_evidence(
         {"path": path, "kind": kind, "scope": src_scope, "direct": src_direct}
         for path, (kind, src_scope, src_direct) in sorted_sources[:MAX_EVIDENCE_SOURCES]
     ]
-    fixed_versions = list(dict.fromkeys(v for adv in advisories for v in adv.fixed_versions))[:20]
+    fixed_versions = sorted(dict.fromkeys(v for adv in advisories for v in adv.fixed_versions))[:20]
     serialized: list[JsonValue] = [
         _serialize_advisory(a) for a in advisories[:MAX_EVIDENCE_ADVISORIES]
     ]

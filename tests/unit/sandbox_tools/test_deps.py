@@ -466,3 +466,23 @@ def test_runtime_metadata_or_mixed_groups_are_never_downgraded_to_dev() -> None:
     assert resolve(["dev", "optional"], (None, None))[0] == "unknown"
     # Exclusively development groups stay development.
     assert resolve(["dev", "test"], (None, None))[0] == "dev"
+
+
+def test_package_with_more_advisories_than_the_cap_rejects_the_whole_scan() -> None:
+    def vulns(count: int) -> list[dict[str, object]]:
+        return [{"id": f"GHSA-{i:04d}-aaaa-bbbb"} for i in range(count)]
+
+    at_cap = deps_wrapper._parse_advisories(
+        {"vulnerabilities": vulns(deps_wrapper.MAX_ADVISORIES_PER_PACKAGE)},
+        ecosystem="npm",
+        pkg_name="left-pad",
+    )
+    assert len(at_cap) == deps_wrapper.MAX_ADVISORIES_PER_PACKAGE
+
+    with pytest.raises(deps_wrapper._WrapperOutcome) as excinfo:
+        deps_wrapper._parse_advisories(
+            {"vulnerabilities": vulns(deps_wrapper.MAX_ADVISORIES_PER_PACKAGE + 1)},
+            ecosystem="npm",
+            pkg_name="left-pad",
+        )
+    assert excinfo.value.reason == "too_many_findings"
