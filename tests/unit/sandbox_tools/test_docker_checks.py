@@ -114,6 +114,37 @@ USER 65532:65532
     assert findings[1]["meta"]["url"] == "http://downloads.example.org/file.bin"
 
 
+def test_add_remote_url_redacts_credentials_when_url_parsing_fails() -> None:
+    text = f"""
+FROM {PINNED_BASE}
+ADD https://user:***@example.com:99999/a.tar.gz /a.tar.gz
+USER 65532:65532
+"""
+    findings = scan_dockerfile("Dockerfile", text)
+
+    assert [f["rule"] for f in findings] == ["code.docker.add_remote_url"]
+    serialized = json.dumps(findings)
+    assert "secretpass" not in serialized
+    assert "user:" not in serialized
+    assert findings[0]["meta"]["url"] == "https://[redacted]"
+
+
+def test_heredoc_body_lines_are_not_parsed_as_instructions() -> None:
+    text = f"""
+FROM {PINNED_BASE}
+COPY <<EOF /tmp/example.txt
+USER nobody
+FROM scratch
+EOF
+USER root
+"""
+    findings = scan_dockerfile("Dockerfile", text)
+
+    # Heredoc text is part of the COPY instruction: it must not change the effective user, and
+    # the real `USER root` after the heredoc must still be reported.
+    assert [f["rule"] for f in findings] == ["code.docker.root_user"]
+
+
 def test_secret_in_env_and_arg_never_leaks_raw_value_and_skips_placeholders_and_safe_names() -> (
     None
 ):

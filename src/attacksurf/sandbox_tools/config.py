@@ -17,7 +17,11 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from attacksurf.sandbox_tools.ci_checks import is_workflow_path, scan_workflow
+from attacksurf.sandbox_tools.ci_checks import (
+    is_workflow_path,
+    repository_wrapper_prefix,
+    scan_workflow,
+)
 from attacksurf.sandbox_tools.docker_checks import is_dockerfile_path, scan_dockerfile
 from attacksurf.sandbox_tools.extract import ArchiveRejected, Manifest, extract_archive
 
@@ -487,6 +491,46 @@ def _extraction_summary(manifest: Manifest) -> dict[str, Any]:
     }
 
 
+def _scan_entry(
+    rel_path: str, file_path: Path, classification_path: str
+) -> tuple[list[dict[str, Any]], bool]:
+    """Scan one extracted file and return `(findings, is_iac_candidate)`."""
+    if is_workflow_path(classification_path):
+        text = file_path.read_text(encoding="utf-8", errors="replace")
+        return scan_workflow(rel_path, text), False
+    if is_dockerfile_path(rel_path):
+        text = file_path.read_text(encoding="utf-8", errors="replace")
+        return scan_dockerfile(rel_path, text), False
+    return [], _is_iac_candidate(rel_path)
+
+
+def _scan_tree(
+    manifest: Manifest, tree_dir: Path, skipped_files: dict[str, int]
+) -> tuple[list[dict[str, Any]], bool]:
+    """Scan every extracted file and return `(findings, has_iac_candidates)`."""
+    findings: list[dict[str, Any]] = []
+    has_iac_candidates = False
+    # Archives from GitHub are wrapped in `<repo>-<ref>/`; strip one common wrapper when
+    # classifying workflows so `.github/workflows/*` is still recognized, while evidence
+    # keeps the original extracted path.
+    wrapper = repository_wrapper_prefix(entry.path for entry in manifest.files)
+    for entry in manifest.files:
+        rel_path = entry.path
+        file_path = tree_dir / rel_path
+        reason = _classify_skip_reason(rel_path, file_path, entry.size)
+        if reason is not None:
+            skipped_files[reason] += 1
+            file_path.unlink(missing_ok=True)
+            continue
+        classification_path = (
+            rel_path[len(wrapper) :] if wrapper and rel_path.startswith(wrapper) else rel_path
+        )
+        entry_findings, entry_is_iac = _scan_entry(rel_path, file_path, classification_path)
+        findings.extend(entry_findings)
+        has_iac_candidates = has_iac_candidates or entry_is_iac
+    return findings, has_iac_candidates
+
+
 def scan_archive(
     artifact: Path,
     *,
@@ -513,26 +557,7 @@ def scan_archive(
             raise _WrapperOutcome(EXIT_ERROR, "error", "io_error") from exc
 
         skipped_files = {"vendored": 0, "generated": 0, "minified": 0, "large": 0}
-        findings: list[dict[str, Any]] = []
-        has_iac_candidates = False
-
-        for entry in manifest.files:
-            rel_path = entry.path
-            file_path = tree_dir / rel_path
-            reason = _classify_skip_reason(rel_path, file_path, entry.size)
-            if reason is not None:
-                skipped_files[reason] += 1
-                file_path.unlink(missing_ok=True)
-                continue
-
-            if is_workflow_path(rel_path):
-                text = file_path.read_text(encoding="utf-8", errors="replace")
-                findings.extend(scan_workflow(rel_path, text))
-            elif is_dockerfile_path(rel_path):
-                text = file_path.read_text(encoding="utf-8", errors="replace")
-                findings.extend(scan_dockerfile(rel_path, text))
-            elif _is_iac_candidate(rel_path):
-                has_iac_candidates = True
+        findings, has_iac_candidates = _scan_tree(manifest, tree_dir, skipped_files)
 
         if has_iac_candidates:
             _run_trivy(
@@ -545,6 +570,10 @@ def scan_archive(
             findings.extend(_parse_trivy_report(report_path, tree_dir))
 
         capped_findings, findings_truncated, capped_rules = _apply_caps(findings)
+        if findings_truncated:
+            # A completed scan is treated as full coverage by the finding lifecycle, so a capped
+            # result would let findings outside the cap be marked fixed without being rescanned.
+            raise _WrapperOutcome(EXIT_REJECTED, "rejected", "too_many_findings")
         payload: dict[str, Any] = {
             "version": CONTRACT_VERSION,
             "status": "ok",

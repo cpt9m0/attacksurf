@@ -22,6 +22,8 @@ _MIN_PAIR_TOKENS = 2
 _MIN_FROM_ALIAS_TOKENS = 3
 
 _ESCAPE_DIRECTIVE_RE = re.compile(r"^#\s*escape\s*=\s*([\\`])\s*$", re.IGNORECASE)
+_HEREDOC_RE = re.compile(r"<<-?[\"']?([A-Za-z_][A-Za-z0-9_]*)[\"']?")
+_HEREDOC_KEYWORDS = frozenset({"RUN", "COPY", "ADD"})
 _DIGEST_RE = re.compile(r"@sha256:[0-9a-fA-F]{64}$")
 _VAR_REF_ONLY_RE = re.compile(r"^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})$")
 _REMOTE_URL_RE = re.compile(r"^(?:https?|ftp|git)://|^git@", re.IGNORECASE)
@@ -115,6 +117,24 @@ def _truncate(text: str, limit: int) -> str:
     return text[: limit - 1] + "…"
 
 
+def _skip_heredoc_bodies(keyword: str, args: str, lines: list[str], pos: int) -> int:
+    """Advance past heredoc bodies so their lines are never parsed as instructions.
+
+    Heredoc content belongs to the enclosing `RUN`/`COPY`/`ADD` (Dockerfile reference), so a
+    copied `USER nobody` line must not change the effective user of the stage.
+    """
+    if keyword not in _HEREDOC_KEYWORDS:
+        return pos
+    for match in _HEREDOC_RE.finditer(args):
+        delimiter = match.group(1)
+        while pos < len(lines):
+            line = lines[pos]
+            pos += 1
+            if line.strip() == delimiter:
+                break
+    return pos
+
+
 def _parse_instructions(text: str) -> list[tuple[str, str, int]]:
     """Join Dockerfile continuations and return `(INSTRUCTION, args, start_line)` tuples."""
     lines = text.splitlines()
@@ -163,6 +183,7 @@ def _parse_instructions(text: str) -> list[tuple[str, str, int]]:
         keyword = split[0].upper()
         args = split[1].strip() if len(split) > 1 else ""
         instructions.append((keyword, args, start_line))
+        pos = _skip_heredoc_bodies(keyword, args, lines, pos)
     return instructions
 
 
@@ -211,7 +232,10 @@ def _sanitize_remote_url(raw: str) -> str:
         netloc = f"{host}:{parts.port}" if parts.port else host
         cleaned = urlunsplit((parts.scheme, netloc, parts.path, "", ""))
     except ValueError:
-        cleaned = raw.split("?", 1)[0].split("#", 1)[0]
+        # An unparsable URL (e.g. an out-of-range port) can still carry `user:password@`
+        # userinfo, so never fall back to the raw text.
+        scheme = raw.split("://", 1)[0].strip().lower() if "://" in raw else ""
+        cleaned = f"{scheme}://[redacted]" if scheme else "[redacted]"
     return _truncate(cleaned, MAX_URL_CHARS)
 
 

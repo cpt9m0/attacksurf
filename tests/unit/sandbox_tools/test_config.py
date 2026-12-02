@@ -190,14 +190,31 @@ def test_caps_per_rule_and_per_repo_are_enforced_deterministically(
 
     code, payload = config_wrapper.scan_archive(artifact, scratch_dir=scratch, trivy_bin=fake_trivy)
 
+    # A capped result must not be reported as a completed scan: the lifecycle would treat it
+    # as full coverage and auto-fix findings that merely fell outside the cap.
+    assert code == config_wrapper.EXIT_REJECTED
+    assert payload == {"version": 1, "status": "rejected", "reason": "too_many_findings"}
+
+
+def test_workflow_under_a_single_repository_wrapper_is_detected(tmp_path: Path) -> None:
+    workflow = (
+        b"name: CI\non: push\npermissions:\n  contents: read\njobs:\n  lint:\n"
+        b"    runs-on: ubuntu-latest\n    steps:\n      - uses: thirdparty/some-action@v1\n"
+    )
+    artifact = tmp_path / "artifact"
+    artifact.write_bytes(make_zip([("demo-main/.github/workflows/ci.yml", workflow)]))
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    inv_file = tmp_path / "inv.json"
+    fake_trivy = _write_fake_trivy(tmp_path, record_invocation_to=inv_file)
+
+    code, payload = config_wrapper.scan_archive(artifact, scratch_dir=scratch, trivy_bin=fake_trivy)
+
     assert code == config_wrapper.EXIT_OK
-    assert len(payload["findings"]) == 5
-    assert payload["findings_truncated"] is True
-    assert payload["capped_rules"] == [
-        "code.docker.add_remote_url",
-        "code.docker.latest_tag",
-        "code.docker.root_user",
-    ]
+    assert [f["rule"] for f in payload["findings"]] == ["code.ci.unpinned_action"]
+    # Evidence keeps the path as extracted, including the wrapper directory.
+    assert payload["findings"][0]["path"] == "demo-main/.github/workflows/ci.yml"
+    assert not inv_file.exists()
 
 
 def test_errors_and_rejections_return_contract_payloads(

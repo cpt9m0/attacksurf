@@ -9,6 +9,7 @@ dependencies.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -38,6 +39,26 @@ _MIN_ACTION_SEGMENTS = 2
 class _Node:
     value: Any
     line: int
+
+
+def repository_wrapper_prefix(paths: Iterable[str]) -> str:
+    """Return the single enclosing directory of an extracted archive, if it has one.
+
+    GitHub's archive downloads wrap every file in `<repo>-<ref>/`; repository-root files are
+    then one level deeper than the layout `is_workflow_path` expects. Only a wrapper that
+    contains every extracted file is stripped, so a repository with genuine top-level files or
+    several top-level directories keeps its paths unchanged.
+    """
+    prefix = ""
+    for path in paths:
+        norm = path.replace("\\", "/")
+        if "/" not in norm:
+            return ""
+        first = norm.split("/", 1)[0]
+        if prefix and first != prefix:
+            return ""
+        prefix = first
+    return f"{prefix}/" if prefix else ""
 
 
 def is_workflow_path(rel_path: str) -> bool:
@@ -243,7 +264,9 @@ class _YamlParser:
         key = _unquote(after_dash[:colon]).strip()
         rest = after_dash[colon + 1 :].strip()
         item_indent = seq_indent + 2
-        entry_map: dict[str, _Node] = {key: self._parse_mapping_value(rest, item_line, seq_indent)}
+        # A block scalar's body is indented past the mapping key, not past the `-`; using
+        # `seq_indent` here swallows sibling step properties (e.g. a trailing `env:`).
+        entry_map: dict[str, _Node] = {key: self._parse_mapping_value(rest, item_line, item_indent)}
         while self._pos < len(self._lines):
             self._skip_ignorable()
             if self._pos >= len(self._lines):

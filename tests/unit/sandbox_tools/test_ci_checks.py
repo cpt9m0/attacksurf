@@ -4,7 +4,11 @@ from pathlib import Path
 
 import pytest
 
-from attacksurf.sandbox_tools.ci_checks import is_workflow_path, scan_workflow
+from attacksurf.sandbox_tools.ci_checks import (
+    is_workflow_path,
+    repository_wrapper_prefix,
+    scan_workflow,
+)
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "code_config"
 
@@ -26,6 +30,34 @@ def test_is_workflow_path_matches_only_top_level_github_workflows(
     path: str, expected: bool
 ) -> None:
     assert is_workflow_path(path) is expected
+
+
+def test_repository_wrapper_prefix_strips_only_a_single_common_directory() -> None:
+    assert (
+        repository_wrapper_prefix(["demo-main/.github/workflows/ci.yml", "demo-main/app.py"])
+        == "demo-main/"
+    )
+    assert repository_wrapper_prefix(["demo-main/app.py", "README.md"]) == ""
+    assert repository_wrapper_prefix(["a/x", "b/y"]) == ""
+    assert repository_wrapper_prefix([]) == ""
+
+
+def test_block_scalar_step_stops_before_sibling_env_mapping() -> None:
+    workflow = """
+name: Safe interpolation
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  greet:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "PR title: $TITLE"
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+"""
+    assert scan_workflow(".github/workflows/safe-env.yml", workflow) == []
 
 
 @pytest.mark.parametrize(
