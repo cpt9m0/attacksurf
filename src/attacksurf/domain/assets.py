@@ -3,6 +3,7 @@
 import ipaddress
 import re
 import string
+from collections.abc import Mapping
 from enum import StrEnum
 from urllib.parse import urlsplit
 
@@ -215,6 +216,21 @@ def upload_repo_value(filename: str) -> str:
     slug = re.sub(r"[^a-z0-9._-]+", "-", _ARCHIVE_SUFFIX.sub("", base))
     slug = slug.lstrip("-._")[:MAX_UPLOAD_NAME_LENGTH].rstrip("-._")
     return UPLOAD_PREFIX + (slug or "archive")
+
+
+def is_fetched_repository(details: Mapping[str, object] | None) -> bool:
+    """Whether a repo asset's stored snapshot is a fetched Git pack, not an uploaded archive.
+
+    Only a successful `fetch.repository` records `details["repo"]["commit_sha"]`; an upload
+    records `details["upload"]` and never a commit. The archive analyzer reads ZIP/TAR only and
+    rejects a pack (`unknown_format`), so such a snapshot cannot go through `analysis.code_scan`
+    until git-pack analysis lands (#216).
+    """
+    repo = details.get("repo") if isinstance(details, Mapping) else None
+    if not isinstance(repo, Mapping):
+        return False
+    commit = repo.get("commit_sha")
+    return isinstance(commit, str) and bool(commit)
 
 
 def _normalize_url_host(netloc: str, hostname: str) -> str:

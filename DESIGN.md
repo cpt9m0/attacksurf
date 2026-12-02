@@ -84,10 +84,12 @@ All severity colors must reach 4.5:1 contrast for text on their badge background
 
 ## 4. Layout
 
-- App shell: top bar (logo, org, user menu, theme toggle) + left nav (Dashboard, Assets, Scans,
-  Findings, Settings) + content area. Collapses to a top menu on mobile. On phones (≤ 48rem) the
+- App shell: top bar (logo, org, user menu, theme toggle) + left nav (Dashboard, Assets,
+  Repositories, Scans, Findings, Settings) + content area. Collapses to a top menu on mobile. On
+  phones (≤ 48rem) the
   top bar is two rows — brand + theme toggle, then user menu + Log out — with the email truncated
-  (`title` keeps the full text), and the nav row scrolls horizontally inside itself.
+  (`title` keeps the full text), and the nav row scrolls horizontally inside itself, starting at
+  the current page's item so the active tab is never hidden (`static/js/app.js`).
 - Footer: "Source code" link (required by AGPL §13).
 - Content width: `.content` fills the main column at every width (no max-width cap). Prose that
   needs a shorter line caps itself with `--measure` (empty-state copy, dialogs), and wide tables
@@ -104,7 +106,11 @@ Built in #6: `button`, `severity_badge` + `status_pill` (`badges.html`), `data_t
 `select_field` and `form_field(autofocus=)` (`form.html`), `confirm_dialog` (`confirm.html`),
 `relative_time` (`time.html`) and call-block cells for `data_table`. #14 added
 `ownership_badge` + `ownership_card` (`verification.html`) and `Alpine.data("copyField")`.
-#87 added `file_field` (`form.html`); #101 reuses it for the binary upload form. #24 added
+#87 added `file_field` (`form.html`); #101 reuses it for the binary upload form. #97 added the
+Repositories list and detail pages (`pages/repositories.html`, `pages/repository_detail.html`),
+`category_chips`, `finding_group` + `code_finding` + `file_locations`
+(`components/code_findings.html`), the `filesize` template filter, and `nav_items`' Repositories
+entry (`folder-git-2` icon). #24 added
 `/settings` AI provider configuration (`_ai_settings_form.html`, `Alpine.data("aiSettingsForm")`
 replace-key `<dialog>`), `confirm_dialog` for removing a saved key, polled connection test status
 (`_ai_test_status.html`, `.ai-test-status`), a monthly token/cost `data_table`, and `.notice-list`.
@@ -135,6 +141,13 @@ Specs (visuals) stay TBD.
 | Scheduled rescans card | overview card on an active root: status line (`Weekly. Next run: <exact UTC time>` or `Scheduling is off.`), and for admins a plain POST form with a labeled `enabled` checkbox, a `Daily`/`Weekly` `select_field`, and a `Save schedule` secondary button. Members see the status only; no JS, no polling. Absolute times use `<time datetime>` plus the `exact_time` filter because a future due date reads as "just now" in the relative macro (#27) | TBD |
 | URL intake & filter | tabbed Asset intake includes an "Add a URL" inline-validated HTMX panel (`_add_url_form.html`, `Alpine.data("assetIntake")`); the Assets filter bar includes a `Technology` dropdown filtering `Asset.details["technologies"]` (#80) | Implemented in #80 (visual spec TBD) |
 | URL detail panels | overview cards on `URL` assets (`pages/asset_detail.html`, `check_pill` macro in `badges.html`): unverified notice (when covering root is missing/unverified), Web endpoint (status pill, title, content type, final URL, `.redirect-chain`), Technologies (`.tech-list` chips linked to `/assets?tech=`), TLS summary (`dl.meta` with protocol, cipher, issuer, expiry, trust/hostname `check_pill`s), and Security headers (`.header-grid` / `.header-tile` pass/fail grid). All scan-derived values stay autoescaped (#80) | Implemented in #80 (visual spec TBD) |
+| Repository list | `pages/repositories.html` (`/repositories`): one row per `repo` asset — monospace link to the detail page, source pill (`Uploaded archive` / `GitHub` / `Cloned URL`), last scan (relative time + `Snapshot <12 hex>` or `Commit <12 hex>`, `Never scanned`), language chips (`.tag`), and open findings (count + severity badge + `.category-chips` with one `.category-chip` per category: `Secrets 2`, `Vulnerable dependencies 1`, …). Empty state links to `/assets` to upload a codebase. Paginates at 25 | Implemented in #97 (visual spec TBD) |
+| Repository detail & code findings | `pages/repository_detail.html` (`/repositories/<id>`): breadcrumb back to the list, monospace title with archived and ownership badges, `Rescan` (POST, CSRF) or `View running scan` (a fetched Git pack, which the archive analyzer cannot read, shows the reason instead of `Rescan`, #216), `dl.meta` (type, source, uploaded file, snapshot/commit with the full digest in `title`, last scan, verification, open findings, tags), an ownership notice for an unverified fetched repo, a "Repository contents" manifest card (format, files, size via the `filesize` filter, skipped entries + sample reasons, language chips, last analyzed), then one card per finding category in the fixed order Secrets → Vulnerable dependencies → Code patterns → CI/CD & infrastructure → Other. Each `.code-finding` block: severity badge, title link, status pill, rule `<code>`, confidence + last seen, and a monospace `.file-list` of `path:line` locations — linked to the forge blob at the scanned commit for `github.com`/`gitlab.com` (`rel="noreferrer noopener"`, every segment percent-encoded) and plain text for uploads — with `(test or fixture path)` markers, `Showing N of M locations`, and a "the scanner caps this list, so more may exist" note when the scanner's own occurrence cap hid the rest. Ends with the latest 5 scans. Empty states distinguish "not scanned yet", a fetched pack awaiting analysis (the fetch scan completes without running `analysis.code_scan`), "analysis not finished", "no code findings" after a completed scan, and a failed/cancelled last scan. The list caps at 200 findings; per-category open counts still come from the database, a note above the scan list links to the findings table, and a category the cap cut out entirely keeps its heading, count and a link instead of disappearing | Implemented in #97 (visual spec TBD) |
+
+Rendered screens of both pages (desktop and phone, light and dark) live in
+`docs/images/97-repositories/` and are regenerated by `make screenshots` (screens
+`21-repositories`, `22-repository-detail`, `23-asset-detail-repo`,
+`24-repository-detail-fetched-pack`).
 
 ## 6. Interaction patterns (HTMX)
 

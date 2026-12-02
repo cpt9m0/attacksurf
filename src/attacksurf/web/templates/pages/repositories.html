@@ -1,0 +1,50 @@
+{% extends "layouts/fragment.html" if is_htmx else "layouts/base.html" %}
+{% from "components/badges.html" import severity_badge, status_pill %}
+{% from "components/code_findings.html" import category_chips %}
+{% from "components/empty_state.html" import empty_state %}
+{% from "components/table.html" import data_table, pagination %}
+{% from "components/time.html" import relative_time %}
+{% from "components/verification.html" import ownership_badge %}
+{% block title %}Repositories{% endblock %}
+{% block content %}
+<div class="page-header">
+  <h1>Repositories</h1>
+</div>
+
+{%- if result.total %}
+<p class="results-summary" role="status">{{ result.total }} repositor{{ "y" if result.total == 1 else "ies" }}
+  scanned for hardcoded secrets.</p>
+<div class="card">
+  {%- set columns = [("value", "Repository"), ("source", "Source"), ("scan", "Last scan"), ("languages",
+  "Languages"), ("findings", "Open findings")] %}
+  {% call(row, key) data_table(columns, result.items, "Repositories", "No repositories yet", "") %}
+  {%- if key == "value" -%}
+  <a class="mono" href="{{ url_for('ui.repository_detail', repo_id=row.id) }}">{{ row.value }}</a>
+  {%- if not row.is_active %} {{ status_pill("archived") }}{% endif %}
+  {%- if row.verification == "verified" %} {{ ownership_badge("verified") }}{% endif %}
+  {%- elif key == "source" -%}
+  <span class="pill pill-neutral">{{ row.source_label }}</span>
+  {%- elif key == "scan" -%}
+  {%- if row.last_scan_id %}
+  <a href="{{ url_for('ui.scan_detail', scan_id=row.last_scan_id) }}">{{ relative_time(row.last_scan_at) }}</a>
+  {%- if row.revision %} <span class="mono muted">{{ row.revision.label }}</span>{% endif %}
+  {%- else %}<span class="muted">Never scanned</span>{% endif %}
+  {%- elif key == "languages" -%}
+  {%- for language in row.languages %}<span class="tag">{{ language }}</span>{% else %}<span class="muted">—</span>{%
+  endfor %}
+  {%- elif key == "findings" -%}
+  {%- if row.open_findings %}{{ row.open_findings }} {{ severity_badge(row.max_severity) }}
+  {{ category_chips(row.categories) }}{% else %}<span class="muted">None</span>{% endif %}
+  {%- endif -%}
+  {% endcall %}
+</div>
+{{ pagination(result.page, result.pages, "ui.repositories") }}
+{%- else %}
+<div class="card">
+  {% call empty_state("No repositories yet", "Upload a codebase from the Assets page to scan it for
+  hardcoded secrets.") %}
+  <a class="btn btn-primary" href="{{ url_for('ui.assets') }}">Upload a codebase</a>
+  {% endcall %}
+</div>
+{%- endif %}
+{% endblock %}

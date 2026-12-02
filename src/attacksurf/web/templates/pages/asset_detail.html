@@ -21,6 +21,11 @@
   <h1 class="mono">{{ asset.value }}</h1>
   {%- if not asset.is_active %} {{ status_pill("archived") }}{% endif %}
   {%- if asset.verification == "verified" %} {{ ownership_badge("verified") }}{% endif %}
+  {%- if asset.type == "repo" %}
+  <div class="page-actions">
+    <a class="btn btn-secondary" href="{{ url_for('ui.repository_detail', repo_id=asset.id) }}">Open repository view</a>
+  </div>
+  {%- endif %}
   {%- if can_scan or can_archive %}
   <div class="page-actions">
     {%- if can_scan %}

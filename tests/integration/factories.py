@@ -60,6 +60,8 @@ def make_finding(
     fixed_at: datetime | None = None,
     scanner: str | None = "dns.email",
     evidence: tuple[tuple[EvidenceKind, dict[str, object]], ...] = (),
+    suppressed: bool = False,
+    suppression_reason: str | None = None,
 ) -> Finding:
     finding = Finding(
         org_id=org_id,
@@ -73,6 +75,8 @@ def make_finding(
         severity=severity,
         confidence=Confidence.HIGH,
         status=status,
+        suppressed=suppressed,
+        suppression_reason=suppression_reason,
         first_seen=first_seen,
         last_seen=last_seen,
         fixed_at=(fixed_at or first_seen) if status is FindingStatus.FIXED else None,
