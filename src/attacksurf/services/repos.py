@@ -22,6 +22,7 @@ from attacksurf.domain.assets import (
     AssetSource,
     AssetType,
     InvalidAssetValue,
+    is_fetched_repository,
     upload_repo_value,
 )
 from attacksurf.domain.git_fetch import (
@@ -234,8 +235,8 @@ def start_repo_rescan(
     first, the scan-then-job order of ADR 0021 is untouched, and the hourly quota is the same
     setting scans use so a stuck button cannot flood the sandbox queue.
     Raises `AssetNotFound` (missing or foreign repo), `ScanAlreadyActive` (one is queued or
-    running), `ScanRateLimited`, `ScanError` (archived or no snapshot) and `ScanNotQueued`
-    (the broker refused; the scan is already marked failed).
+    running), `ScanRateLimited`, `ScanError` (archived, a fetched Git pack, or no snapshot) and
+    `ScanNotQueued` (the broker refused; the scan is already marked failed).
     """
     # Same lock order as `services.artifacts.store_artifact` (org, then the asset row): taking the
     # asset lock first here deadlocks with an upload of another snapshot for the same repo.
@@ -248,6 +249,12 @@ def start_repo_rescan(
         raise AssetNotFound("Repository not found.")
     if not asset.is_active:
         raise ScanError("Archived repositories are not scanned.")
+    if is_fetched_repository(asset.details):
+        # The stored snapshot is an opaque Git pack and the archive extractor accepts ZIP/TAR
+        # only, so a queued `analysis.code_scan` could only fail (git-pack analysis is #216).
+        raise ScanError(
+            "Fetched repositories can't be rescanned yet; upload an archive to analyze a copy."
+        )
     # Two uploads of the same filename legitimately leave two active scans, so pick one rather
     # than demanding uniqueness (`one_or_none` would raise `MultipleResultsFound`).
     active = session.scalars(

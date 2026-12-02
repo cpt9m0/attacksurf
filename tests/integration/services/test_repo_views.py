@@ -322,6 +322,25 @@ def test_detail_blocks_rescan_of_an_archived_repository(db_session: Session) -> 
     assert detail.rescan_blocked_reason == "Archived repositories are not scanned."
 
 
+def test_detail_blocks_rescan_of_a_fetched_git_pack(db_session: Session) -> None:
+    """A fetched snapshot is a pack `analysis.code_scan` cannot read, so the button is hidden."""
+    org = _org(db_session)
+    repo = _repo(
+        db_session,
+        org,
+        "github.com/acme/checkout",
+        details={"repo": {"source": "url", "commit_sha": COMMIT}},
+    )
+    _artifact(db_session, org, repo)
+
+    detail = get_repository(db_session, org.id, repo.id)
+
+    assert detail.has_snapshot is True
+    assert detail.rescan_blocked_reason == (
+        "Fetched repositories can't be rescanned yet; upload an archive to analyze a copy."
+    )
+
+
 def test_detail_reports_a_running_scan(db_session: Session) -> None:
     org = _org(db_session)
     repo = _repo(db_session, org)

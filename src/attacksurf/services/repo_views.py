@@ -18,7 +18,7 @@ from uuid import UUID
 from sqlalchemy import ColumnElement, case, func, select
 from sqlalchemy.orm import Session
 
-from attacksurf.domain.assets import UPLOAD_PREFIX, AssetNotFound, AssetType
+from attacksurf.domain.assets import UPLOAD_PREFIX, AssetNotFound, AssetType, is_fetched_repository
 from attacksurf.domain.findings import (
     ACTIVE_STATUSES,
     SEVERITY_RANK,
@@ -342,7 +342,9 @@ def get_repository(session: Session, org_id: UUID, repo_id: UUID) -> RepoDetail:
         running_scan_id=running,
         has_snapshot=has_snapshot,
         rescan_blocked_reason=_rescan_blocked_reason(
-            is_active=row.is_active, has_snapshot=has_snapshot
+            is_active=row.is_active,
+            is_fetched=is_fetched_repository(asset.details),
+            has_snapshot=has_snapshot,
         ),
         findings_truncated=truncated,
     )
@@ -722,9 +724,12 @@ def _last_finished(scans: tuple[RepoScan, ...]) -> datetime | None:
     return None
 
 
-def _rescan_blocked_reason(*, is_active: bool, has_snapshot: bool) -> str | None:
+def _rescan_blocked_reason(*, is_active: bool, is_fetched: bool, has_snapshot: bool) -> str | None:
     if not is_active:
         return "Archived repositories are not scanned."
+    if is_fetched:
+        # Rescanning would queue `analysis.code_scan` over a Git pack, which it cannot read (#216).
+        return "Fetched repositories can't be rescanned yet; upload an archive to analyze a copy."
     if not has_snapshot:
         return "No stored snapshot to rescan; upload the archive again."
     return None

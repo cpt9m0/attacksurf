@@ -380,6 +380,31 @@ def test_rescan_refuses_an_archived_repository(db_session: Session) -> None:
         _rescan(db_session, org_id, upload.asset_id)
 
 
+def test_rescan_refuses_a_repository_fetched_as_a_git_pack(db_session: Session) -> None:
+    """A fetch stores a pack, which the archive analyzer rejects: queueing it could only fail."""
+    org_id, store = _org(db_session), FakeArtifactStore()
+    upload = _upload(db_session, store, org_id)
+    _finish_scan(db_session, upload.scan_id)
+    asset = db_session.get_one(Asset, upload.asset_id)
+    # Exactly what `repo_fetches._commit_fetch` records once the pack is stored.
+    asset.details = {
+        "repo": {
+            "source": "url",
+            "host": "github.com",
+            "path": "acme/checkout",
+            "commit_sha": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b",
+            "ref": "refs/heads/main",
+        }
+    }
+    db_session.commit()
+
+    with pytest.raises(ScanError, match="Fetched repositories can't be rescanned yet"):
+        _rescan(db_session, org_id, upload.asset_id)
+
+    scans = db_session.scalars(select(Scan).where(Scan.root_asset_id == upload.asset_id)).all()
+    assert [scan.status for scan in scans] == [ScanStatus.COMPLETED]
+
+
 def test_rescan_is_scoped_to_the_org_and_to_repositories(db_session: Session) -> None:
     acme, other = _org(db_session, "acme"), _org(db_session, "other")
     upload = _upload(db_session, FakeArtifactStore(), acme)

@@ -310,6 +310,27 @@ def test_detail_page_offers_a_rescan_only_with_a_live_snapshot(
     assert f'action="/repositories/{without_id}/rescan"' not in expired
 
 
+def test_detail_page_hides_rescan_for_a_fetched_git_pack(
+    db_app: Flask, db_session: Session
+) -> None:
+    client = signup(db_app, "alice@example.com")
+    org = _org_of(db_session, "alice@example.com")
+    repo = _repo(
+        db_session,
+        org,
+        "github.com/acme/checkout",
+        details={"repo": {"source": "url", "commit_sha": COMMIT}},
+    )
+    _artifact(db_session, org, repo)
+    repo_id = repo.id
+
+    html = client.get(f"/repositories/{repo_id}").get_data(as_text=True)
+
+    assert "Fetched repositories can" in html
+    assert "rescanned yet" in html
+    assert f'action="/repositories/{repo_id}/rescan"' not in html
+
+
 def test_detail_page_has_no_inline_code(db_app: Flask, db_session: Session) -> None:
     client = signup(db_app, "alice@example.com")
     org = _org_of(db_session, "alice@example.com")
@@ -486,6 +507,33 @@ def test_json_rescan_conflicts_with_a_running_scan(
 
     assert response.status_code == 409
     assert response.get_json()["scan_id"] == str(running.id)
+
+
+def test_json_rescan_refuses_a_fetched_git_pack(
+    db_app: Flask, db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = signup(db_app, "alice@example.com")
+    org = _org_of(db_session, "alice@example.com")
+    repo = _repo(
+        db_session,
+        org,
+        "github.com/acme/checkout",
+        details={"repo": {"source": "url", "commit_sha": COMMIT}},
+    )
+    _artifact(db_session, org, repo)
+    repo_id = repo.id
+    queued = FakeQueue(db_session)
+    monkeypatch.setattr("attacksurf.web.api.v1.get_task_queue", lambda: queued)
+
+    response = client.post(
+        f"/api/v1/repositories/{repo_id}/rescan",
+        headers={"X-CSRFToken": _csrf(client, "/repositories")},
+    )
+
+    assert response.status_code == 422
+    assert "Fetched repositories" in response.get_json()["message"]
+    assert queued.workflows == []
+    assert db_session.scalars(select(Scan)).all() == []
 
 
 def test_findings_that_are_not_code_findings_do_not_change_the_total(
