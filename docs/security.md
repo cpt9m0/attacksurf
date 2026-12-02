@@ -55,6 +55,7 @@ See the full [Responsible Use Policy and Terms](responsible-use.md). In short:
 | Uploaded binaries and mobile apps (#101, #102, #104) | same route gates as archives (body ceiling, CSRF, login, rate limit, encryption key); the upload must start with ELF, `MZ`, Mach-O, universal Mach-O or zip magic bytes (415 otherwise, before anything is stored or any asset exists); the app and workers never execute, emulate, parse, unpack or decrypt it: the web process only hashes it, and the asset value is that SHA-256, so no attacker-chosen text becomes an identifier; the file name is kept for display only (last path component, no control characters, 255 chars) and always rendered escaped; the stored artifact's digest must equal the hashed one or it is deleted; `analysis.binary_static` (`services.binary_scans.run_binary_scan`, ADR 0036) verifies tenant, asset, and `ArtifactKind.BINARY` before staging, passes the staged artifact to the networkless `binary-native` LIEF + `signatures.py` sandbox (with bounded overlapping chunk scans and anchor evaluation limits; `ScopeGuard` refuses non-`analysis` or networked scanners on `binary` assets), matches extracted component versions in-process against the local read-only NVD/KEV/EPSS catalog, unstages in `finally`, and deletes the artifact on success when `ARTIFACT_RETENTION_HOURS=0`; binary findings never reach LLM triage/summary until #98/#109/#110; the org quota is checked before the asset is created. Known gaps: the leading-bytes gate lets through anything with a matching magic (a Java class file, any zip, a DOS program), which the sandbox rejects cleanly (`unsupported_format`/`corrupt_binary`) and fails the scan without partial results; production runs no `worker-analysis` until #215, so prod `binary_static` scans stay queued until purged; the same file uploaded twice is stored twice (two artifacts, both counted against the quota); an upload that fails after the quota check (storage unavailable, digest mismatch, a concurrent upload taking the last of the quota) leaves its binary asset without an artifact, and for a re-upload the newer file name |
 | Information leaks in errors | error pages show static text only; 500s show the request ID, details go to logs |
 | Credentials in asset values | URL assets with `user:pass@` are rejected, never stored; error messages don't echo them |
+| Endpoints embedded in uploaded code (#96) | Extracted without network access. URL userinfo, paths, queries, fragments and source snippets are not exported; matches containing detected secrets are dropped inside the sandbox. Only the upload's org can provide the live DNS proof that allows a discovered hostname or origin to enter its asset graph. IP literals and out-of-scope endpoints stay informational. Normal ScopeGuard checks still apply to any later scan. |
 | Prompt injection via scan data | scan data enters prompts only through `ai/untrusted.scan_data_block`: one JSON document in `<scan_data>` tags with `<`, `>`, `&` and non-ASCII escaped (no value can close the block or hide invisible characters) and strings, collections and nesting capped; output is schema-validated (extra fields rejected); AI cannot take actions |
 | Secret leakage / forged sessions | env vars and connection URLs typed as `SecretStr` (masked in repr); `ENV=prod` refuses to start unless `SECRET_KEY` is ≥ 32 chars and not a placeholder such as `change-me`; org API keys are encrypted in the DB via `infra.crypto.SecretCipher` (AES-256-GCM under `APP_ENCRYPTION_KEY`, bound with `org_id` AAD, supporting decryption via `APP_ENCRYPTION_OLD_KEYS` for key rotation, with `api_key_last4` stored separately); settings errors never print the rejected value; structlog redacts secret-looking keys (`api_key`, `base_url`, URL credentials, `encryption_key`, `old_keys`, etc.); stored keys are never returned or rendered back in full |
 | Stored artifacts read from disk, a backup or the sandbox mount | every uploaded/fetched artifact is encrypted in chunks with AES-256-GCM under its own random key, which is wrapped by `APP_ENCRYPTION_KEY` (bound to org and artifact ID) and kept in the `artifacts` row, never on disk; a changed, truncated, reordered or swapped file fails authentication; deleting an artifact, or the asset/org it belongs to, removes that key, so a leftover file can't be decrypted; ciphertext lives in `ARTIFACT_STORE_ROOT`, which may not overlap the sandbox-mounted `SANDBOX_ARTIFACT_ROOT`; plaintext exists only while staged for one run (stale copies swept after 1 h); per-artifact size and per-org quota are enforced while reading; without the key storage refuses to store or read but still deletes; retention defaults to delete-after-analysis with a 24 h ceiling. Known gaps: `APP_ENCRYPTION_KEY` is not required at boot and artifact keys do not yet rotate via `APP_ENCRYPTION_OLD_KEYS` (org API keys do); prod runs `beat`, `worker-passive`, and `worker-ai`; prod keeps ciphertext in the `artifact-store` volume, which is not backed up (ADR 0028) |
@@ -278,7 +279,9 @@ already registered (rate-limited); login never does.
 ## Data sent to LLM providers
 
 Only normalized findings (rule, severity, asset name, trimmed evidence) and aggregate stats.
-When an admin clicks "Test connection" on `/settings`, a minimal structured health-check probe
+Code findings may additionally carry a short, redacted snippet when the org's admin turns on
+`ai_code_snippets`; the default is off (ADR 0037). When an admin clicks "Test connection" on
+`/settings`, a minimal structured health-check probe
 (`{"ok": true}`) is sent with no tenant data. Never sent: credentials, API keys, raw uploads.
 Each AI feature documents its payload here as it is added:
 
@@ -308,13 +311,31 @@ Each AI feature documents its payload here as it is added:
   optional known asset ref; chains with unknown refs are dropped before storage). All input goes
   inside one escaped `<scan_data>` block. Never sent: raw evidence, HTTP headers/cookies, database
   IDs, org or user data, other roots' assets, or other organizations' data.
- Orgs can disable AI or bring their own
+- **Code triage** (#99, ADR 0037, prompt `triage/v3`), per asset batch like triage: with the org's
+  `ai_code_snippets` **off** (default) the same payload as triage v2 — rule, title, severity,
+  confidence, location and the scanner's redacted evidence. With it on, each finding may add up to
+  5 snippets of at most 10 lines and 2,000 characters (the matched range plus ≤3 context lines
+  each side), at most 20 findings and 40,000 snippet characters per call, every snippet passed
+  through `ai/redaction.py` first: known secret patterns, `key = value` assignments, bearer tokens
+  and private-key blocks, tokens of ≥20 characters with Shannon entropy ≥3.5 bits/char, home paths
+  and email addresses are replaced with `<redacted:kind>`, and an ambiguous-entropy token drops the
+  whole snippet. Binary findings never carry bytes, disassembly or decompiled output — only the
+  analyzer's metadata, library versions, bounded banner strings and findings (ADR 0036). All of it
+  goes inside one escaped `<scan_data>` block, delimited as untrusted data.
+- **Repository summary** (#100, ADR 0037): scanner facts only — manifests/languages, frameworks,
+  entrypoints, deploy targets from CI, and the scan's findings under `F1..Fn` refs; it cites
+  finding refs and adds no new code content beyond what code triage already sends.
+Orgs can disable AI or bring their own
 provider key; monthly UTC token budgets (`LLM_MONTHLY_INSTANCE_TOKEN_BUDGET` for the instance key
 and optional per-org caps) skip AI triage and summaries gracefully once reached.
 
 What is stored about each call (`llm_usage`): provider, model, purpose, whose key paid, token
 counts, estimated cost, latency, and on failure the error's class name. Never the prompt, the
-reply, the error message, the API key or the base URL (which can embed credentials).
+reply, the error message, the API key or the base URL (which can embed credentials). A call that
+included code snippets additionally records how many snippets and characters were sent
+(`code_snippet_count`, `code_snippet_chars`, `redaction_count`) and one `ai.code_snippets_sent`
+audit row naming the finding IDs and a SHA-256 of the `<scan_data>` block — never the content
+(ADR 0037).
 
 ## Reporting a vulnerability
 
