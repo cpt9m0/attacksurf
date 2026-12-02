@@ -312,6 +312,49 @@ def test_same_package_in_manifest_and_lockfile_groups_once_with_high_confidence_
     assert len(ev["sources"]) == 2  # type: ignore[arg-type]
 
 
+def test_package_seen_in_dev_and_unknown_scope_is_not_reported_dev_only() -> None:
+    advisories = [
+        {
+            "id": "GHSA-35jh-r3h4-6jhm",
+            "aliases": ["CVE-2021-23337"],
+            "fixed_versions": ["4.17.21"],
+            "cvss_score": 7.2,
+        }
+    ]
+    payload = _ok_payload(
+        packages=[
+            {
+                "ecosystem": "npm",
+                "name": "lodash",
+                "version": "4.17.20",
+                "source_path": "tools/package-lock.json",
+                "source_kind": "lockfile",
+                "scope": "dev",
+                "direct": True,
+                "advisories": advisories,
+            },
+            {
+                "ecosystem": "npm",
+                "name": "lodash",
+                "version": "4.17.20",
+                "source_path": "app/package.json",
+                "source_kind": "manifest",
+                "scope": "unknown",
+                "direct": True,
+                "advisories": advisories,
+            },
+        ]
+    )
+
+    output = parse_deps_output(payload, target=TARGET, vuln_intel=_StubVulnIntel(), now=NOW)
+
+    assert len(output.findings) == 1
+    ev = output.findings[0].evidence[0].data
+    assert ev["scope"] == "unknown"
+    assert ev["dev_only"] is None
+    assert len(ev["sources"]) == 2  # type: ignore[arg-type]
+
+
 def test_vuln_set_digest_is_stable_across_epss_and_snapshot_changes() -> None:
     pkg = [
         {

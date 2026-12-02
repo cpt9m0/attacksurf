@@ -24,6 +24,10 @@ from typing import Any
 from attacksurf.sandbox_tools.extract import ArchiveRejected, Manifest, extract_archive
 
 CONTRACT_VERSION = 1
+# Written to the scratch dir (never inside the extracted tree) and passed via `--config` so a
+# repository-local osv-scanner.toml cannot override ignores/suppression settings.
+OSV_TRUSTED_CONFIG_NAME = "osv-scanner-trusted.toml"
+OSV_TRUSTED_CONFIG = "# Trusted empty osv-scanner configuration (attacksurf).\n"
 MAX_PACKAGES = 1000
 MAX_ADVISORIES_PER_PACKAGE = 100
 MAX_FIXED_VERSIONS = 20
@@ -929,6 +933,15 @@ def _parse_report(
         source_kind = classify_source_kind(rel_path, tree_dir)
         source_meta, has_direct_index = _build_source_meta(rel_path, tree_dir)
 
+        # Coverage is reported per source regardless of whether any package in it is vulnerable,
+        # so a clean repository still records the sources that were actually scanned.
+        source_ecosystems = _source_ecosystems(pkg_items)
+        for ecosystem in source_ecosystems:
+            src_key = (bounded_path, ecosystem)
+            if src_key not in seen_sources and len(sources) < MAX_SOURCES:
+                seen_sources.add(src_key)
+                sources.append({"path": bounded_path, "ecosystem": ecosystem, "kind": source_kind})
+
         for pkg_entry in pkg_items:
             record = _extract_package_record(
                 pkg_entry,
@@ -940,17 +953,30 @@ def _parse_report(
             )
             if record is None:
                 continue
-            src_key = (bounded_path, str(record["ecosystem"]))
-            if src_key not in seen_sources and len(sources) < MAX_SOURCES:
-                seen_sources.add(src_key)
-                sources.append(
-                    {"path": bounded_path, "ecosystem": record["ecosystem"], "kind": source_kind}
-                )
             packages.append(record)
             if len(packages) > MAX_PACKAGES:
                 raise _WrapperOutcome(EXIT_REJECTED, "rejected", "too_many_findings")
 
     return sources, packages
+
+
+def _source_ecosystems(pkg_items: Sequence[object]) -> list[str]:
+    """Return the supported ecosystems present in one source, in report order."""
+    ecosystems: list[str] = []
+    for pkg_entry in pkg_items:
+        if not isinstance(pkg_entry, Mapping):
+            raise _WrapperOutcome(EXIT_ERROR, "error", "invalid_report")
+        pkg_info = pkg_entry.get("package")
+        if not isinstance(pkg_info, Mapping):
+            raise _WrapperOutcome(EXIT_ERROR, "error", "invalid_report")
+        ecosystem = pkg_info.get("ecosystem")
+        if (
+            isinstance(ecosystem, str)
+            and ecosystem in SUPPORTED_ECOSYSTEMS
+            and ecosystem not in ecosystems
+        ):
+            ecosystems.append(ecosystem)
+    return ecosystems
 
 
 def _extraction_summary(manifest: Manifest) -> dict[str, Any]:
@@ -988,6 +1014,15 @@ def _run_osv_scanner(
     snapshot_dir: Path,
     osv_bin: Path,
 ) -> None:
+    # The extracted tree is untrusted: a repository-local `osv-scanner.toml` could set
+    # `ignore = true` overrides and silently suppress every finding. `--config` points at a
+    # trusted empty config outside the tree, which overrides repository-local configuration.
+    config_path = scratch_dir / OSV_TRUSTED_CONFIG_NAME
+    try:
+        config_path.write_text(OSV_TRUSTED_CONFIG, encoding="utf-8")
+        config_path.chmod(0o644)
+    except OSError as exc:
+        raise _WrapperOutcome(EXIT_ERROR, "error", "io_error") from exc
     cmd = [
         str(osv_bin),
         "scan",
@@ -998,6 +1033,8 @@ def _run_osv_scanner(
         "--recursive",
         "--no-ignore",
         "--allow-no-lockfiles",
+        "--config",
+        str(config_path),
         "--x-no-default-plugins",
         "--x-plugins",
         ",".join(OSV_PLUGINS),

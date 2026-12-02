@@ -1,5 +1,6 @@
 """Integration tests for OSV snapshot sync, CVE lookup enrichment, and `code.deps` scans (#93)."""
 
+import fcntl
 import hashlib
 import io
 import json
@@ -166,6 +167,31 @@ def test_sync_osv_database_failure_leaves_previous_snapshot_intact_and_cleans_st
     assert os.readlink(tmp_path / "current") == f"snapshots/{s1.snapshot_id}"
     staging = [p for p in (tmp_path / "snapshots").iterdir() if p.name.startswith(".staging-")]
     assert staging == []
+
+
+def test_sync_osv_database_refuses_to_run_while_another_sync_holds_the_lock(
+    db_session: Session, tmp_path: Path
+) -> None:
+    blobs = _fixture_blobs()
+    client = _FakeOsvDownloader(blobs)
+    t1 = datetime(2026, 12, 1, 3, 45, tzinfo=UTC)
+    t2 = t1 + timedelta(hours=1)
+    lock_path = tmp_path / ".sync.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    holder = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(OsvSyncError, match="already running"):
+            osv.sync_osv_database(db_session, client, root=tmp_path, now=t2)
+    finally:
+        os.close(holder)
+
+    assert client.urls == []
+    assert db_session.get(VulnSyncState, "osv") is None
+
+    # Once the lock is released the next run succeeds normally.
+    summary = osv.sync_osv_database(db_session, client, root=tmp_path, now=t2)
+    assert os.readlink(tmp_path / "current") == f"snapshots/{summary.snapshot_id}"
 
 
 def _run_code_pipeline(

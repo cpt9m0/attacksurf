@@ -528,7 +528,9 @@ def parse_deps_output(
         if "runtime" in scopes:
             scope = "runtime"
             dev_only: bool | None = False
-        elif "dev" in scopes:
+        elif scopes == {"dev"}:
+            # Only a package that every source positively classifies as development is dev-only;
+            # a source with unknown scope may still ship it at runtime.
             scope = "dev"
             dev_only = True
         else:

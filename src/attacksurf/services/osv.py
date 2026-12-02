@@ -7,12 +7,14 @@ previous snapshot for any in-flight sandbox runs, prunes older snapshots, and up
 `vuln_sync_state` (`source="osv"`).
 """
 
+import fcntl
 import hashlib
 import json
 import os
 import secrets
 import shutil
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -38,6 +40,28 @@ SNAPSHOT_METADATA_FILE = "snapshot.json"
 SNAPSHOT_SCHEMA_VERSION = 1
 _STAGING_PREFIX = ".staging-"
 _SNAPSHOT_REL_PARTS = 2
+_SYNC_LOCK_FILE = ".sync.lock"
+
+
+@contextmanager
+def _exclusive_sync_lock(root: Path) -> Iterator[None]:
+    """Serialize snapshot download, activation, and pruning across worker processes.
+
+    Two overlapping `passive.osv_sync` runs would otherwise each prune against their own view of
+    the previous snapshot and could delete the snapshot the other one just activated.
+    """
+    try:
+        lock_fd = os.open(root / _SYNC_LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o644)
+    except OSError as exc:
+        raise OsvSyncError("OSV snapshot directory is not writable.") from exc
+    try:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise OsvSyncError("Another OSV snapshot sync is already running.") from exc
+        yield
+    finally:
+        os.close(lock_fd)
 
 
 def _compute_snapshot_sha256(digests: Sequence[OsvEcosystemDigest]) -> str:
@@ -177,6 +201,35 @@ def sync_osv_database(
     except OSError as exc:
         raise OsvSyncError("OSV snapshot directory is not writable.") from exc
 
+    with _exclusive_sync_lock(root):
+        return _sync_locked_snapshot(
+            session,
+            client,
+            root=root,
+            snapshots_dir=snapshots_dir,
+            current_time=current_time,
+            snapshot_id=snapshot_id,
+            ordered_ecosystems=ordered_ecosystems,
+            max_ecosystem_bytes=max_ecosystem_bytes,
+            max_snapshot_bytes=max_snapshot_bytes,
+            keep_previous=keep_previous,
+        )
+
+
+def _sync_locked_snapshot(
+    session: Session,
+    client: OsvDownloadStream,
+    *,
+    root: Path,
+    snapshots_dir: Path,
+    current_time: datetime,
+    snapshot_id: str,
+    ordered_ecosystems: Sequence[str],
+    max_ecosystem_bytes: int,
+    max_snapshot_bytes: int,
+    keep_previous: int,
+) -> OsvSnapshotSummary:
+    """Download, activate, prune, and record one snapshot while holding the sync lock."""
     previous_name = _current_target_name(root)
     staging_dir = snapshots_dir / f"{_STAGING_PREFIX}{snapshot_id}"
     final_dir = snapshots_dir / snapshot_id

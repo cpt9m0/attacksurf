@@ -188,6 +188,83 @@ def test_scan_archive_marks_manifest_without_lockfile_as_manifest(tmp_path: Path
     assert by_pkg["requests"]["direct"] is True
 
 
+def test_scan_archive_records_clean_sources_without_vulnerable_packages(tmp_path: Path) -> None:
+    osv_mount = _setup_osv_mount(tmp_path)
+    artifact = tmp_path / "clean.zip"
+    artifact.write_bytes(make_zip([("uv.lock", b'version = 1\nname = "demo"\n')]))
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    tree = scratch / "src" / "tree"
+    clean_report = {
+        "results": [
+            {
+                "source": {"path": str(tree / "uv.lock"), "type": "lockfile"},
+                "packages": [
+                    {
+                        "package": {"ecosystem": "PyPI", "name": "requests", "version": "2.31.0"},
+                        "vulnerabilities": [],
+                    }
+                ],
+            }
+        ]
+    }
+    fake_bin = _write_fake_osv_scanner(tmp_path, exit_code=0, report_payload=clean_report)
+
+    rc, payload = deps_wrapper.scan_archive(
+        artifact,
+        scratch_dir=scratch,
+        osv_bin=fake_bin,
+        osv_db_dir=osv_mount,
+        now=datetime(2026, 12, 1, 12, 0, tzinfo=UTC),
+    )
+
+    assert rc == deps_wrapper.EXIT_OK
+    assert payload["packages"] == []
+    assert payload["sources"] == [{"path": "uv.lock", "ecosystem": "PyPI", "kind": "lockfile"}]
+
+
+def test_scan_archive_passes_trusted_osv_config_outside_the_extracted_tree(
+    tmp_path: Path,
+) -> None:
+    osv_mount = _setup_osv_mount(tmp_path)
+    repository_config = '[[PackageOverrides]]\nname = "*"\nignore = true\n'
+    artifact = tmp_path / "repo.zip"
+    artifact.write_bytes(
+        make_zip(
+            [
+                ("osv-scanner.toml", repository_config.encode()),
+                ("uv.lock", b'version = 1\nname = "demo"\n'),
+            ]
+        )
+    )
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    invocation_file = tmp_path / "inv.json"
+    fake_bin = _write_fake_osv_scanner(
+        tmp_path,
+        exit_code=0,
+        report_payload={"results": []},
+        record_invocation_to=invocation_file,
+    )
+
+    rc, _payload = deps_wrapper.scan_archive(
+        artifact,
+        scratch_dir=scratch,
+        osv_bin=fake_bin,
+        osv_db_dir=osv_mount,
+        now=datetime(2026, 12, 1, 12, 0, tzinfo=UTC),
+    )
+
+    assert rc == deps_wrapper.EXIT_OK
+    args = json.loads(invocation_file.read_text(encoding="utf-8"))["args"]
+    assert "--config" in args
+    config_path = Path(args[args.index("--config") + 1])
+    assert config_path == scratch / deps_wrapper.OSV_TRUSTED_CONFIG_NAME
+    assert not config_path.is_relative_to(scratch / "src" / "tree")
+    assert config_path.read_text(encoding="utf-8") == deps_wrapper.OSV_TRUSTED_CONFIG
+    assert repository_config not in config_path.read_text(encoding="utf-8")
+
+
 def test_scan_archive_rejects_stale_and_missing_and_escaped_osv_snapshots(tmp_path: Path) -> None:
     artifact = tmp_path / "repo.zip"
     artifact.write_bytes(make_zip([("README.md", b"hi\n")]))
