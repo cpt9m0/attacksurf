@@ -77,6 +77,10 @@ class _PinnedBackend(httpcore.SyncBackend):
         )
 
 
+# Re-exported for the sibling streaming git transport (ADR 0017), which shares IP pinning.
+PinnedBackend = _PinnedBackend
+
+
 def connection_address(values: tuple[str, ...]) -> str:
     """Pick the dialed address; IPv4 first because workers may lack IPv6 egress."""
     if not values:
@@ -432,6 +436,10 @@ def _target(parts: SplitResult) -> bytes:
     silently querying a different endpoint.
     """
     return httpx.URL(parts.geturl()).raw_path
+
+
+encoded_host = _encoded_host
+request_target = _target
 
 
 def _read_capped(

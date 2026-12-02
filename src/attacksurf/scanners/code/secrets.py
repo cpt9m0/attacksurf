@@ -1,4 +1,4 @@
-"""Repository secret scanner (`code.secrets`, #212, ADR 0035)."""
+"""Repository credential and static endpoint scanner (`code.secrets`, ADR 0035)."""
 
 from attacksurf.domain.assets import AssetType
 from attacksurf.domain.scanners import (

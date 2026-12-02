@@ -5,6 +5,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
 
 ## [Unreleased]
 
+### Security
+- Sandbox staging root hardening (`#214`): added `attacksurf/sandbox_staging.py` with
+  `ensure_staging_root()`, called at start-up by `worker-analysis`, `sandbox-launcher` and
+  `sandbox-proxy`. Each refuses a root that is a symlink, is owned by another account, or is
+  group/other-writable, and creates a missing root `0755` so the sandbox uid (65532) can traverse
+  it. Moved the dev default off `/tmp` to `/var/lib/attacksurf/artifacts` in `compose.yaml` and
+  mounted it read-only into the proxy so its check sees the real host path.
+
 ### Fixed
 - Stray sandbox container cleanup after proxy restarts or launcher crashes (`#213`): persisted
   proxy-created container IDs and `attacksurf-<32-hex>` pending names to
@@ -15,6 +23,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   verified with unit and real-container `sandbox_runtime` tests.
 
 ### Added
+- ADR 0037 (`#98`): decided how code- and binary-derived content may reach LLM providers — a
+  per-org `ai_code_snippets` opt-in (default off, admin-only, audited), snippet caps (≤10 lines /
+  2,000 chars each, ≤5 per finding, ≤40,000 chars per call), a mandatory `ai/redaction.py` pass
+  (secret patterns, `key = value`, entropy ≥3.5 bits/char, home paths; ambiguous tokens drop the
+  snippet), binary metadata and findings only (never bytes or disassembly), the `triage/v3` prompt
+  contract, and the `llm_usage` counters + `ai.code_snippets_sent` audit row that record what was
+  sent without storing content. Updated "Data sent to LLM providers" in `docs/security.md` and the
+  AI layer in `docs/architecture.md`.
 - Repositories UI (`#97`): a `Repositories` nav page listing every `repo` asset with its source
   (upload / GitHub / cloned URL), last scanned snapshot or commit, languages and open findings by
   category, plus a repo detail page that shows ownership state, the last analysis manifest, the

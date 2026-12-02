@@ -142,7 +142,7 @@ def _zip_bytes(entries: dict[str, str]) -> bytes:
     return buf.getvalue()
 
 
-def test_gitleaks_finds_generated_key_ignoring_repo_config_ignore_and_allow(
+def test_gitleaks_marks_repo_ignored_match_despite_repo_config_and_allow(
     gitleaks_runner: LauncherSandboxRunner,
     stage_archive: Callable[[bytes], UUID],
 ) -> None:
@@ -154,6 +154,8 @@ def test_gitleaks_finds_generated_key_ignoring_repo_config_ignore_and_allow(
                 "tree/src/app.py:aws-access-token:1\nsrc/app.py:aws-access-token:1\n"
             ),
             "src/app.py": f'AWS_ACCESS_KEY_ID = "{raw_key}"  # gitleaks:allow\n',
+            "src/client.py": 'API_URL = "https://api.acme.com/customer-path"\n',
+            "tests/config.env": 'DB_HOST="test-only.internal"\n',
         }
     )
     artifact_id = stage_archive(archive)
@@ -181,8 +183,17 @@ def test_gitleaks_finds_generated_key_ignoring_repo_config_ignore_and_allow(
     assert len(output.findings) == 1
     finding = output.findings[0]
     assert finding.rule_id == "code.secrets.aws_access_key"
+    assert finding.suppressed is True
+    assert finding.suppression_reason == "gitleaksignore"
+    details = output.observations[0].details["secrets_scan"]
+    assert isinstance(details, dict)
+    assert details["suppressed"] == 1
     assert finding.evidence[0].data["preview"] == f"{raw_key[:4]}…{raw_key[-4:]}"
     assert raw_key not in json.dumps(finding.model_dump(mode="json"))
+    assert output.static_references is not None
+    assert [ref.value for ref in output.static_references] == ["https://api.acme.com"]
+    assert b"customer-path" not in raw_result.stdout
+    assert b"test-only.internal" not in raw_result.stdout
 
 
 def test_gitleaks_clean_tar_with_symlink_reports_skips_and_no_findings(
@@ -220,4 +231,5 @@ def test_gitleaks_clean_tar_with_symlink_reports_skips_and_no_findings(
         "total_bytes": len(b"# Clean repository\n"),
         "skipped": 1,
         "skipped_sample": [{"path": "docs/link", "reason": "symlink"}],
+        "suppressed": 0,
     }

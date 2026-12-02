@@ -14,6 +14,7 @@ from attacksurf.domain.assets import AssetError, AssetType, RelationKind, normal
 from attacksurf.domain.findings import MAX_LOCATION_LENGTH, Confidence, EvidenceKind, Severity
 from attacksurf.domain.jobs import JobError
 from attacksurf.domain.net import ScannerRuntime
+from attacksurf.domain.references import MAX_STATIC_REFERENCES, StaticReference
 from attacksurf.domain.rules import is_valid_rule_id
 from attacksurf.domain.scope import HttpPermission, ScopeError
 
@@ -96,11 +97,17 @@ class RawFinding(OutputModel):
     severity: Severity | None = None
     remediation_context: dict[str, str] = Field(default_factory=dict, max_length=20)
     evidence: tuple[RawEvidence, ...] = Field(default=(), max_length=10)
+    # The source itself declares this result ignored (a repository's `.gitleaksignore`, #217).
+    # Not a user decision: stored and shown as suppressed with the reason, never dropped.
+    suppressed: bool = False
+    suppression_reason: str | None = Field(default=None, max_length=64)
 
     @model_validator(mode="after")
     def validate_rule(self) -> Self:
         if not is_valid_rule_id(self.rule_id):
             raise ValueError("invalid rule id")
+        if self.suppressed != (self.suppression_reason is not None):
+            raise ValueError("a suppressed finding needs exactly one reason")
         return self
 
 
@@ -114,6 +121,10 @@ class ScanOutput(OutputModel):
     # Assets that are wildcard DNS zones rather than individual hosts. Persistence stores a
     # marker in `Asset.details`, so later resolution must not treat names under them as real.
     wildcard_zones: tuple[AssetRef, ...] = Field(default=(), max_length=100)
+    # Static analyzer candidates are not asset declarations. Persistence checks current ownership.
+    static_references: tuple[StaticReference, ...] | None = Field(
+        default=None, max_length=MAX_STATIC_REFERENCES
+    )
 
     @model_validator(mode="after")
     def cap_size(self) -> Self:

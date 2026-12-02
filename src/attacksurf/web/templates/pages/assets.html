@@ -10,7 +10,7 @@
   <h1>Assets</h1>
 </div>
 
-  {%- set initial_tab = "url" if url_error else ("repo" if archive_error else ("binary" if binary_error else "domain")) %}
+  {%- set initial_tab = "url" if url_error else ("repo_url" if repo_url_error else ("repo" if archive_error else ("binary" if binary_error else "domain"))) %}
   <section class="card" aria-label="Add or upload an asset" x-data="assetIntake" data-initial-tab="{{ initial_tab }}">
     <div class="intake-tabs" role="tablist" aria-label="Asset intake method">
       <button type="button" class="intake-tab" role="tab" id="tab-add-domain" aria-controls="panel-add-domain"
@@ -20,6 +20,10 @@
       <button type="button" class="intake-tab" role="tab" id="tab-add-url" aria-controls="panel-add-url"
         aria-selected="false" :aria-selected="urlSelected" @click="selectUrl">
         Add a URL
+      </button>
+      <button type="button" class="intake-tab" role="tab" id="tab-add-repo-url" aria-controls="panel-add-repo-url"
+        aria-selected="false" :aria-selected="repoUrlSelected" @click="selectRepoUrl">
+        Add a git repo
       </button>
       <button type="button" class="intake-tab" role="tab" id="tab-upload-repo" aria-controls="panel-upload-repo"
         aria-selected="false" :aria-selected="repoSelected" @click="selectRepo">
@@ -39,6 +43,11 @@
       :hidden="urlHidden">
       <h2 class="visually-hidden" id="add-url-title">Add a URL</h2>
       {% include "pages/_add_url_form.html" %}
+    </div>
+    <div class="card-body intake-panel" id="panel-add-repo-url" role="tabpanel" aria-labelledby="tab-add-repo-url"
+      :hidden="repoUrlHidden">
+      <h2 class="visually-hidden" id="add-repo-url-title">Add a git repo</h2>
+      {% with upload_error = repo_url_error %}{% include "pages/_add_repo_url_form.html" %}{% endwith %}
     </div>
     <div class="card-body intake-panel" id="panel-upload-repo" role="tabpanel" aria-labelledby="tab-upload-repo"
       :hidden="repoHidden">

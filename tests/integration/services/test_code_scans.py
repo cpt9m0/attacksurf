@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -11,17 +12,30 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from attacksurf.domain.artifacts import ArtifactKind, ArtifactPolicy
+from attacksurf.domain.assets import AssetSource, AssetType
 from attacksurf.domain.events import DomainEvent
 from attacksurf.domain.findings import FindingStatus
 from attacksurf.domain.jobs import TransientJobError
 from attacksurf.domain.sandbox import SandboxError, SandboxResult
 from attacksurf.domain.scans import JobStatus, ScanStatus
+from attacksurf.domain.verification import VerificationMethod, VerificationStatus, new_token
 from attacksurf.infra.crypto import HmacSecretHasher
-from attacksurf.infra.db.models import Artifact, Asset, Finding, Job, Org, Scan
+from attacksurf.infra.db.models import (
+    Artifact,
+    Asset,
+    AssetRelation,
+    Finding,
+    Job,
+    Org,
+    Scan,
+    Verification,
+)
+from attacksurf.infra.db.tenancy import scoped
 from attacksurf.infra.scope_guard import ScopeGuard, UnverifiedOwnership
 from attacksurf.scanners.code import secrets as _code_secrets  # noqa: F401
 from attacksurf.scanners.registry import registry
 from attacksurf.services import (
+    assets,
     code_scans,
     jobs,
     notifications,
@@ -101,10 +115,13 @@ def _upload_sample(
     return upload, jobs_by_stage
 
 
-def _ok_payload(*, sha256_hex: str, path: str = "src/app.py", line: int = 10) -> bytes:
+def _ok_payload(
+    *, sha256_hex: str, path: str = "src/app.py", line: int = 10, suppressed: bool = False
+) -> bytes:
     return json.dumps(
         {
-            "version": 1,
+            "version": 2,
+            "suppressed": int(suppressed),
             "status": "ok",
             "extraction": {
                 "format": "zip",
@@ -120,6 +137,8 @@ def _ok_payload(*, sha256_hex: str, path: str = "src/app.py", line: int = 10) ->
                     "line": line,
                     "preview": "AKIA…WXYZ",
                     "sha256": sha256_hex,
+                    "suppressed": suppressed,
+                    "suppression_reason": "gitleaksignore" if suppressed else None,
                 }
             ],
         }
@@ -180,6 +199,80 @@ def test_run_code_scan_persists_findings_unstages_and_deletes_at_zero_retention(
         db_session, FakeQueue(db_session), org_id, jobs_by_stage["finalize"].id, events
     )
     assert db_session.get_one(Scan, upload.scan_id).status == ScanStatus.COMPLETED
+
+
+def test_code_scan_links_only_current_verified_roots_owned_by_the_org(db_session: Session) -> None:
+    org_id, other_org_id = _org(db_session), _org(db_session, "other")
+    now = datetime.now(UTC)
+    for owner, name, expiry in (
+        (org_id, "acme.com", now + timedelta(hours=1)),
+        (org_id, "expired.com", now - timedelta(hours=1)),
+        (other_org_id, "other.com", now + timedelta(hours=1)),
+    ):
+        root = assets.add_root_domain(db_session, owner, name, actor_id=None)
+        db_session.add(
+            Verification(
+                org_id=owner,
+                asset_id=root.id,
+                method=VerificationMethod.DNS_TXT,
+                token=new_token(),
+                status=VerificationStatus.VERIFIED,
+                verified_at=now - timedelta(days=1),
+                expires_at=expiry,
+            )
+        )
+        db_session.commit()
+    store = FakeArtifactStore()
+    upload, jobs_by_stage = _upload_sample(db_session, store, org_id)
+    payload = json.loads(_clean_payload())
+    payload["references"] = [
+        {"host": "api.acme.com", "scheme": "https", "port": 8443},
+        {"host": "acme.com"},
+        {"host": "api.notacme.com"},
+        {"host": "api.expired.com"},
+        {"host": "api.other.com"},
+        {"host": "192.168.1.1", "in_config": True},
+        {"host": "acme-artifacts", "scheme": "s3"},
+    ]
+
+    code_scans.run_code_scan(
+        db_session,
+        org_id,
+        jobs_by_stage["analysis"].id,
+        store=store,
+        policy=POLICY_ZERO,
+        registry=registry,
+        gate=_gate(_FakeSandbox(SandboxResult(0, json.dumps(payload).encode()))),
+        events=_RecordingEvents(),
+        retry_allowed=True,
+    )
+
+    org_assets = {a.id: a for a in db_session.scalars(scoped(Asset, org_id))}
+    root = next(a for a in org_assets.values() if a.value == "acme.com")
+    added = {a.value: a for a in org_assets.values() if a.source == AssetSource.DISCOVERED}
+    assert set(added) == {"api.acme.com", "https://api.acme.com:8443/"}
+    assert added["api.acme.com"].type == AssetType.SUBDOMAIN
+    assert all(asset.parent_id == root.id for asset in added.values())
+    edges = db_session.scalars(scoped(AssetRelation, org_id)).all()
+    assert {edge.to_asset_id for edge in edges} == {root.id, *(a.id for a in added.values())}
+    assert all(
+        edge.from_asset_id == upload.asset_id and edge.kind.value == "references" for edge in edges
+    )
+    assert not db_session.scalars(scoped(AssetRelation, other_org_id)).all()
+    assert org_assets[upload.asset_id].details["static_references"] == {
+        "info_only": [
+            "192.168.1.1",
+            "api.expired.com",
+            "api.notacme.com",
+            "api.other.com",
+            "s3://acme-artifacts",
+        ],
+        "truncated": False,
+    }
+    assert (
+        db_session.scalar(scoped(Finding, org_id).with_only_columns(Finding.rule_id))
+        == "code.references.internal_host"
+    )
 
 
 def test_run_code_scan_keeps_artifact_when_retention_is_positive(db_session: Session) -> None:
@@ -247,6 +340,50 @@ def test_rescanning_clean_repo_marks_previous_secret_fixed(db_session: Session) 
         ).all()
     }
     assert statuses == {FindingStatus.FIXED}
+
+
+def test_rescanning_repo_updates_source_suppression_on_same_finding(db_session: Session) -> None:
+    org_id, store = _org(db_session), FakeArtifactStore()
+    events = _RecordingEvents()
+    raw_sha = hashlib.sha256(b"secret-material").hexdigest()
+    finding_id = None
+    # Absence does not auto-fix a source-suppressed finding. A live re-observation clears it.
+    for payload, suppressed, count in (
+        (_ok_payload(sha256_hex=raw_sha, suppressed=True), True, 1),
+        (_clean_payload(), True, None),
+        (_ok_payload(sha256_hex=raw_sha), False, 0),
+    ):
+        upload, stages = _upload_sample(db_session, store, org_id, POLICY_KEEP)
+        code_scans.run_code_scan(
+            db_session,
+            org_id,
+            stages["analysis"].id,
+            store=store,
+            policy=POLICY_KEEP,
+            registry=registry,
+            gate=_gate(_FakeSandbox(SandboxResult(0, payload))),
+            events=events,
+            retry_allowed=True,
+        )
+        scan_diff.diff_scan(db_session, org_id, stages["diff"].id, events)
+        jobs.mark_job_completed(db_session, org_id, stages["diff"].id)
+        scans.finalize_scan(
+            db_session, FakeQueue(db_session), org_id, stages["finalize"].id, events
+        )
+        finding = db_session.scalars(
+            select(Finding).where(Finding.asset_id == upload.asset_id)
+        ).one()
+        if finding_id is None:
+            finding_id = finding.id
+        assert finding.id == finding_id
+        assert finding.status is FindingStatus.OPEN
+        assert finding.suppressed is suppressed
+        assert finding.suppression_reason == ("gitleaksignore" if suppressed else None)
+        if count is not None:
+            assert (
+                db_session.get_one(Scan, upload.scan_id).stats["secrets_scan"]["suppressed"]
+                == count
+            )
 
 
 def test_tenant_isolation_blocks_foreign_artifact_wrong_kind_and_deleted_artifact(

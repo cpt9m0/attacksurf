@@ -165,10 +165,15 @@ def test_launcher_mounts_the_artifact_root_read_only_at_the_same_path(
     )
 
 
-def test_proxy_mounts_only_the_socket_and_read_only_source(services: dict[str, Any]) -> None:
+def test_proxy_mounts_only_the_socket_source_and_the_staging_root(
+    services: dict[str, Any],
+) -> None:
+    root = services[PROXY]["environment"]["SANDBOX_ARTIFACT_ROOT"]
     expected = {
         source_mount(read_only=True),
         local_lock_mount(),
+        # Read-only: the proxy checks the root but never reads the plaintext inside it (#214).
+        ("bind", root, root, True),
         ("volume", "sandbox-proxy-state", PROXY_STATE_TARGET, False),
         ("bind", DOCKER_SOCKET, DOCKER_SOCKET, False),
     }

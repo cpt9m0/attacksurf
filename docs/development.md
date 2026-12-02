@@ -28,7 +28,7 @@ Open http://127.0.0.1:5000/signup to create an account (no default credentials).
 | `web` | 5000 | Flask debug server, hot reload (`./src` is bind-mounted) |
 | `postgres` | 5432 | PostgreSQL 18, user/password/db `attacksurf` (dev only), volume `pgdata` |
 | `redis` | 6379 | Redis 8 |
-| `worker-passive`, `worker-ai` | n/a | Celery workers for the `passive` / `ai` queues; no hot reload: `docker compose restart worker-passive worker-ai` after code changes |
+| `worker-passive`, `worker-ai`, `worker-active`, `worker-fetch` | n/a | Celery workers for the `passive` / `ai` / `active` / `fetch` queues (`worker-fetch` fetches public git repos via `fetch.repository`, ADR 0017); no hot reload: `docker compose restart worker-passive worker-ai worker-active worker-fetch` after code changes |
 | `beat` | n/a | Celery beat: ownership re-verification (hourly), artifact purge (every 10 min) |
 | all app services | n/a | share the volume `artifact-store` (encrypted artifacts, ADR 0028) |
 
@@ -136,9 +136,11 @@ Artifact storage (ADR 0028): `APP_ENCRYPTION_KEY` (URL-safe base64 of 32 bytes; 
 artifacts can't be stored or read), `ARTIFACT_MAX_BYTES`, `ARTIFACT_ORG_QUOTA_BYTES`,
 `ARTIFACT_RETENTION_HOURS` (0 = delete once analysis completes) and `ARTIFACT_STORE_ROOT`
 (ciphertext; must not overlap `SANDBOX_ARTIFACT_ROOT`). Archive upload on the Assets page
-(#87) and binary upload (#101) need `APP_ENCRYPTION_KEY`; without it the forms show "not
-configured". Their scans stay queued: no `analysis.*` task is registered yet (only the opt-in
-`worker-analysis` consumes the queue, and it drops what it receives).
+(#87), public git repository URL intake (#88, `REPO_HISTORY_DEPTH` default 50,
+`REPO_FETCH_TIMEOUT` default 180 s), and binary upload (#101) need `APP_ENCRYPTION_KEY`; without
+it the forms show "not configured". Repository fetches run on `worker-fetch` (`fetch.repository`)
+and store the fetched packfile encrypted; code/binary analysis runs on the opt-in `worker-analysis`
+service (`sandbox` profile).
 
 Auth settings: `ALLOW_SIGNUP` (default `true`; when `false` only the first user can sign up),
 `SESSION_LIFETIME_HOURS` (default 12), `PROXY_COUNT` (trusted proxy hops in front of the app).
@@ -230,9 +232,12 @@ make down                                        # stops everything, profile ser
 - **Runtime:** `SANDBOX_ALLOW_RUNC` defaults to `true` in dev, so a host without gVisor still
   works (a host with `runsc` uses it). Compose reads `.env` for this substitution, so a `.env`
   that sets it to `false` makes the launcher exit with "no permitted container runtime".
-- **Staging folder:** `SANDBOX_ARTIFACT_ROOT` (default `/tmp/attacksurf-sandbox`) is mounted at
-  the same path on the host and in the containers, because Docker resolves the analyzer's bind
-  source on the host.
+- **Staging folder:** `SANDBOX_ARTIFACT_ROOT` (default `/var/lib/attacksurf/artifacts`) is mounted
+  at the same path on the host and in the containers, because Docker resolves the analyzer's bind
+  source on the host. It holds decrypted artifacts, so the worker, the launcher and the proxy
+  refuse to start when it is a symlink, is owned by another account, or is writable by group or
+  others, and create it `0755` when it is missing so the sandbox uid (65532) can still traverse it
+  (#214). The proxy mounts it read-only: it checks the path but never reads the plaintext.
 - **Analyzer catalog and local images lock:** `CATALOG` ships `binary-native` (#102) and
   `gitleaks` (#212). The committed `sandbox-images.lock` stays `{}` until #215, so in local dev run
   `make sandbox-images` (which writes `.sandbox/images.lock`) and set

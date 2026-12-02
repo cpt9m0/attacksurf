@@ -14,6 +14,12 @@ import idna
 from pydantic import Field, PrivateAttr, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from attacksurf.domain.git_fetch import (
+    DEFAULT_REPO_FETCH_TIMEOUT_SECONDS,
+    DEFAULT_REPO_HISTORY_DEPTH,
+    MAX_REPO_FETCH_TIMEOUT_SECONDS,
+    MAX_REPO_HISTORY_DEPTH,
+)
 from attacksurf.domain.llm import ProviderKind
 from attacksurf.domain.scans import ScanScheduleDefault
 from attacksurf.domain.scope import is_blocked_address
@@ -158,6 +164,9 @@ class Settings(BaseSettings):
     # Ciphertext only. Never inside `sandbox_artifact_root`, which the sandbox launcher mounts
     # from and where the plaintext for one run is staged.
     artifact_store_root: str = "/var/lib/attacksurf/artifact-store"
+    # Plaintext staging root. Only the path shape is checked here; the worker, launcher and proxy
+    # additionally refuse a symlink, a foreign owner or group/other write at start-up
+    # (`sandbox_staging`, #214).
     sandbox_artifact_root: str = "/var/lib/attacksurf/artifacts"
     # Sandboxed analysis (ADR 0016, #84): the launcher workers ask to run analyzers. Unset means
     # every sandbox request is refused. May embed credentials, so it is a secret.
@@ -189,6 +198,14 @@ class Settings(BaseSettings):
 
     # Vulnerability intelligence sync (#74): optional NVD API key for higher request quotas.
     nvd_api_key: SecretStr | None = None
+
+    # Public/authenticated repository fetches (#88, ADR 0017): shallow depth and wall-clock timeout.
+    repo_history_depth: int = Field(
+        default=DEFAULT_REPO_HISTORY_DEPTH, ge=1, le=MAX_REPO_HISTORY_DEPTH
+    )
+    repo_fetch_timeout: int = Field(
+        default=DEFAULT_REPO_FETCH_TIMEOUT_SECONDS, ge=1, le=MAX_REPO_FETCH_TIMEOUT_SECONDS
+    )
 
     _secret_key_generated: bool = PrivateAttr(default=False)
 

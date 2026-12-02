@@ -84,9 +84,11 @@ def _ok_result(
     *,
     skipped: int = 0,
     skipped_sample: list[dict[str, str]] | None = None,
+    suppressed: int = 0,
 ) -> SandboxResult:
     payload = {
-        "version": 1,
+        "version": 2,
+        "suppressed": suppressed,
         "status": "ok",
         "extraction": {
             "format": "zip",
@@ -95,9 +97,58 @@ def _ok_result(
             "skipped": skipped,
             "skipped_sample": skipped_sample or [],
         },
-        "findings": findings,
+        "findings": [
+            {"suppressed": False, "suppression_reason": None, **item} for item in findings
+        ],
     }
     return SandboxResult(exit_code=0, stdout=json.dumps(payload).encode("utf-8"))
+
+
+def test_parse_reference_output_caps_internal_host_evidence_and_ignores_source_only() -> None:
+    payload = json.loads(_ok_result([]).stdout)
+    payload["references"] = [
+        *({"host": f"db-{i:02d}.internal", "in_config": True} for i in range(25)),
+        {"host": "192.168.2.3"},
+        {"host": "127.0.0.1", "in_config": True, "scheme": "http"},
+        {"host": "203.0.113.1", "in_config": True},
+        {"host": "::ffff:100.64.0.1", "in_config": True},
+        {"host": "db-01.internal", "in_config": True, "scheme": "https"},
+    ]
+
+    output = parse_secrets_output(
+        SandboxResult(0, json.dumps(payload).encode()),
+        org_id=uuid4(),
+        target=TARGET,
+        secret_hasher=HmacSecretHasher(b"k" * 32),
+    )
+
+    [finding] = output.findings
+    assert finding.rule_id == "code.references.internal_host"
+    assert finding.evidence[0].data == {
+        "hosts": ["127.0.0.1", "::ffff:100.64.0.1", *(f"db-{i:02d}.internal" for i in range(18))],
+        "truncated": True,
+    }
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        {"host": "https://api.example.com/path"},
+        {"host": "user@api.example.com"},
+        {"host": "api.example.com", "port": 443},
+        {"host": "a.com", "in_config": "true"},
+    ],
+)
+def test_parse_reference_output_rejects_malformed_candidates(reference: dict[str, object]) -> None:
+    payload = json.loads(_ok_result([]).stdout)
+    payload["references"] = [reference]
+    with pytest.raises(ScannerError, match="invalid result"):
+        parse_secrets_output(
+            SandboxResult(0, json.dumps(payload).encode()),
+            org_id=uuid4(),
+            target=TARGET,
+            secret_hasher=HmacSecretHasher(b"k" * 32),
+        )
 
 
 def test_parse_secrets_output_groups_occurrences_keys_hash_and_caps_at_20() -> None:
@@ -166,7 +217,77 @@ def test_parse_secrets_output_groups_occurrences_keys_hash_and_caps_at_20() -> N
         "total_bytes": 1024,
         "skipped": 1,
         "skipped_sample": [{"path": "link", "reason": "symlink"}],
+        "suppressed": 0,
     }
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_parse_secrets_output_never_suppresses_group_with_an_unignored_match(reverse: bool) -> None:
+    # Different detector rules may map to the same catalog rule and source location.
+    base = {"path": "app.py", "line": 1, "preview": "[redacted]"}
+    ignored = {
+        **base,
+        "rule": "first-unknown",
+        "sha256": SHA_A,
+        "suppressed": True,
+        "suppression_reason": "gitleaksignore",
+    }
+    live = {
+        **base,
+        "rule": "second-unknown",
+        "sha256": SHA_A,
+        "suppressed": False,
+        "suppression_reason": None,
+    }
+    separate = {**ignored, "sha256": SHA_B}
+    items = [ignored, live, separate]
+    if reverse:
+        items.reverse()
+    org_id, hasher = uuid4(), HmacSecretHasher(b"k" * 32)
+    output = parse_secrets_output(
+        _ok_result(items, suppressed=2),
+        org_id=org_id,
+        target=TARGET,
+        secret_hasher=hasher,
+    )
+    by_location = {f.location: f for f in output.findings}
+    assert by_location[f"secret:{hasher.key_hash(org_id, SHA_A)}"].suppressed is False
+    sibling = by_location[f"secret:{hasher.key_hash(org_id, SHA_B)}"]
+    assert sibling.suppressed is True
+    assert sibling.suppression_reason == "gitleaksignore"
+    details = output.observations[0].details["secrets_scan"]
+    assert isinstance(details, dict)
+    assert details["suppressed"] == 2
+
+
+@pytest.mark.parametrize(
+    ("flag", "reason", "count"),
+    [(True, None, 1), (False, "gitleaksignore", 0), (True, "gitleaksignore", 0)],
+)
+def test_parse_secrets_output_rejects_inconsistent_suppression(
+    flag: bool, reason: str | None, count: int
+) -> None:
+    result = _ok_result(
+        [
+            {
+                "rule": "generic-api-key",
+                "path": "a.py",
+                "line": 1,
+                "preview": "[redacted]",
+                "sha256": SHA_A,
+                "suppressed": flag,
+                "suppression_reason": reason,
+            }
+        ],
+        suppressed=count,
+    )
+    with pytest.raises(ScannerError, match="invalid result"):
+        parse_secrets_output(
+            result,
+            org_id=uuid4(),
+            target=TARGET,
+            secret_hasher=HmacSecretHasher(b"k" * 32),
+        )
 
 
 def test_parse_secrets_output_trims_oversized_skipped_sample_to_16kib(
@@ -224,7 +345,7 @@ def test_parse_secrets_output_rejects_unredacted_or_malformed_previews(bad_previ
             SandboxResult(
                 exit_code=3,
                 stdout=json.dumps(
-                    {"version": 1, "status": "rejected", "reason": "too_many_findings"}
+                    {"version": 2, "status": "rejected", "reason": "too_many_findings"}
                 ).encode(),
             ),
             "too_many_findings",
@@ -233,7 +354,7 @@ def test_parse_secrets_output_rejects_unredacted_or_malformed_previews(bad_previ
             SandboxResult(
                 exit_code=4,
                 stdout=json.dumps(
-                    {"version": 1, "status": "error", "reason": "tool_failed"}
+                    {"version": 2, "status": "error", "reason": "tool_failed"}
                 ).encode(),
             ),
             "tool_failed",
@@ -242,7 +363,7 @@ def test_parse_secrets_output_rejects_unredacted_or_malformed_previews(bad_previ
             SandboxResult(
                 exit_code=0,
                 stdout=json.dumps(
-                    {"version": 1, "status": "rejected", "reason": "too_many_findings"}
+                    {"version": 2, "status": "rejected", "reason": "too_many_findings"}
                 ).encode(),
             ),
             "invalid result",

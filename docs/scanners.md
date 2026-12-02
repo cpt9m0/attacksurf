@@ -51,7 +51,7 @@ job status when active scans are disabled or the target is unverified.
 | `web.exposures` | `url` | **Yes** (`TARGET`) | 120 s | `TARGET` HTTP (`GET`/`HEAD` on fixed `http_paths` allowlist + 1 soft-404 baseline, `follow_redirects=False`, allowed web ports), 40 DNS lookups | Calibrates a random soft-404 baseline and probes a fixed set of 33 sensitive/admin/API/security.txt paths with strict content validators (`HEAD`-only on backups & `/actuator/heapdump`, key names only on `.env*`, credential redaction on `.git/config`). |
 | `web.wordpress` | `url` | **Yes** (`TARGET`) | 60 s | `TARGET` HTTP (`GET` on fixed 6-path WP allowlist + 1 soft-404 baseline, `follow_redirects=False`, allowed web ports), 16 DNS lookups | Runs only when `web.probe` detects WordPress: matches core (`/feed/` / generator) and passive `?ver=` plugins/themes against local NVD intel, and checks XML-RPC, REST user enumeration (count only), `/wp-content/debug.log` (structural metadata only), and `/wp-content/uploads/` indexing. |
 | `binary.native` | `binary` | No | 180 s | Networkless sandbox analyzer `binary-native` (120 s wall time, no HTTP/DNS/TLS/RDAP grants) | Runs LIEF and signature extraction statically inside the isolated sandbox to extract ELF, PE, and Mach-O (incl. universal/fat) metadata, linked libraries, exploit mitigations (PIE, NX/DEP, RELRO, stack canary, FORTIFY_SOURCE, RPATH/RUNPATH, ASLR/HIGHENTROPYVA, CFG, signatures, Hardened Runtime, `get-task-allow`), and third-party components (`embedded_string`/`soname`/`import`) matched against local #74 CVE/KEV/EPSS intel. |
-| `code.secrets` | `repo` | No | 240 s | Networkless sandbox analyzer `gitleaks` (180 s wall time, no HTTP/DNS/TLS/RDAP grants) | Safely unpacks an uploaded archive inside the isolated sandbox, runs `gitleaks dir` with the image's fixed config and empty ignore file, drops raw secrets in the sandbox, keys SHA-256 digests with per-org HMAC, and groups redacted previews/locations into deduped secret findings plus bounded `secrets_scan` extraction details. |
+| `code.secrets` | `repo` | No | 240 s | Networkless sandbox analyzer `gitleaks` (180 s wall time, no HTTP/DNS/TLS/RDAP grants) | Safely unpacks an uploaded archive inside the isolated sandbox, runs `gitleaks dir` with the image's fixed config and empty ignore file, drops raw secrets in the sandbox, keys SHA-256 digests with per-org HMAC, and groups redacted previews/locations into deduped findings. Matches named in the repository’s `.gitleaksignore` remain visible with a reason; `secrets_scan` reports their count. |
 
 ---
 
@@ -185,7 +185,7 @@ job status when active scans are disabled or the target is unverified.
 | `binary.hardening.get_task_allow` | `low` | Mach-O binary enables `get-task-allow` entitlement | [Apple get-task-allow](https://developer.apple.com/documentation/bundleresources/entitlements/com_apple_security_get-task-allow) |
 | `binary.components.known_vulnerable` | `medium` | Native binary embeds or links a component with known vulnerabilities | [NVD](https://nvd.nist.gov/), [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog), [FIRST EPSS](https://www.first.org/epss/) |
 
-### Code Secrets (`code.secrets`)
+### Code Analysis (`code.secrets`)
 
 | Rule ID | Default severity | Title | References |
 |---|---|---|---|
@@ -199,6 +199,16 @@ job status when active scans are disabled or the target is unverified.
 | `code.secrets.google_api_key` | `high` | Hardcoded Google API key in repository | [GCP API Keys](https://cloud.google.com/docs/authentication/api-keys) |
 | `code.secrets.generic_api_key` | `medium` | Potential hardcoded API key or secret in repository | [CWE-798](https://cwe.mitre.org/data/definitions/798.html) |
 | `code.secrets.other` | `medium` | Hardcoded credential or secret in repository | [CWE-798](https://cwe.mitre.org/data/definitions/798.html) |
+| `code.references.internal_host` | `info` | Internal endpoint in repository configuration | — |
+
+The `code.secrets` sandbox also extracts up to 100 distinct static references from code and
+configuration, skipping tests, docs, lockfiles and examples. It scans eligible text files up to
+2 MiB each and reads at most 64 MiB per archive for reference extraction. References include
+hostnames, IPv4/IPv6, HTTP(S) origins, `s3://`, `gs://` and `az://`
+names, and cloud endpoints such as Azure Blob hosts. Only origins are kept, not URL paths,
+queries, fragments or credentials. The internal-host finding is one per repo, showing up to 20
+internal hosts from configuration. Up to 50 unlinked references remain informational metadata;
+only references covered by the org's live DNS proofs become graph links and discovered targets.
 
 ---
 

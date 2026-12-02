@@ -114,6 +114,8 @@ class FindingRow:
     last_seen: datetime
     fixed_at: datetime | None
     scanner: str | None
+    suppressed: bool = False
+    suppression_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -474,6 +476,8 @@ def _finding_row(row: Any) -> FindingRow:
         last_seen=finding.last_seen,
         fixed_at=finding.fixed_at,
         scanner=finding.scanner,
+        suppressed=finding.suppressed,
+        suppression_reason=finding.suppression_reason,
     )
 
 

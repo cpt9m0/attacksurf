@@ -17,7 +17,7 @@ from attacksurf.domain.jobs import JobTask
 # Every queue a task may be routed to. Sending works for both lists, so a job can wait in a
 # reserved queue until its worker exists. The split is checked by tests only: tasks and beat
 # entries may be registered only on a consumed queue (`QUEUES`, read by a compose worker).
-QUEUES = ("passive", "active", "ai", "analysis")
+QUEUES = ("passive", "active", "ai", "analysis", "fetch")
 RESERVED_QUEUES: tuple[str, ...] = ()
 
 

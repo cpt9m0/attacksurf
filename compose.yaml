@@ -26,6 +26,8 @@ x-app: &app
     ARTIFACT_MAX_BYTES: ${ARTIFACT_MAX_BYTES:-}
     ARTIFACT_RETENTION_HOURS: ${ARTIFACT_RETENTION_HOURS:-}
     ARTIFACT_ORG_QUOTA_BYTES: ${ARTIFACT_ORG_QUOTA_BYTES:-}
+    REPO_HISTORY_DEPTH: ${REPO_HISTORY_DEPTH:-}
+    REPO_FETCH_TIMEOUT: ${REPO_FETCH_TIMEOUT:-}
     LLM_MONTHLY_INSTANCE_TOKEN_BUDGET: ${LLM_MONTHLY_INSTANCE_TOKEN_BUDGET:-}
     LLM_ALLOWED_BASE_HOSTS: ${LLM_ALLOWED_BASE_HOSTS:-}
     SCAN_MAX_STARTS_PER_HOUR: ${SCAN_MAX_STARTS_PER_HOUR:-}
@@ -70,7 +72,7 @@ x-sandbox: &sandbox
     ENV: dev
     # Dev hosts rarely have gVisor; a host with `runsc` still uses it. Refused when ENV=prod.
     SANDBOX_ALLOW_RUNC: ${SANDBOX_ALLOW_RUNC:-true}
-    SANDBOX_ARTIFACT_ROOT: ${SANDBOX_ARTIFACT_ROOT:-/tmp/attacksurf-sandbox}
+    SANDBOX_ARTIFACT_ROOT: ${SANDBOX_ARTIFACT_ROOT:-/var/lib/attacksurf/artifacts}
     SANDBOX_IMAGES_LOCK: ${SANDBOX_IMAGES_LOCK:-sandbox-images.lock}
 
 services:
@@ -151,6 +153,15 @@ services:
     healthcheck:
       <<: *worker-health
       test: ["CMD-SHELL", "celery -A attacksurf.workers.app inspect ping -d active@$$HOSTNAME --timeout 5"]
+  # Repository smart-HTTP fetches (#88, ADR 0017): internet egress, never on `sandbox`.
+  worker-fetch:
+    <<: *worker
+    command:
+      ["celery", "-A", "attacksurf.workers.app", "worker", "-Q", "fetch", "-c", "2",
+       "-n", "fetch@%h", "--loglevel", "INFO"]
+    healthcheck:
+      <<: *worker-health
+      test: ["CMD-SHELL", "celery -A attacksurf.workers.app inspect ping -d fetch@$$HOSTNAME --timeout 5"]
   # Opt-in (`sandbox` profile). Consumes `analysis` (ADR 0031) and is the only app service that
   # knows the launcher. Runs `analysis.binary_static` (#102) and `analysis.code_scan` (#212).
   worker-analysis:
@@ -167,13 +178,13 @@ services:
     environment:
       <<: *app-env
       SANDBOX_LAUNCHER_URL: http://sandbox-launcher:8791
-      SANDBOX_ARTIFACT_ROOT: ${SANDBOX_ARTIFACT_ROOT:-/tmp/attacksurf-sandbox}
+      SANDBOX_ARTIFACT_ROOT: ${SANDBOX_ARTIFACT_ROOT:-/var/lib/attacksurf/artifacts}
     # Lists are replaced by a merge, so the `x-app` ones are repeated. The staging folder is
     # read-write here (it stages decrypted artifacts) and read-only in the launcher.
     volumes:
       - ./src:/app/src
       - artifact-store:/var/lib/attacksurf/artifact-store
-      - ${SANDBOX_ARTIFACT_ROOT:-/tmp/attacksurf-sandbox}:${SANDBOX_ARTIFACT_ROOT:-/tmp/attacksurf-sandbox}
+      - ${SANDBOX_ARTIFACT_ROOT:-/var/lib/attacksurf/artifacts}:${SANDBOX_ARTIFACT_ROOT:-/var/lib/attacksurf/artifacts}
     depends_on:
       postgres:
         condition: service_healthy
@@ -206,6 +217,9 @@ services:
     volumes:
       - ./src:/app/src:ro
       - ./.sandbox:/app/.sandbox:ro
+      # Read-only, so the proxy checks the same host root the launcher binds (#214): the path
+      # check is only real when the process can see the path.
+      - ${SANDBOX_ARTIFACT_ROOT:-/var/lib/attacksurf/artifacts}:${SANDBOX_ARTIFACT_ROOT:-/var/lib/attacksurf/artifacts}:ro
       - sandbox-proxy-state:/var/lib/attacksurf/sandbox-proxy
       - /var/run/docker.sock:/var/run/docker.sock
     # The image's HEALTHCHECK probes port 5000. The proxy has no health route, so a TCP connect
@@ -229,7 +243,7 @@ services:
     volumes:
       - ./src:/app/src:ro
       - ./.sandbox:/app/.sandbox:ro
-      - ${SANDBOX_ARTIFACT_ROOT:-/tmp/attacksurf-sandbox}:${SANDBOX_ARTIFACT_ROOT:-/tmp/attacksurf-sandbox}:ro
+      - ${SANDBOX_ARTIFACT_ROOT:-/var/lib/attacksurf/artifacts}:${SANDBOX_ARTIFACT_ROOT:-/var/lib/attacksurf/artifacts}:ro
     depends_on:
       sandbox-proxy:
         condition: service_healthy

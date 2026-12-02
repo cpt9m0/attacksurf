@@ -437,7 +437,9 @@ def _untriaged(
         .join(Asset, (Asset.id == Finding.asset_id) & (Asset.org_id == Finding.org_id))
         .where(
             FindingObservation.scan_id == scan_id,
+            FindingObservation.suppressed.is_(False),
             Finding.status.in_(ACTIVE_STATUSES),
+            Finding.suppressed.is_(False),
             ~Asset.type.in_((AssetType.BINARY, AssetType.REPO)),
         )
     )

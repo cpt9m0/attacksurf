@@ -309,6 +309,19 @@ def _commit_output(
         _fail_job_and_scan(session, run.org_id, run.job_id, run.scan_id, exc, spec=spec)
         return False
 
+    if spec.expected_asset_type is AssetType.REPO:
+        # Asset details follow the latest scan; keep this scan's counts with its own result.
+        for observation in output.observations:
+            details = observation.details.get("secrets_scan")
+            if observation.asset == run.target and isinstance(details, dict):
+                counts = {
+                    key: details[key]
+                    for key in ("suppressed", "ignore_file_ignored")
+                    if key in details
+                }
+                if counts:
+                    scan.stats = {**(scan.stats or {}), "secrets_scan": counts}
+                break
     job.status = JobStatus.COMPLETED
     job.error = None
     job.finished_at = func.now()

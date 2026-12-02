@@ -139,6 +139,36 @@ def test_diff_fixes_a_finding_its_scanner_did_not_reobserve(db_session: Session)
     assert second.stats["findings"]["new"] == _bucket(0)
 
 
+def test_delayed_diff_does_not_regress_from_an_ignored_observation(db_session: Session) -> None:
+    tenant = make_scan(db_session)
+    first = _scan(db_session, tenant, 0)
+    _observe(db_session, first)
+    fixing = _scan(db_session, tenant, 1)
+    _job(db_session, fixing)
+    _diff(db_session, fixing)
+    ignored = _scan(db_session, tenant, 2)
+    raw = RawFinding(
+        rule_id=RULE_A.id,
+        location=f"loc-{RULE_A.id}",
+        suppressed=True,
+        suppression_reason="gitleaksignore",
+    )
+    persist_scan_output(
+        db_session,
+        ignored,
+        ignored.root_asset_id,
+        ScanOutput(findings=(raw,)),
+        catalog=CATALOG,
+        scanner=SCANNER,
+    )
+    live = _scan(db_session, tenant, 3)
+    _observe(db_session, live)
+
+    assert _diff(db_session, ignored) == []
+    assert _finding(db_session, tenant.org_id, RULE_A).status is FindingStatus.FIXED
+    assert [type(event) for event in _diff(db_session, live)] == [FindingRegressed]
+
+
 @pytest.mark.parametrize(
     "coverage",
     ["failed", "skipped", "other_scanner", "no_job", "other_asset"],

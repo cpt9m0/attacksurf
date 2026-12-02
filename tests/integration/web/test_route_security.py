@@ -82,6 +82,7 @@ ROUTE_MATRIX: tuple[RouteSpec, ...] = (
     # UI POSTs (member-accessible)
     RouteSpec("ui.add_domain", "POST", "member"),
     RouteSpec("ui.add_url", "POST", "member"),
+    RouteSpec("ui.add_repo_url", "POST", "member"),
     RouteSpec("ui.upload_repo", "POST", "member"),
     RouteSpec("ui.upload_binary", "POST", "member"),
     RouteSpec("ui.rescan_repository", "POST", "member", "repo"),
@@ -228,6 +229,7 @@ def _url_for_spec(spec: RouteSpec, ids: SeededOrg) -> str:
         "ui.assets": "/assets",
         "ui.add_domain": "/assets",
         "ui.add_url": "/assets/url",
+        "ui.add_repo_url": "/assets/repo-url",
         "ui.upload_repo": "/assets/upload",
         "ui.upload_binary": "/assets/upload-binary",
         "ui.asset_detail": f"/assets/{ids.root_id}",
@@ -299,6 +301,7 @@ def _payload_for_post(spec: RouteSpec, ids: SeededOrg, *, csrf: str | None) -> d
         "auth.signup": {"email": "new-user@example.com", "password": "correct horse battery"},
         "ui.add_domain": {"value": "extra.example.com"},
         "ui.add_url": {"url": "https://extra.example.com/"},
+        "ui.add_repo_url": {"repo_url": "https://github.com/acme/app"},
         "ui.create_scan": {"root_asset_id": str(ids.root_id), "profile": "dns_passive"},
         "ui.change_finding_status": {"status": "false_positive", "comment": "audited"},
         "ui.bulk_change_finding_status": {

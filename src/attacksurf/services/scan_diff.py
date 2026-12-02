@@ -82,17 +82,16 @@ def _already_diffed(scan: Scan) -> bool:
     return "findings" in stats and "assets" in stats
 
 
-def _observed_here(scan_id: UUID) -> ColumnElement[bool]:
-    """`EXISTS` a `finding_observations` row linking this finding to the scan."""
-    return (
-        select(FindingObservation.id)
-        .where(
-            FindingObservation.org_id == Finding.org_id,
-            FindingObservation.scan_id == scan_id,
-            FindingObservation.finding_id == Finding.id,
-        )
-        .exists()
+def _observed_here(scan_id: UUID, *, live_only: bool = False) -> ColumnElement[bool]:
+    """`EXISTS` an observation linking the finding to this scan, optionally unsuppressed."""
+    query = select(FindingObservation.id).where(
+        FindingObservation.org_id == Finding.org_id,
+        FindingObservation.scan_id == scan_id,
+        FindingObservation.finding_id == Finding.id,
     )
+    if live_only:
+        query = query.where(FindingObservation.suppressed.is_(False))
+    return query.exists()
 
 
 def _fix(session: Session, org_id: UUID, scan: Scan, seen: datetime) -> list[tuple[UUID, Severity]]:
@@ -122,6 +121,7 @@ def _fix(session: Session, org_id: UUID, scan: Scan, seen: datetime) -> list[tup
         update(Finding)
         .where(
             Finding.org_id == org_id,
+            Finding.suppressed.is_(False),
             Finding.status.in_(ACTIVE_STATUSES),
             Finding.scanner.is_not(None),
             ~_observed_here(scan.id),
@@ -149,7 +149,8 @@ def _regress(
         update(Finding)
         .where(
             Finding.org_id == org_id,
-            _observed_here(scan.id),
+            Finding.suppressed.is_(False),
+            _observed_here(scan.id, live_only=True),
             Finding.status == FindingStatus.FIXED,
             Finding.fixed_at < seen,
         )

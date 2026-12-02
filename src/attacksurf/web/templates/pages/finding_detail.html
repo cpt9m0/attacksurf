@@ -1,6 +1,6 @@
 {% extends "layouts/fragment.html" if is_htmx else "layouts/base.html" %}
 {% from "components/ai_panel.html" import ai_triage_panel %}
-{% from "components/badges.html" import severity_badge, status_pill %}
+{% from "components/badges.html" import severity_badge, source_suppression, status_pill %}
 {% from "components/form.html" import csrf_field, select_field %}
 {% from "components/time.html" import relative_time %}
 {% block title %}{{ finding.title }}{% endblock %}
@@ -12,7 +12,7 @@
 
 <div class="page-header">
   <h1>{{ finding.title }}</h1>
-  <span>{{ severity_badge(finding.severity) }} {{ status_pill(finding.status) }}</span>
+  <span>{{ severity_badge(finding.severity) }} {{ status_pill(finding.status) }} {{ source_suppression(finding) }}</span>
 </div>
 
 <dl class="meta card card-body">
