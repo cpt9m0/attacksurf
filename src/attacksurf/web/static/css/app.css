@@ -1549,3 +1549,10 @@ table.data td {
         margin: var(--space-2) 0 0;
         font-size: var(--text-xs);
       }
+
+      /* A category whose findings the display cap cut out: the note takes a finding block's padding
+         so it lines up with the cards above instead of hugging the card border. */
+      .code-findings>.code-finding-extra {
+        margin: 0;
+        padding: var(--space-3) var(--space-5) var(--space-4);
+      }

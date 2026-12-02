@@ -207,6 +207,31 @@ def test_detail_page_groups_code_findings_with_file_locations(
     assert "https://github.com/acme" not in html  # an upload has no forge
 
 
+@pytest.mark.parametrize(
+    ("status", "message"),
+    [
+        (ScanStatus.COMPLETED, "No code findings yet"),
+        (ScanStatus.FAILED, "The last scan did not finish"),
+        (ScanStatus.CANCELLED, "The last scan did not finish"),
+        (ScanStatus.QUEUED, "The first analysis hasn&#39;t finished yet"),
+        (ScanStatus.RUNNING, "The first analysis hasn&#39;t finished yet"),
+    ],
+)
+def test_detail_page_empty_state_only_claims_a_clean_scan_after_a_completed_one(
+    db_app: Flask, db_session: Session, status: ScanStatus, message: str
+) -> None:
+    client = signup(db_app, "alice@example.com")
+    org = _org_of(db_session, "alice@example.com")
+    repo = _repo(db_session, org)
+    _scan(db_session, org, repo, status=status, revision=None)
+
+    html = client.get(f"/repositories/{repo.id}").get_data(as_text=True)
+
+    assert message in html
+    if status is not ScanStatus.COMPLETED:
+        assert "No code findings yet" not in html
+
+
 def test_detail_page_links_a_github_location_at_the_scanned_commit(
     db_app: Flask, db_session: Session
 ) -> None:
@@ -507,3 +532,30 @@ def test_repository_pages_redirect_to_login_when_signed_out(
 
     assert response.status_code == 302
     assert "/login" in response.headers["Location"]
+
+
+def test_detail_page_says_when_the_finding_list_is_truncated(
+    upload_app: Flask, db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = signup(upload_app, "alice@example.com")
+    asset_id = UUID(_upload(client).removeprefix("/assets/"))
+    org = _org_of(db_session, "alice@example.com")
+    _finish_upload_scan(db_session, asset_id)
+    asset = db_session.get_one(Asset, asset_id)
+    _finding(db_session, org, asset, rule_id="code.secrets.aws_access_key")
+    _finding(
+        db_session,
+        org,
+        asset,
+        rule_id="code.deps.vulnerable",
+        title="urllib3 1.26.4 is vulnerable",
+        severity=Severity.MEDIUM,
+    )
+    monkeypatch.setattr("attacksurf.services.repo_views.MAX_FINDINGS", 1)
+
+    html = client.get(f"/repositories/{asset_id}").get_data(as_text=True)
+
+    assert "Showing the highest-severity findings." in html
+    # The cap cut this category out of the list; its heading and count must still be on the page.
+    assert 'id="code-category-dependencies"' in html
+    assert "None of these findings are in the list shown on this page." in html

@@ -546,7 +546,9 @@ def _groups(
     """Grouped findings for the page, and whether `MAX_FINDINGS` hid some of them.
 
     `active_counts` comes from the database aggregate over *all* of the repo's findings, so the
-    per-category "N open" stays right when the display cap truncates the list below it.
+    per-category "N open" stays right when the display cap truncates the list below it — and a
+    category the cap cut out of the list entirely still gets its heading and count, with no
+    findings under it, rather than disappearing from the page.
     """
     findings = session.scalars(
         scoped(Finding, org_id)
@@ -596,10 +598,10 @@ def _groups(
                 label=CATEGORY_INFO[category].label,
                 description=CATEGORY_INFO[category].description,
                 active_count=counts.get(category, 0),
-                findings=tuple(grouped[category]),
+                findings=tuple(grouped.get(category, ())),
             )
             for category in CATEGORY_ORDER
-            if grouped.get(category)
+            if grouped.get(category) or counts.get(category)
         ),
         total > len(findings),
     )

@@ -49,7 +49,7 @@
 </article>
 {%- endmacro %}
 
-{% macro finding_group(group) -%}
+{% macro finding_group(group, repo_value) -%}
 <section class="card" aria-labelledby="code-category-{{ group.category }}">
   <div class="card-header">
     <h2 class="card-title" id="code-category-{{ group.category }}">{{ group.label }}</h2>
@@ -57,7 +57,10 @@
   </div>
   <p class="muted">{{ group.description }}</p>
   <div class="code-findings">
-    {%- for finding in group.findings %}{{ code_finding(finding) }}{% endfor %}
+    {%- for finding in group.findings %}{{ code_finding(finding) }}{% else %}
+    <p class="muted code-finding-extra">None of these findings are in the list shown on this page.
+      <a href="{{ url_for('ui.findings', asset=repo_value) }}">Open the findings table</a> for the complete list.</p>
+    {%- endfor %}
   </div>
 </section>
 {%- endmacro %}

@@ -381,3 +381,36 @@ def test_a_domain_at_a_repository_url_is_not_found(db_session: Session) -> None:
 def test_category_order_starts_with_credentials() -> None:
     assert CATEGORY_ORDER[0] is FindingCategory.SECRETS
     assert CATEGORY_ORDER[-1] is FindingCategory.OTHER
+
+
+def test_detail_marks_the_display_cap_and_keeps_every_category_count(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("attacksurf.services.repo_views.MAX_FINDINGS", 1)
+    org = _org(db_session)
+    repo = _repo(db_session, org)
+    _finding(db_session, org, repo, rule_id="code.secrets.aws_access_key", severity=Severity.HIGH)
+    _finding(db_session, org, repo, rule_id="code.deps.vulnerable", severity=Severity.LOW)
+
+    detail = get_repository(db_session, org.id, repo.id)
+
+    assert detail.findings_truncated is True
+    groups = {group.category: group for group in detail.groups}
+    assert groups[FindingCategory.SECRETS].active_count == 1
+    assert [finding.rule_id for finding in groups[FindingCategory.SECRETS].findings] == [
+        "code.secrets.aws_access_key"
+    ]
+    # The cap cut this category out of the list entirely; its heading and count must survive.
+    assert groups[FindingCategory.DEPENDENCIES].active_count == 1
+    assert groups[FindingCategory.DEPENDENCIES].findings == ()
+
+
+def test_detail_is_not_truncated_when_every_finding_fits(db_session: Session) -> None:
+    org = _org(db_session)
+    repo = _repo(db_session, org)
+    _finding(db_session, org, repo)
+
+    detail = get_repository(db_session, org.id, repo.id)
+
+    assert detail.findings_truncated is False
+    assert detail.groups[0].findings  # the group still renders its finding
