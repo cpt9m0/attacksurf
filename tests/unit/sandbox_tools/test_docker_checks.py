@@ -145,6 +145,22 @@ USER root
     assert [f["rule"] for f in findings] == ["code.docker.root_user"]
 
 
+def test_root_user_via_arg_or_env_substitution_is_flagged() -> None:
+    arg_text = f"""
+FROM {PINNED_BASE}
+ARG UID=0
+USER ${{UID}}
+"""
+    env_text = f"""
+FROM {PINNED_BASE}
+ENV USERNAME=root
+USER $USERNAME
+"""
+
+    assert [f["rule"] for f in scan_dockerfile("Dockerfile", arg_text)] == ["code.docker.root_user"]
+    assert [f["rule"] for f in scan_dockerfile("Dockerfile", env_text)] == ["code.docker.root_user"]
+
+
 def test_secret_in_env_and_arg_never_leaks_raw_value_and_skips_placeholders_and_safe_names() -> (
     None
 ):

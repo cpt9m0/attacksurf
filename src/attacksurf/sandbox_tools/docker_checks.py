@@ -436,6 +436,7 @@ def scan_dockerfile(rel_path: str, text: str) -> list[dict[str, Any]]:
 
     findings: list[dict[str, Any]] = []
     global_args: dict[str, str] = {}
+    stage_vars: dict[str, str] = {}
     stages: list[_Stage] = []
     stages_by_alias: dict[str, _Stage] = {}
 
@@ -451,7 +452,9 @@ def scan_dockerfile(rel_path: str, text: str) -> list[dict[str, Any]]:
                     before_first_from=not stages,
                 )
             )
+            stage_vars.update(dict(_parse_env_or_arg(keyword, args)))
         elif keyword == "FROM":
+            stage_vars = {}
             findings.extend(
                 _handle_from_instruction(
                     args,
@@ -463,7 +466,11 @@ def scan_dockerfile(rel_path: str, text: str) -> list[dict[str, Any]]:
                 )
             )
         elif keyword == "USER" and stages and args.strip():
-            stages[-1].effective_user = args.strip()
+            # Resolve statically known ARG/ENV values so `USER ${UID}` with `ARG UID=0`
+            # is still recognized as root.
+            stages[-1].effective_user = _resolve_simple_args(
+                args.strip(), {**global_args, **stage_vars}
+            )
             stages[-1].last_user_line = line
         elif keyword == "ADD":
             findings.extend(_check_add_instruction(args, line, rel_path))

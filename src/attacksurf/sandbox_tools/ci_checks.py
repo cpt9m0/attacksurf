@@ -55,6 +55,10 @@ def repository_wrapper_prefix(paths: Iterable[str]) -> str:
         if "/" not in norm:
             return ""
         first = norm.split("/", 1)[0]
+        # `.github/` and other dot-directories are repository-root content, never an archive
+        # wrapper; stripping them would hide the very workflows this classification looks for.
+        if first.startswith("."):
+            return ""
         if prefix and first != prefix:
             return ""
         prefix = first

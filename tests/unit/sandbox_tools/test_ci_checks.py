@@ -39,6 +39,7 @@ def test_repository_wrapper_prefix_strips_only_a_single_common_directory() -> No
     )
     assert repository_wrapper_prefix(["demo-main/app.py", "README.md"]) == ""
     assert repository_wrapper_prefix(["a/x", "b/y"]) == ""
+    assert repository_wrapper_prefix([".github/workflows/ci.yml"]) == ""
     assert repository_wrapper_prefix([]) == ""
 
 
