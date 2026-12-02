@@ -115,6 +115,8 @@ _SECRET_ASSIGN_RE = re.compile(
     # A declared type may sit between the name and `=`: `var password string = "..."`.
     r"(?:[ \t]+[A-Za-z_][\w.\[\]*<>]{0,40})?"
     r"\s*(?::=|=>|[:=])\s*)"
+    # Python string prefixes (`r"..."`, `b"..."`, `rb"..."`) sit between `=` and the quote.
+    r"(?:[rRbBuUfF]{0,2})"
     # Literal bodies are matched with non-overlapping alternatives so a long run of
     # backslashes cannot backtrack exponentially (`\\x` or a non-backslash, never both).
     r'(?:"{3}((?:\\[\s\S]|[^\\]){4,}?)"{3}'

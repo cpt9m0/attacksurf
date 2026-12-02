@@ -452,3 +452,19 @@ def test_scope_guard_admits_code_sast_for_repo_and_blocks_domain() -> None:
     domain = AssetRef(type=AssetType.DOMAIN, value="example.com")
     with pytest.raises(ScopePolicyError):
         guard.check(ScanContext(uuid4(), uuid4(), domain, "code"), domain, scanner)
+
+
+def test_parse_sast_output_redacts_prefixed_python_literals() -> None:
+    snippet = (
+        'password = r"raw_secret_value_123"\n'
+        'api_key = b"bytes_secret_value_456"\n'
+        'auth_token = rb"rb_secret_value_789"\n'
+    )
+    payload = _ok_payload([_sample_finding(snippet=snippet)])
+    asset = AssetRef(type=AssetType.REPO, value="upload/demo.zip")
+
+    output = parse_sast_output(SandboxResult(0, payload), target=asset)
+
+    serialized = json.dumps(output.model_dump(mode="json"), ensure_ascii=False)
+    for leaked in ("raw_secret_value_123", "bytes_secret_value_456", "rb_secret_value_789"):
+        assert leaked not in serialized

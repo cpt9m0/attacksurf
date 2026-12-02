@@ -705,3 +705,22 @@ def test_cli_runs_with_stdlib_only(tmp_path: Path) -> None:
     parsed = json.loads(proc.stdout)
     assert parsed["status"] == "ok"
     assert parsed["findings"] == []
+
+
+def test_redacts_prefixed_python_string_literals() -> None:
+    text = (
+        'password = r"raw_secret_value_123"\n'
+        'api_key = b"bytes_secret_value_456"\n'
+        'auth_token = rb"rb_secret_value_789"\n'
+        'secret = f"fstring_secret_value_012"\n'
+    )
+
+    redacted = sast_wrapper.redact_snippet(text)
+
+    for leaked in (
+        "raw_secret_value_123",
+        "bytes_secret_value_456",
+        "rb_secret_value_789",
+        "fstring_secret_value_012",
+    ):
+        assert leaked not in redacted
