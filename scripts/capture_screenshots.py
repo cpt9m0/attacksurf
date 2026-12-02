@@ -7,6 +7,7 @@ Usage:
 import argparse
 import html as html_lib
 import mimetypes
+import os
 import re
 import sys
 import time
@@ -27,6 +28,7 @@ if str(REPO_ROOT) not in sys.path:
 from tests.conftest import make_session_user  # noqa: E402
 from tests.e2e.web.ui_fixtures import (  # noqa: E402
     FINDING_1_ID,
+    REPO_ID,
     ROOT_ID,
     SCAN_DONE_ID,
     SCAN_RUNNING_ID,
@@ -103,9 +105,13 @@ def build_screen_specs(
         client: FlaskClient = admin_client,
         *,
         export_warning: bool = False,
+        fetched_pack: bool = False,
+        clean_scan: bool = False,
     ) -> Callable[[FlaskClient], str]:
         def _render(_c: FlaskClient) -> str:
-            with patch_populated_ui(export_warning=export_warning):
+            with patch_populated_ui(
+                export_warning=export_warning, fetched_pack=fetched_pack, clean_scan=clean_scan
+            ):
                 resp = client.get(path)
                 if resp.status_code != HTTPStatus.OK:
                     raise RuntimeError(f"Expected 200 for {path}, got {resp.status_code}")
@@ -189,6 +195,27 @@ def build_screen_specs(
             _with_populated("/settings", member_client),
         ),
         ScreenSpec("20-error-500", "500 Error page", _render_500),
+        ScreenSpec("21-repositories", "Repositories (populated)", _with_populated("/repositories")),
+        ScreenSpec(
+            "22-repository-detail",
+            "Repository detail — findings by category",
+            _with_populated(f"/repositories/{REPO_ID}"),
+        ),
+        ScreenSpec(
+            "23-asset-detail-repo",
+            "Asset detail — code repository (link to the repository view)",
+            _with_populated(f"/assets/{REPO_ID}"),
+        ),
+        ScreenSpec(
+            "24-repository-detail-fetched-pack",
+            "Repository detail — fetched Git pack (rescan unavailable)",
+            _with_populated(f"/repositories/{REPO_ID}", fetched_pack=True),
+        ),
+        ScreenSpec(
+            "25-repository-detail-clean",
+            "Repository detail — clean secret scan",
+            _with_populated(f"/repositories/{REPO_ID}", clean_scan=True),
+        ),
     )
 
 
@@ -264,7 +291,10 @@ def capture_all(
         patch.object(auth_service, "load_session_user", lambda _s, uid: users.get(uid)),
         sync_playwright() as playwright,
     ):
-        browser = playwright.chromium.launch()
+        browser = playwright.chromium.launch(
+            # Containers without user namespaces need `--no-sandbox --disable-dev-shm-usage`.
+            args=os.environ.get("PLAYWRIGHT_CHROMIUM_ARGS", "").split()
+        )
 
         for spec in specs:
             current_html = spec.render(admin_client)

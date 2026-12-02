@@ -66,6 +66,8 @@ ROUTE_MATRIX: tuple[RouteSpec, ...] = (
     RouteSpec("ui.assets", "GET", "member", "collection"),
     RouteSpec("ui.asset_detail", "GET", "member", "asset"),
     RouteSpec("ui.ownership_card", "GET", "member", "asset"),
+    RouteSpec("ui.repositories", "GET", "member", "collection"),
+    RouteSpec("ui.repository_detail", "GET", "member", "repo"),
     RouteSpec("ui.scans", "GET", "member", "collection"),
     RouteSpec("ui.scan_detail", "GET", "member", "scan"),
     RouteSpec("ui.scan_progress", "GET", "member", "scan"),
@@ -83,6 +85,7 @@ ROUTE_MATRIX: tuple[RouteSpec, ...] = (
     RouteSpec("ui.add_repo_url", "POST", "member"),
     RouteSpec("ui.upload_repo", "POST", "member"),
     RouteSpec("ui.upload_binary", "POST", "member"),
+    RouteSpec("ui.rescan_repository", "POST", "member", "repo"),
     RouteSpec("ui.create_scan", "POST", "member", "scan_create"),
     RouteSpec("ui.cancel_scan", "POST", "member", "scan"),
     RouteSpec("ui.change_finding_status", "POST", "member", "finding"),
@@ -100,6 +103,8 @@ ROUTE_MATRIX: tuple[RouteSpec, ...] = (
     RouteSpec("api_v1.get_asset", "GET", "member", "asset"),
     RouteSpec("api_v1.list_asset_findings", "GET", "member", "asset"),
     RouteSpec("api_v1.list_asset_scans", "GET", "member", "asset"),
+    RouteSpec("api_v1.list_repositories", "GET", "member", "collection"),
+    RouteSpec("api_v1.get_repository", "GET", "member", "repo"),
     RouteSpec("api_v1.list_findings", "GET", "member", "collection"),
     RouteSpec("api_v1.get_finding", "GET", "member", "finding"),
     RouteSpec("api_v1.list_scans", "GET", "member", "collection"),
@@ -107,6 +112,7 @@ ROUTE_MATRIX: tuple[RouteSpec, ...] = (
     # API v1 POSTs
     RouteSpec("api_v1.add_asset", "POST", "member"),
     RouteSpec("api_v1.create_scan", "POST", "member", "scan_create"),
+    RouteSpec("api_v1.rescan_repository", "POST", "member", "repo"),
     RouteSpec("api_v1.change_finding_status", "POST", "member", "finding"),
     RouteSpec("api_v1.bulk_change_finding_status", "POST", "member", "finding_bulk"),
     RouteSpec("api_v1.archive_asset", "POST", "admin", "asset"),
@@ -121,6 +127,7 @@ class SeededOrg:
     sub_id: UUID
     scan_id: UUID
     finding_id: UUID
+    repo_id: UUID
 
 
 def _csrf(client: FlaskClient, path: str = "/assets") -> str:
@@ -159,6 +166,9 @@ def _seed_org(
         f"secret-sub.{domain}",
         source=AssetSource.DISCOVERED,
         parent_id=root.id,
+    )
+    repo = assets_service.record_asset(
+        session, org_id, AssetType.REPO, "upload/checkout-service", source=AssetSource.USER
     )
     scan = Scan(
         org_id=org_id,
@@ -204,6 +214,7 @@ def _seed_org(
         sub_id=sub.id,
         scan_id=scan.id,
         finding_id=finding.id,
+        repo_id=repo.id,
     )
 
 
@@ -223,6 +234,9 @@ def _url_for_spec(spec: RouteSpec, ids: SeededOrg) -> str:
         "ui.upload_binary": "/assets/upload-binary",
         "ui.asset_detail": f"/assets/{ids.root_id}",
         "ui.ownership_card": f"/assets/{ids.root_id}/ownership",
+        "ui.repositories": "/repositories",
+        "ui.repository_detail": f"/repositories/{ids.repo_id}",
+        "ui.rescan_repository": f"/repositories/{ids.repo_id}/rescan",
         "ui.archive_asset": f"/assets/{ids.root_id}/archive",
         "ui.update_schedule": f"/assets/{ids.root_id}/schedule",
         "ui.verify_asset": f"/assets/{ids.root_id}/verify",
@@ -251,6 +265,9 @@ def _url_for_spec(spec: RouteSpec, ids: SeededOrg) -> str:
         "api_v1.archive_asset": f"/api/v1/assets/{ids.root_id}/archive",
         "api_v1.list_asset_findings": f"/api/v1/assets/{ids.root_id}/findings",
         "api_v1.list_asset_scans": f"/api/v1/assets/{ids.root_id}/scans",
+        "api_v1.list_repositories": "/api/v1/repositories",
+        "api_v1.get_repository": f"/api/v1/repositories/{ids.repo_id}",
+        "api_v1.rescan_repository": f"/api/v1/repositories/{ids.repo_id}/rescan",
         "api_v1.list_findings": "/api/v1/findings",
         "api_v1.get_finding": f"/api/v1/findings/{ids.finding_id}",
         "api_v1.change_finding_status": f"/api/v1/findings/{ids.finding_id}/status",
