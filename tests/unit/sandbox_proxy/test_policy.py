@@ -332,8 +332,8 @@ def test_load_images_reads_digests_and_finds_the_osv_image(tmp_path: Path) -> No
 def test_the_committed_images_lock_only_allows_the_production_pins() -> None:
     path = ROOT / "sandbox-images.lock"
     pins = json.loads(path.read_text())
-    assert set(pins) == {"binary-native", "gitleaks", "trivy"}
-    assert load_images(path) == (frozenset(pins.values()), None)
+    assert set(pins) == {"binary-native", "gitleaks", "osv-scanner", "trivy"}
+    assert load_images(path) == (frozenset(pins.values()), pins["osv-scanner"])
 
 
 @pytest.mark.parametrize(
