@@ -150,6 +150,15 @@ def test_member_starts_a_scan_from_the_scans_page(member: FlaskClient, db_sessio
     assert "Scan started for example.com." in detail  # the flash survives the redirect
 
 
+def test_scan_progress_labels_a_queued_scan(member: FlaskClient) -> None:
+    location = _start(member, _add_domain(member, "example.com"))
+
+    for html in (_html(member, location), _html(member, f"{location}/progress", HTMX)):
+        progress = html.split('id="scan-progress"', 1)[1].split("</section>", 1)[0]
+        assert 'role="status">Queued…' in progress
+        assert 'role="status">Running…' not in progress
+
+
 def test_scan_progress_shows_source_suppression_count_and_limit_warning(
     member: FlaskClient, db_session: Session
 ) -> None:

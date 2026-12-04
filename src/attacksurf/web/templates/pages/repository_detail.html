@@ -22,8 +22,7 @@
   {%- if detail.running_scan_id or not detail.rescan_blocked_reason %}
   <div class="page-actions">
     {%- if detail.running_scan_id %}
-    <a class="btn btn-secondary" href="{{ url_for('ui.scan_detail', scan_id=detail.running_scan_id) }}">View
-      running scan</a>
+    <a class="btn btn-secondary" href="{{ url_for('ui.scan_detail', scan_id=detail.running_scan_id) }}">View scan progress</a>
     {%- else %}
     <form method="post" action="{{ url_for('ui.rescan_repository', repo_id=repo.id) }}">
       {{ csrf_field() }}
@@ -163,10 +162,10 @@
   {{ empty_state("Waiting for Git-pack analysis", "The fetch completed, but this Git pack cannot be
   analyzed yet. Upload an archive to get code findings today.") }}
   {%- elif repo.last_scan_status in ("queued", "running") %}
-  {{ empty_state("The first analysis hasn't finished yet", "Findings appear here when the scan completes.") }}
+  {{ empty_state("The analysis hasn't finished yet", "Findings appear here when the scan completes.") }}
   {%- elif repo.last_scan_status == "completed" %}
-  {{ empty_state("No code findings yet", "The secret scan completed and found no hardcoded secrets.
-  Rescan after changing the code.") }}
+  {%- set upload_hint = " Upload a new archive to check updated code." if is_upload else "" %}
+  {{ empty_state("No code findings yet", "The completed checks found no issues." ~ upload_hint) }}
   {%- else %}
   {{ empty_state("The last scan did not finish", "No findings were recorded because the analysis failed or was
   cancelled. Rescan the repository to try again.") }}

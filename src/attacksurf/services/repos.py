@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import IO, cast
+from typing import IO
 from uuid import UUID
 
 import structlog
@@ -31,7 +31,7 @@ from attacksurf.domain.git_fetch import (
     validate_git_ref,
 )
 from attacksurf.domain.ids import uuid7
-from attacksurf.domain.jobs import JobTask, PipelineQueue, TaskQueue, WorkflowQueue
+from attacksurf.domain.jobs import TaskQueue, WorkflowQueue
 from attacksurf.domain.scans import (
     ScanAlreadyActive,
     ScanError,
@@ -53,20 +53,21 @@ from attacksurf.services.uploads import (
     AnalysisRequest,
     AssetUpload,
     display_name,
+    enqueue_analysis_workflow,
     store_and_queue_analysis,
 )
 
 log = structlog.get_logger(__name__)
 
 CODE_SCAN_TASK = "analysis.code_scan"
-CODE_SCANNER = "code.secrets"
+CODE_SCANNERS = ("code.secrets", "code.config")
 REPO_FETCH_TASK = "fetch.repository"
 _CODE_SCAN = AnalysisRequest(
     ArtifactKind.REPO,
     CODE_PROFILE,
     CODE_SCAN_TASK,
     "repo.archive_uploaded",
-    scanner=CODE_SCANNER,
+    scanners=CODE_SCANNERS,
     pipeline=True,
 )
 _ACTIVE = (ScanStatus.QUEUED, ScanStatus.RUNNING)
@@ -309,31 +310,9 @@ def start_repo_rescan(
         target_id=str(scan_id),
         details={"asset_id": str(asset.id), "artifact_id": str(artifact.id)},
     )
-    if not callable(getattr(queue, "enqueue_workflow", None)):
-        session.rollback()
-        raise ScanNotQueued("The scan could not be queued. Try again in a moment.")
-    analysis_job = jobs.record_job(
-        session,
-        org_id=org_id,
-        scan_id=scan_id,
-        stage="analysis",
-        scanner=_CODE_SCAN.scanner,
-        asset_id=asset.id,
-    )
-    diff_job = jobs.record_job(session, org_id=org_id, scan_id=scan_id, stage="diff")
-    finalize_job = jobs.record_job(session, org_id=org_id, scan_id=scan_id, stage="finalize")
-    error_job = jobs.record_job(session, org_id=org_id, scan_id=scan_id, stage="failure")
     try:
-        jobs.enqueue_workflow(
-            session,
-            cast(PipelineQueue, queue),
-            (),
-            (
-                JobTask(CODE_SCAN_TASK, org_id, analysis_job.id),
-                JobTask("passive.diff", org_id, diff_job.id),
-                JobTask("passive.finalize", org_id, finalize_job.id),
-            ),
-            JobTask("passive.fail_scan", org_id, error_job.id),
+        enqueue_analysis_workflow(
+            session, queue, _CODE_SCAN, org_id=org_id, scan_id=scan_id, asset_id=asset.id
         )
     except Exception as exc:
         session.rollback()

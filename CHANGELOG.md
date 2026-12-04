@@ -14,6 +14,20 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   mounted it read-only into the proxy so its check sees the real host path.
 
 ### Fixed
+- Workflow scanning consumes multiline YAML flow `steps: [` collections, JSON-style flow mappings
+  with adjacent colons after quoted keys (e.g. `{"uses":"..."}`), and top-level JSON workflows,
+  and still consumes multiline quoted `run` scalars (`#95`, `#230`).
+- Dockerfile scanning keeps real quote-delimited heredocs (`COPY <<'EOF'`) while still ignoring
+  quoted shell text like `echo "<<EOF"`, detects JSON-form `ADD` remote URLs after leading
+  options such as `--chmod`, and skips `code.docker.add_remote_url` when `--checksum=` is present
+  (`#95`, `#230`).
+- Config scanning rejects archives that skip non-vendored Dockerfile/workflow/IaC candidates
+  (large/generated/minified) as `incomplete_coverage`—while excluding known non-IaC lockfiles
+  and non-Kubernetes JSON files—so finding lifecycle cannot treat a partial tree as full coverage
+  (`#95`, `#230`).
+- Archive upload validation returns keyboard focus to the file picker. Scan progress distinguishes
+  queued from running work and keeps keyboard focus on job links during polling. Repository status
+  copy now describes queued rescans accurately and tells users to upload updated code as a new archive.
 - Stray sandbox container cleanup after proxy restarts or launcher crashes (`#213`): persisted
   proxy-created container IDs and `attacksurf-<32-hex>` pending names to
   `SANDBOX_PROXY_STATE_PATH` (`sandbox_proxy/state.py`, `sandbox-proxy-state` Compose volume
@@ -23,6 +37,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   verified with unit and real-container `sandbox_runtime` tests.
 
 ### Added
+- Repository configuration scanning (`#95`): archive uploads and rescans now check supported
+  GitHub Actions, Dockerfile, Terraform and Kubernetes configurations after secret scanning.
+  Findings appear in the repository's CI/CD and infrastructure category. The production sandbox
+  pins the Trivy image by digest, and a result over the finding cap fails the scan instead of
+  treating unseen findings as fixed.
 - Production archive and binary analysis (`#215`): added isolated launcher and Docker proxy
   services, gVisor-only execution, and digest-pinned analyzer images verified in CI. Production
   artifact retention also sweeps stale staged plaintext left by interrupted analysis runs.
@@ -46,9 +65,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   source-suppression marker (`.gitleaksignore`), so an ignored match is never shown as a live
   secret, and say when the scanner's own occurrence cap hid further locations. Tenant
   isolation, route-security matrix, Playwright layout and screenshot coverage included. The
-  clean-scan empty state names only the secret scanner that runs today, never dependency,
-  code-pattern or CI/CD checks that have not run. On phones the nav row now starts at the current
-  page's item, so the new sixth tab is never hidden.
+  clean-scan empty state refers only to completed checks. On phones the nav row starts at the
+  current page's item, so the new sixth tab is never hidden.
 - Codebase hardcoded secret scanning (`#212`): added repo-root sandbox image builds with allow-list
   `Dockerfile.dockerignore` files and local `.sandbox/images.lock` support, the stdlib-only
   `sandbox_tools/secrets.py` wrapper, the digest/SHA-256-pinned `gitleaks` analyzer image (v8.30.1,

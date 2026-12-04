@@ -29,7 +29,8 @@ done
 # The PR build cannot push to GHCR. Use exactly the same local analyzer Dockerfiles; the
 # analyzer-lock check separately compares the real multi-arch output to the committed pins.
 jq -n --arg gitleaks "$SANDBOX_GITLEAKS_IMAGE" --arg native "$SANDBOX_BINARY_NATIVE_IMAGE" \
-  '{gitleaks: $gitleaks, "binary-native": $native}' > "$work/lock.json"
+  --arg trivy "$SANDBOX_TRIVY_IMAGE" \
+  '{gitleaks: $gitleaks, "binary-native": $native, trivy: $trivy}' > "$work/lock.json"
 cat > "$work/override.yaml" <<EOF
 services:
   sandbox-proxy:

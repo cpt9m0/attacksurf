@@ -2,28 +2,26 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-02 · **Branch:** `215-prod-sandbox` · **Issue:** #215
+**Updated:** 2026-12-04 · **Branch:** `95-ci-iac` · **Issue:** #95
 
 ## Status
-PR #227 enables the production archive and binary analysis sandbox. The #97 Repositories UI
-is already on `main`. Production rollout still requires the pinned images and host prerequisites.
+PR #230 (#95) adds CI/CD, Dockerfile, and IaC config scanning, addresses the final two Codex findings (non-IaC exclusion in `incomplete_coverage` and adjacent colons after quoted flow-mapping keys), and refreshes `sandbox-images.lock` to match the final `sandbox_tools` tree.
 
 ## Last task
-- Merged the current `main` into the PR branch, retaining the production staging sweep on the
-  passive worker so it can remove stale plaintext after interrupted analysis.
-- Refreshed the Gitleaks image pin after #217 and #96 changed the analyzer inputs; the native
-  analyzer is unchanged. The `analyzer-lock` job verifies both image digests.
+- Excluded known non-IaC lockfiles/tooling manifests and non-Kubernetes JSON files from `incomplete_coverage` rejection in `sandbox_tools/config.py`.
+- Supported adjacent colons after quoted keys in YAML flow mappings (plus top-level JSON workflows and multiline flow comments/escapes) in `sandbox_tools/ci_checks.py`.
+- Refreshed `gitleaks` and `trivy` digests in `sandbox-images.lock` from CI `analyzer-lock` output and resolved the two open Codex review threads.
 
 ## Next step
-Confirm that Codex and required CI checks pass on the exact PR head before merging #227. After
-merge, follow `docs/deployment.md` for the first production rollout.
+Confirm CI green and a clean hosted Codex review on the final PR #230 head, then squash-merge to `main` and move on to the next roadmap issue (#90 / #216).
 
 ## Open threads
-- The first deploy needs registered `runsc`, an owned staging root, and access to the published
-  GHCR analyzer packages. The deploy script leaves the previous release up if image pulls fail.
-- Pack-aware analysis remains #216; fetched Git packs cannot be rescanned by the archive analyzer.
+- First production rollout needs `runsc`, an owned staging root, and pull access to the GHCR
+  packages, including Trivy. See `docs/deployment.md`.
+- Fetched Git packs still can't be analyzed or rescanned until #216.
 
 ## Notes for the next agent
-- Use `SCALE_BUDGET_SECONDS=180` for the full suite on this 2-core dev machine. For DB tests outside
-  `make test`, point `TEST_DATABASE_URL` at a `*_test` database (`docs/development.md`).
-- Chromium runs here with `PLAYWRIGHT_CHROMIUM_ARGS="--no-sandbox --disable-dev-shm-usage"`.
+- GitHub write/`gh` for this repo is on `ubuntu@lili` (`100.107.90.84`); put
+  `/home/ubuntu/.local/bin` on PATH before remote pre-commit/pre-push hooks (`uv`).
+- Lili has no local Postgres for pre-push; publish via a fresh temp clone + `gh` credentials
+  after focused tests pass on the authoring host.

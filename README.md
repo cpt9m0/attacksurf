@@ -47,8 +47,9 @@ own key) **triages, prioritizes, and explains** them in plain language with fix 
 - **DNS hygiene**: DNSSEC, nameserver and MX configuration, CAA, zone transfer (AXFR) exposure
 - **Domain expiry** monitoring via RDAP
 - **Codebase upload**: upload a source archive; it is stored encrypted and scanned in a
-  networkless sandbox for hardcoded secrets with redacted evidence and for static endpoint
-  references; matches named in `.gitleaksignore` stay visible as suppressed, with a count on the
+  networkless sandbox for hardcoded secrets, static endpoint references, and supported GitHub
+  Actions, Dockerfile, Terraform and Kubernetes misconfigurations. Secret evidence is redacted;
+  matches named in `.gitleaksignore` stay visible as suppressed, with a count on the
   scan (`#212`, `#217`), and only references covered by your verified domains are linked as scan
   targets (`#96`). Self-hosted production deploys run the same sandbox — prepare the host first
   ([docs](docs/deployment.md#analysis-sandbox)).

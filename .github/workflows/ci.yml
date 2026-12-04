@@ -127,6 +127,8 @@ jobs:
           echo "SANDBOX_BINARY_NATIVE_IMAGE=${built_native#binary-native }" >> "$GITHUB_ENV"
           built_gitleaks=$(scripts/build-sandbox-images.sh gitleaks)
           echo "SANDBOX_GITLEAKS_IMAGE=${built_gitleaks#gitleaks }" >> "$GITHUB_ENV"
+          built_trivy=$(scripts/build-sandbox-images.sh trivy)
+          echo "SANDBOX_TRIVY_IMAGE=${built_trivy#trivy }" >> "$GITHUB_ENV"
       # Only meaningful while runsc is missing, so it runs before the install.
       - name: Production refuses to start without runsc
         env:
@@ -145,7 +147,7 @@ jobs:
         env:
           SANDBOX_EXPECT_RUNTIME: runsc
         run: make sandbox-test
-      - name: Production Compose starts isolated and persists a redacted finding
+      - name: Production Compose starts isolated and completes both archive checks
         run: bash tests/e2e/production_sandbox_smoke.sh
       - name: Show containers and Docker logs on failure
         if: failure()

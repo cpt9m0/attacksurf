@@ -14,7 +14,7 @@ in this catalog (`src/attacksurf/domain/rules/`).
 | `web_active` | UI, API, CLI | `web.probe` | `web.components`, `web.tls`, `web.headers`, `web.cors`, `web.exposures`, `web.wordpress` | `1000` assets / root |
 | `dns_scheduled` | Scheduled rescans only (internal) | — | `dns.resolve`, `dns.email`, `dns.dnssec` | `1000` assets / root |
 | `binary_static` | Binary upload (`POST /assets/upload-binary`, internal) | — | `binary.native` | — |
-| `code` | Codebase upload (`POST /assets/upload`, internal) | — | `code.secrets` | — |
+| `code` | Codebase upload (`POST /assets/upload`, internal) | — | `code.secrets`, `code.config` | — |
 
 > [!NOTE]
 > `dns_scheduled` is absent from user-selectable `PROFILES` so scheduled rescans run read-only DNS
@@ -52,10 +52,11 @@ job status when active scans are disabled or the target is unverified.
 | `web.wordpress` | `url` | **Yes** (`TARGET`) | 60 s | `TARGET` HTTP (`GET` on fixed 6-path WP allowlist + 1 soft-404 baseline, `follow_redirects=False`, allowed web ports), 16 DNS lookups | Runs only when `web.probe` detects WordPress: matches core (`/feed/` / generator) and passive `?ver=` plugins/themes against local NVD intel, and checks XML-RPC, REST user enumeration (count only), `/wp-content/debug.log` (structural metadata only), and `/wp-content/uploads/` indexing. |
 | `binary.native` | `binary` | No | 180 s | Networkless sandbox analyzer `binary-native` (120 s wall time, no HTTP/DNS/TLS/RDAP grants) | Runs LIEF and signature extraction statically inside the isolated sandbox to extract ELF, PE, and Mach-O (incl. universal/fat) metadata, linked libraries, exploit mitigations (PIE, NX/DEP, RELRO, stack canary, FORTIFY_SOURCE, RPATH/RUNPATH, ASLR/HIGHENTROPYVA, CFG, signatures, Hardened Runtime, `get-task-allow`), and third-party components (`embedded_string`/`soname`/`import`) matched against local #74 CVE/KEV/EPSS intel. |
 | `code.secrets` | `repo` | No | 240 s | Networkless sandbox analyzer `gitleaks` (180 s wall time, no HTTP/DNS/TLS/RDAP grants) | Safely unpacks an uploaded archive inside the isolated sandbox, runs `gitleaks dir` with the image's fixed config and empty ignore file, drops raw secrets in the sandbox, keys SHA-256 digests with per-org HMAC, and groups redacted previews/locations into deduped findings. Matches named in the repository’s `.gitleaksignore` remain visible with a reason; `secrets_scan` reports their count. |
+| `code.config` | `repo` | No | 240 s | Networkless sandbox analyzer `trivy` (180 s wall time, no HTTP/DNS/TLS/RDAP grants) | Safely unpacks an uploaded archive inside the isolated sandbox, skips vendored files, runs pure-Python GitHub Actions (`code.ci.*`) and Dockerfile (`code.docker.*`) checks plus offline pinned `trivy config` for Terraform and Kubernetes (`code.iac.*`), ignores repository `.trivyignore`, redacts `ENV`/`ARG` secrets (never emitting raw values), and rejects both capped results (`too_many_findings`) and non-vendored skips of Dockerfile/workflow/IaC candidates (`incomplete_coverage`) so finding lifecycle cannot treat a partial tree as full coverage. |
 
 ---
 
-## Detection Rules (78)
+## Detection Rules (89)
 
 ### DNS Records (`dns.resolve`)
 
@@ -209,6 +210,22 @@ names, and cloud endpoints such as Azure Blob hosts. Only origins are kept, not 
 queries, fragments or credentials. The internal-host finding is one per repo, showing up to 20
 internal hosts from configuration. Up to 50 unlinked references remain informational metadata;
 only references covered by the org's live DNS proofs become graph links and discovered targets.
+
+### CI/CD, Dockerfile & IaC Misconfigurations (`code.config`)
+
+| Rule ID | Default severity | Title | References |
+|---|---|---|---|
+| `code.ci.pull_request_target_checkout` | `high` | GitHub Actions workflow checks out pull request head under pull_request_target | [Preventing pwn requests](https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/) |
+| `code.ci.script_injection` | `high` | Untrusted GitHub event expression interpolated into workflow run script | [GitHub Actions script injections](https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions#understanding-the-risk-of-script-injections) |
+| `code.ci.unpinned_action` | `medium` | Third-party GitHub Action is not pinned to a full commit SHA | [Using third-party actions](https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions#using-third-party-actions) |
+| `code.ci.excessive_permissions` | `medium` | GitHub Actions workflow grants write-all or omits permissions | [GITHUB_TOKEN permissions](https://docs.github.com/en/actions/security-for-github-actions/security-guides/automatic-token-authentication#modifying-the-permissions-for-the-github_token) |
+| `code.docker.root_user` | `medium` | Dockerfile runs container as root without a non-root USER | [Dockerfile USER best practices](https://docs.docker.com/build/building/best-practices/#user) |
+| `code.docker.add_remote_url` | `medium` | Dockerfile uses ADD with a remote URL | [Dockerfile ADD or COPY](https://docs.docker.com/build/building/best-practices/#add-or-copy) |
+| `code.docker.secret_in_env` | `high` | Dockerfile embeds a secret or credential in ENV or ARG | [Docker build secrets](https://docs.docker.com/build/building/secrets/) |
+| `code.docker.latest_tag` | `low` | Dockerfile base image uses :latest or an unpinned tag | [Dockerfile FROM best practices](https://docs.docker.com/build/building/best-practices/#from) |
+| `code.iac.public_bucket` | `high` | Cloud storage bucket allows public access | [Amazon S3 Block Public Access](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html) |
+| `code.iac.open_ingress` | `high` | Infrastructure firewall or security group allows unrestricted 0.0.0.0/0 ingress | [CWE-284](https://cwe.mitre.org/data/definitions/284.html) |
+| `code.iac.privileged_pod` | `high` | Kubernetes workload runs a privileged container | [Kubernetes Pod Security Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/#baseline) |
 
 ---
 

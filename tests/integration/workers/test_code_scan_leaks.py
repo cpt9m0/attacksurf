@@ -20,6 +20,7 @@ from attacksurf.infra.crypto import HmacSecretHasher
 from attacksurf.infra.db.models import Evidence, Finding, Job, Org, Scan, User
 from attacksurf.infra.queue import queue_for
 from attacksurf.infra.scope_guard import ScopeGuard, UnverifiedOwnership
+from attacksurf.scanners.code import config as _code_config  # noqa: F401
 from attacksurf.scanners.code import secrets as _code_secrets  # noqa: F401
 from attacksurf.scanners.registry import registry
 from attacksurf.services import (
@@ -50,12 +51,33 @@ def _runtime_aws_key() -> str:
     return "AKIA" + "".join(secrets.choice(_ALPHABET) for _ in range(16))
 
 
+_CLEAN_CONFIG = json.dumps(
+    {
+        "version": 1,
+        "status": "ok",
+        "extraction": {
+            "format": "zip",
+            "files": 1,
+            "total_bytes": 64,
+            "skipped": 0,
+            "skipped_sample": [],
+        },
+        "findings": [],
+        "skipped_files": {"vendored": 0, "generated": 0, "minified": 0, "large": 0},
+        "findings_truncated": False,
+        "capped_rules": [],
+    }
+).encode("utf-8")
+
+
 class _FakeSandbox:
     def __init__(self, stdout: bytes) -> None:
         self._stdout = stdout
 
     def run(self, analyzer: str, artifact_id: UUID) -> SandboxResult:
-        del analyzer, artifact_id
+        del artifact_id
+        if analyzer == "trivy":
+            return SandboxResult(exit_code=0, stdout=_CLEAN_CONFIG)
         return SandboxResult(exit_code=0, stdout=self._stdout)
 
 
@@ -130,22 +152,22 @@ def _run_full_scan(
         source=io.BytesIO(ZIP),
         actor_id=None,
     )
-    jobs_by_stage = {
-        row.stage: row
-        for row in session.scalars(select(Job).where(Job.scan_id == upload.scan_id)).all()
-    }
+    all_jobs = session.scalars(select(Job).where(Job.scan_id == upload.scan_id)).all()
+    analysis_jobs = [row for row in all_jobs if row.stage == "analysis"]
+    jobs_by_stage = {row.stage: row for row in all_jobs if row.stage != "analysis"}
     events = _RecordingEvents()
-    code_scans.run_code_scan(
-        session,
-        org_id,
-        jobs_by_stage["analysis"].id,
-        store=store,
-        policy=POLICY,
-        registry=registry,
-        gate=_gate(stdout),
-        events=events,
-        retry_allowed=True,
-    )
+    for job in analysis_jobs:
+        code_scans.run_code_scan(
+            session,
+            org_id,
+            job.id,
+            store=store,
+            policy=POLICY,
+            registry=registry,
+            gate=_gate(stdout),
+            events=events,
+            retry_allowed=True,
+        )
     scan_diff.diff_scan(session, org_id, jobs_by_stage["diff"].id, events)
     jobs.mark_job_completed(session, org_id, jobs_by_stage["diff"].id)
     scans.finalize_scan(session, FakeQueue(session), org_id, jobs_by_stage["finalize"].id, events)
