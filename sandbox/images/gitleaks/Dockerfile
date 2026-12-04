@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Sandbox analyzer for hardcoded secrets using gitleaks (ADR 0016, ADR 0018, ADR 0035, #212).
 # Same digest-pinned base as the root Dockerfile; Dependabot watches both.
 
@@ -6,8 +6,8 @@ FROM python:3.15-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87
 LABEL org.opencontainers.image.title="attacksurf gitleaks analyzer" \
       org.opencontainers.image.description="Networkless gitleaks secret scanner for uploaded codebases."
 
+ARG TARGETARCH
 ARG GITLEAKS_VERSION=8.30.1
-ARG GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -15,11 +15,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN python -c "\
 import hashlib, pathlib, tarfile, urllib.request; \
-url = 'https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz'; \
+arch, expected = { \
+    'amd64': ('x64', '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'), \
+    'arm64': ('arm64', 'e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080'), \
+}['${TARGETARCH}']; \
+url = 'https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_' + arch + '.tar.gz'; \
 tgz = pathlib.Path('/tmp/gitleaks.tar.gz'); \
 urllib.request.urlretrieve(url, tgz); \
 digest = hashlib.sha256(tgz.read_bytes()).hexdigest(); \
-assert digest == '${GITLEAKS_SHA256}', f'sha256 mismatch: {digest}'; \
+assert digest == expected, f'sha256 mismatch: {digest}'; \
 tarfile.open(tgz, 'r:gz').extract('gitleaks', '/usr/local/bin', filter='data'); \
 tgz.unlink()" && \
     chmod 0755 /usr/local/bin/gitleaks && \

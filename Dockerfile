@@ -49,7 +49,7 @@ COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-editable \
  && useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin app \
- && install -d -m 700 -o app -g app /var/lib/attacksurf/artifact-store \
+ && install -d -m 700 -o app -g app /var/lib/attacksurf/artifact-store /var/lib/attacksurf/sandbox-proxy \
  && install -d -m 755 -o app -g app /var/lib/attacksurf/osv
 USER app
 EXPOSE 5000

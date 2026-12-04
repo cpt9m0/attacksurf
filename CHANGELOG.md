@@ -23,6 +23,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   verified with unit and real-container `sandbox_runtime` tests.
 
 ### Added
+- Codebase dependency vulnerability scanning (`#93`): added the sandboxed `osv-scanner` analyzer
+  image (v2.7.1, Apache-2.0, documented in `NOTICE`), stdlib-only `sandbox_tools/deps.py` wrapper
+  with trusted empty OSV config override, daily `passive.osv_sync` offline snapshot sync to the
+  `attacksurf_osv` volume (with cross-process lock and initial production deploy seeding in
+  `scripts/deploy.sh`), `code.deps` scanner plugin and `code.deps.vulnerable` rule enriched with
+  KEV/EPSS metadata, multi-scanner `code` upload/rescan pipelines (`code.secrets` + `code.deps`),
+  and path-only dependency manifest locations in the Repositories UI.
+- Production archive and binary analysis (`#215`): added isolated launcher and Docker proxy
+  services, gVisor-only execution, and digest-pinned analyzer images verified in CI. Production
+  artifact retention also sweeps stale staged plaintext left by interrupted analysis runs.
 - ADR 0037 (`#98`): decided how code- and binary-derived content may reach LLM providers — a
   per-org `ai_code_snippets` opt-in (default off, admin-only, audited), snippet caps (≤10 lines /
   2,000 chars each, ≤5 per finding, ≤40,000 chars per call), a mandatory `ai/redaction.py` pass
@@ -31,6 +41,21 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   contract, and the `llm_usage` counters + `ai.code_snippets_sent` audit row that record what was
   sent without storing content. Updated "Data sent to LLM providers" in `docs/security.md` and the
   AI layer in `docs/architecture.md`.
+- Repositories UI (`#97`): a `Repositories` nav page listing every `repo` asset with its source
+  (upload / GitHub / cloned URL), last scanned snapshot or commit, languages and open findings by
+  category, plus a repo detail page that shows ownership state, the last analysis manifest, the
+  findings grouped as secrets / vulnerable dependencies / code patterns / CI/CD & infrastructure
+  with `path:line` occurrences linked to the forge blob at the scanned commit (`github.com`,
+  `gitlab.com`), and a `Rescan` action that re-queues `analysis.code_scan` for the stored snapshot
+  (`services.repo_views`, `services.repos.start_repo_rescan`, `/api/v1/repositories*`). A repository
+  fetched as an opaque Git pack is refused with a reason instead of queueing a scan the archive
+  analyzer cannot read, until pack-aware analysis lands (`#216`); finding cards keep their
+  source-suppression marker (`.gitleaksignore`), so an ignored match is never shown as a live
+  secret, and say when the scanner's own occurrence cap hid further locations. Tenant
+  isolation, route-security matrix, Playwright layout and screenshot coverage included. The
+  clean-scan empty state names only the secret scanner that runs today, never dependency,
+  code-pattern or CI/CD checks that have not run. On phones the nav row now starts at the current
+  page's item, so the new sixth tab is never hidden.
 - Codebase hardcoded secret scanning (`#212`): added repo-root sandbox image builds with allow-list
   `Dockerfile.dockerignore` files and local `.sandbox/images.lock` support, the stdlib-only
   `sandbox_tools/secrets.py` wrapper, the digest/SHA-256-pinned `gitleaks` analyzer image (v8.30.1,

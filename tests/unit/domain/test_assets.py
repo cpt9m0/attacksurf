@@ -4,6 +4,7 @@ from attacksurf.domain.assets import (
     MAX_URL_LENGTH,
     AssetType,
     InvalidAssetValue,
+    is_fetched_repository,
     normalize_asset_value,
     normalize_hostname,
     normalize_ip,
@@ -247,3 +248,21 @@ def test_upload_repo_value_is_a_bounded_slug_of_the_file_name(filename: str, exp
 
     assert value == expected
     assert normalize_asset_value(AssetType.REPO, value) == value
+
+
+@pytest.mark.parametrize(
+    ("details", "expected"),
+    [
+        (None, False),
+        ({}, False),
+        ({"upload": {"filename": "checkout.tar.gz"}}, False),
+        ({"repo": {"source": "url", "host": "github.com"}}, False),
+        ({"repo": "github.com/acme/app"}, False),
+        ({"repo": {"source": "url", "commit_sha": ""}}, False),
+        ({"repo": {"commit_sha": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b"}}, True),
+    ],
+)
+def test_is_fetched_repository_reads_the_recorded_commit(
+    details: dict[str, object] | None, expected: bool
+) -> None:
+    assert is_fetched_repository(details) is expected
