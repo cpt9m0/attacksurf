@@ -14,8 +14,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   mounted it read-only into the proxy so its check sees the real host path.
 
 ### Fixed
-- Dockerfile scanning no longer treats quoted shell text like `echo "<<EOF"` as a heredoc, so later
-  `USER` instructions cannot be skipped (`#95`, `#230`).
+- Dockerfile scanning keeps real quote-delimited heredocs (`COPY <<'EOF'`) while still ignoring
+  quoted shell text like `echo "<<EOF"`, and detects JSON-form `ADD` remote URLs after leading
+  options such as `--chmod` (`#95`, `#230`).
+- Workflow scanning consumes multiline single-/double-quoted `run` scalars through their closing
+  quote so script-injection findings cannot hide behind YAML quoting (`#95`, `#230`).
 - Archive upload validation returns keyboard focus to the file picker. Scan progress distinguishes
   queued from running work and keeps keyboard focus on job links during polling. Repository status
   copy now describes queued rescans accurately and tells users to upload updated code as a new archive.

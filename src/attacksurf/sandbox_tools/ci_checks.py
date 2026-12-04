@@ -178,6 +178,32 @@ def _find_mapping_colon(text: str) -> int:
     return -1
 
 
+def _quoted_scalar_is_closed(text: str) -> bool:
+    """True when `text` starts with a quote and that opening quote is closed."""
+    if not text or text[0] not in {"'", '"'}:
+        return False
+    quote = text[0]
+    i = 1
+    length = len(text)
+    while i < length:
+        ch = text[i]
+        if quote == "'":
+            if ch == "'":
+                if i + 1 < length and text[i + 1] == "'":
+                    i += 2
+                    continue
+                return True
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < length:
+            i += 2
+            continue
+        if ch == '"':
+            return True
+        i += 1
+    return False
+
+
 def _parse_flow_or_scalar(raw: str, line: int) -> _Node:
     cleaned = _strip_inline_comment(raw).strip()
     if not cleaned:
@@ -359,13 +385,35 @@ class _YamlParser:
             parts.pop()
         return _Node("\n".join(parts), key_line)
 
+    def _parse_quoted_scalar(self, rest: str, key_line: int, key_indent: int) -> _Node:
+        """Consume a single-/double-quoted scalar through its closing quote.
+
+        Workflows sometimes split a quoted `run` script across more-indented lines. Parsing
+        only the opening line leaves the continuation unconsumed (and invisible to step
+        checks), so the same unsafe expression could evade detection based on YAML quoting.
+        """
+        parts = [rest]
+        while not _quoted_scalar_is_closed("\n".join(parts)):
+            if self._pos >= len(self._lines):
+                break
+            raw = self._lines[self._pos]
+            stripped = raw.strip()
+            if stripped and self._indent(raw) <= key_indent:
+                break
+            parts.append(stripped)
+            self._pos += 1
+        joined = "\n".join(parts)
+        return _Node(_unquote(_strip_inline_comment(joined).strip()), key_line)
+
     def _parse_inline_value(self, rest: str, key_line: int, key_indent: int) -> _Node | None:
         block_match = _BLOCK_SCALAR_RE.fullmatch(rest)
         if block_match:
             return self._parse_block_scalar(key_line, key_indent, block_match.group(1))
         if rest.startswith("#"):
             return None
-        if rest.startswith(("'", '"', "[", "{")):
+        if rest.startswith(("'", '"')):
+            return self._parse_quoted_scalar(rest, key_line, key_indent)
+        if rest.startswith(("[", "{")):
             return _parse_flow_or_scalar(rest, key_line)
         return self._parse_plain_scalar(rest, key_line, key_indent)
 

@@ -159,6 +159,32 @@ USER root
     assert [f["rule"] for f in findings] == ["code.docker.root_user"]
 
 
+def test_quoted_heredoc_delimiter_still_skips_body() -> None:
+    text = f"""
+FROM {PINNED_BASE}
+COPY <<'EOF' /tmp/example.txt
+USER nobody
+EOF
+"""
+    findings = scan_dockerfile("Dockerfile", text)
+
+    # A quoted delimiter is still a real Dockerfile heredoc: body lines must not change the
+    # effective user, so a final stage without USER remains root.
+    assert [f["rule"] for f in findings] == ["code.docker.root_user"]
+
+
+def test_add_remote_url_json_form_with_leading_options() -> None:
+    text = f"""
+FROM {PINNED_BASE}
+ADD --chmod=0644 ["https://example.com/app.tar.gz", "/opt/"]
+USER 65532:65532
+"""
+    findings = scan_dockerfile("Dockerfile", text)
+
+    assert [f["rule"] for f in findings] == ["code.docker.add_remote_url"]
+    assert findings[0]["meta"]["url"] == "https://example.com/app.tar.gz"
+
+
 def test_root_user_via_arg_or_env_substitution_is_flagged() -> None:
     arg_text = f"""
 FROM {PINNED_BASE}

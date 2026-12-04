@@ -22,8 +22,12 @@ _MIN_PAIR_TOKENS = 2
 _MIN_FROM_ALIAS_TOKENS = 3
 
 _ESCAPE_DIRECTIVE_RE = re.compile(r"^#\s*escape\s*=\s*([\\`])\s*$", re.IGNORECASE)
-_HEREDOC_RE = re.compile(r"<<-?[\"']?([A-Za-z_][A-Za-z0-9_]*)[\"']?")
+# Match <<-? outside quotes; optional quotes around the delimiter word are part of the operator.
+_HEREDOC_RE = re.compile(
+    r"<<-?(?:\"([A-Za-z_][A-Za-z0-9_]*)\"|'([A-Za-z_][A-Za-z0-9_]*)'|([A-Za-z_][A-Za-z0-9_]*))"
+)
 _HEREDOC_KEYWORDS = frozenset({"RUN", "COPY", "ADD"})
+_ADD_OPTION_RE = re.compile(r"^--[A-Za-z][\w]*(?:=(?:\"[^\"]*\"|'[^']*'|\S+))?\s+")
 _DIGEST_RE = re.compile(r"@sha256:[0-9a-fA-F]{64}$")
 _VAR_REF_ONLY_RE = re.compile(r"^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})$")
 _REMOTE_URL_RE = re.compile(r"^(?:https?|ftp|git)://|^git@", re.IGNORECASE)
@@ -117,39 +121,42 @@ def _truncate(text: str, limit: int) -> str:
     return text[: limit - 1] + "…"
 
 
-def _mask_quoted_regions(text: str) -> str:
-    """Replace single- and double-quoted spans with spaces so regexes ignore them."""
-    chars = list(text)
+def _heredoc_delimiters(args: str) -> list[str]:
+    """Return Dockerfile heredoc delimiters that appear outside quoted shell strings.
+
+    Quoted delimiter words (`<<'EOF'` / `<<"EOF"`) are still real heredocs. A `<<` sequence
+    that sits inside a shell string (e.g. `echo "<<EOF"`) is not.
+    """
+    delimiters: list[str] = []
     i = 0
-    while i < len(chars):
-        ch = chars[i]
+    length = len(args)
+    while i < length:
+        ch = args[i]
         if ch == "'":
-            chars[i] = " "
             i += 1
-            while i < len(chars) and text[i] != "'":
-                chars[i] = " "
+            while i < length and args[i] != "'":
                 i += 1
-            if i < len(chars):
-                chars[i] = " "
-                i += 1
+            i += 1 if i < length else 0
             continue
         if ch == '"':
-            chars[i] = " "
             i += 1
-            while i < len(chars):
-                if text[i] == "\\" and i + 1 < len(chars):
-                    chars[i] = " "
-                    chars[i + 1] = " "
+            while i < length:
+                if args[i] == "\\" and i + 1 < length:
                     i += 2
                     continue
-                end = text[i] == '"'
-                chars[i] = " "
+                end = args[i] == '"'
                 i += 1
                 if end:
                     break
             continue
+        match = _HEREDOC_RE.match(args, i)
+        if match:
+            delimiter = match.group(1) or match.group(2) or match.group(3)
+            delimiters.append(delimiter)
+            i = match.end()
+            continue
         i += 1
-    return "".join(chars)
+    return delimiters
 
 
 def _skip_heredoc_bodies(keyword: str, args: str, lines: list[str], pos: int) -> int:
@@ -161,8 +168,7 @@ def _skip_heredoc_bodies(keyword: str, args: str, lines: list[str], pos: int) ->
     """
     if keyword not in _HEREDOC_KEYWORDS:
         return pos
-    for match in _HEREDOC_RE.finditer(_mask_quoted_regions(args)):
-        delimiter = match.group(1)
+    for delimiter in _heredoc_delimiters(args):
         while pos < len(lines):
             line = lines[pos]
             pos += 1
@@ -245,8 +251,18 @@ def _tokenize(args: str) -> list[str]:
         return args.split()
 
 
+def _strip_leading_add_options(args: str) -> str:
+    """Remove leading ADD options so JSON-form args are recognized after `--chmod=…`."""
+    trimmed = args.lstrip()
+    while True:
+        match = _ADD_OPTION_RE.match(trimmed)
+        if match is None:
+            return trimmed
+        trimmed = trimmed[match.end() :]
+
+
 def _parse_add_sources(args: str) -> list[str]:
-    trimmed = args.strip()
+    trimmed = _strip_leading_add_options(args.strip())
     if trimmed.startswith("["):
         try:
             parsed = json.loads(trimmed)
