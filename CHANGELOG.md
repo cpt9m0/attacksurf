@@ -14,6 +14,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   mounted it read-only into the proxy so its check sees the real host path.
 
 ### Fixed
+- Archive upload validation returns keyboard focus to the file picker. Scan progress distinguishes
+  queued from running work and keeps keyboard focus on job links during polling. Repository status
+  copy now describes queued rescans accurately and tells users to upload updated code as a new archive.
 - Stray sandbox container cleanup after proxy restarts or launcher crashes (`#213`): persisted
   proxy-created container IDs and `attacksurf-<32-hex>` pending names to
   `SANDBOX_PROXY_STATE_PATH` (`sandbox_proxy/state.py`, `sandbox-proxy-state` Compose volume

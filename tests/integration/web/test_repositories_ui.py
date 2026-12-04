@@ -219,8 +219,8 @@ def test_detail_page_groups_code_findings_with_file_locations(
         (ScanStatus.COMPLETED, "No code findings yet"),
         (ScanStatus.FAILED, "The last scan did not finish"),
         (ScanStatus.CANCELLED, "The last scan did not finish"),
-        (ScanStatus.QUEUED, "The first analysis hasn&#39;t finished yet"),
-        (ScanStatus.RUNNING, "The first analysis hasn&#39;t finished yet"),
+        (ScanStatus.QUEUED, "The analysis hasn&#39;t finished yet"),
+        (ScanStatus.RUNNING, "The analysis hasn&#39;t finished yet"),
     ],
 )
 def test_detail_page_empty_state_only_claims_a_clean_scan_after_a_completed_one(
@@ -242,6 +242,37 @@ def test_detail_page_empty_state_only_claims_a_clean_scan_after_a_completed_one(
         assert "CI/CD" not in html
     else:
         assert "No code findings yet" not in html
+
+
+def test_queued_repository_rescan_links_to_progress_not_a_running_scan(
+    db_app: Flask, db_session: Session
+) -> None:
+    client = signup(db_app, "alice@example.com")
+    org = _org_of(db_session, "alice@example.com")
+    repo = _repo(db_session, org)
+    _artifact(db_session, org, repo)
+    _scan(db_session, org, repo)
+    scan = _scan(db_session, org, repo, status=ScanStatus.QUEUED)
+    repo_id, scan_id = repo.id, scan.id
+
+    html = client.get(f"/repositories/{repo_id}").get_data(as_text=True)
+
+    assert re.search(rf'href="/scans/{scan_id}">\s*View scan progress\s*</a>', html)
+
+
+def test_clean_archive_guides_users_to_upload_updated_code(
+    db_app: Flask, db_session: Session
+) -> None:
+    client = signup(db_app, "alice@example.com")
+    org = _org_of(db_session, "alice@example.com")
+    repo = _repo(db_session, org, details={"upload": {"filename": "checkout.zip"}})
+    _artifact(db_session, org, repo)
+    _scan(db_session, org, repo)
+
+    html = client.get(f"/repositories/{repo.id}").get_data(as_text=True)
+
+    assert "Upload a new archive to check updated code." in html
+    assert "Rescan after changing the code" not in html
 
 
 def test_detail_page_links_a_github_location_at_the_scanned_commit(

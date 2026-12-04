@@ -2,30 +2,31 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-02 · **Branch:** `95-ci-iac` · **Issue:** #95
+**Updated:** 2026-12-03 · **Branch:** `95-ci-iac` · **Issue:** #95
 
 ## Status
-PR #230 reconciles repository config scanning with the repositories UI (#97) and
-production sandbox (#215) now on `main`.
+PR #230's repository UI QA passed locally. The validated fixes need to be pushed from an
+account with write access; GitHub is still on `dad85dc`.
 
 ## Last task
-- Repository uploads and rescans share the same sequential secrets and config workflow.
-  The repository page summarizes only completed checks, including for pre-#95 scans.
-- Added Trivy to the production build and digest lock. The production Compose smoke test
-  waits for scan completion and checks for both config findings and redacted secret evidence.
-- The eight Codex findings have focused regressions for coverage caps, redaction, CI parsing
-  and archive roots, Docker heredocs, and Docker USER substitution.
+- Chromium exercised archive upload, queued/running/completed progress, grouped findings and
+  `path:line` evidence, Rescan deduplication, clean/failed scans, and the fetched Git-pack guard at
+  phone, tablet, and desktop widths.
+- Progress labels now distinguish queued from running, and the repository progress link works for
+  both. Clean archive results explain how to upload updated code.
+- Archive validation restores picker focus. HTMX polling keeps focus on the same job link.
+  Browser and Postgres-backed regressions cover the fixes.
 
 ## Next step
-Verify archive upload and rescan in the Repositories UI (findings, completed clean state, and
-failed scan state), then confirm hosted Codex and required CI on the exact PR head.
+Push the local UI fixes to `95-ci-iac`, request hosted Codex review on the new exact PR head, and
+verify required CI before merging.
 
 ## Open threads
-- First production rollout needs `runsc`, an owned staging root and pull access to the GHCR
-  packages, including the new Trivy package. See `docs/deployment.md`.
+- First production rollout needs `runsc`, an owned staging root, and pull access to the GHCR
+  packages, including Trivy. See `docs/deployment.md`. Local UI QA used real Gitleaks and Trivy
+  wrappers in a fixture-only, networkless launcher; use the hosted runsc job for Compose parity.
 - Fetched Git packs still can't be analyzed or rescanned until #216.
 
 ## Notes for the next agent
-- Use `SCALE_BUDGET_SECONDS=180` for the full suite on this 2-core dev machine and a dedicated
-  `*_test` database for integration tests outside `make test` (`docs/development.md`).
-- Chromium runs here with `PLAYWRIGHT_CHROMIUM_ARGS="--no-sandbox --disable-dev-shm-usage"`.
+- Full local tests need a dedicated PostgreSQL `*_test` database set to UTC and the project
+  virtualenv on PATH; the migration CLI test invokes `alembic` as a subprocess.
