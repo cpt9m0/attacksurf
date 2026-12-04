@@ -265,6 +265,67 @@ jobs:
     assert "code.ci.unpinned_action" in rules
 
 
+def test_json_style_flow_mapping_steps_with_adjacent_colons_are_scanned() -> None:
+    workflow = (
+        "\nname: JSON-style flow steps\non: pull_request\npermissions:\n  contents: read\n"
+        "jobs:\n  check:\n    runs-on: ubuntu-latest\n    steps: ["
+        '{"uses":"someone/action@v1"},'
+        "{'uses':'other/action@v2'},"
+        '{"run":"echo \\"${{ github.event.pull_request.title }}\\""}]\n'
+    )
+    findings = scan_workflow(".github/workflows/json-flow.yml", workflow)
+
+    actions = [f["meta"]["action"] for f in findings if f["rule"] == "code.ci.unpinned_action"]
+    assert actions == ["someone/action@v1", "other/action@v2"]
+    assert any(f["rule"] == "code.ci.script_injection" for f in findings)
+
+
+def test_json_style_top_level_workflow_and_nested_flow_mappings_are_scanned() -> None:
+    workflow = """{
+  "name":"JSON workflow",
+  "on":{"pull_request_target":{}},
+  "permissions":{"contents":"read"},
+  "jobs":{
+    "check":{
+      "runs-on":"ubuntu-latest",
+      "steps":[
+        {"uses":"actions/checkout@v4","with":{"ref":"${{ github.event.pull_request.head.sha }}"}},
+        {"uses":"someone/action@v1"},
+        {"run":"echo ${{ github.event.pull_request.title }}"}
+      ]
+    }
+  }
+}
+"""
+    findings = scan_workflow(".github/workflows/json-root.yml", workflow)
+
+    rules = {f["rule"] for f in findings}
+    assert rules == {
+        "code.ci.pull_request_target_checkout",
+        "code.ci.unpinned_action",
+        "code.ci.script_injection",
+    }
+
+
+def test_multiline_flow_sequence_with_comments_and_escaped_backslashes_is_scanned() -> None:
+    workflow = r"""
+name: Flow edge cases
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps: [
+      # keep scanning past comments inside flow collections
+      {"name":"ends with slash\\","uses":"someone/action@v1"}
+    ]
+"""
+    findings = scan_workflow(".github/workflows/flow-edge.yml", workflow)
+
+    assert [f["rule"] for f in findings] == ["code.ci.unpinned_action"]
+
+
 def test_first_party_local_and_digest_docker_actions_are_not_flagged_unpinned() -> None:
     workflow = """
 name: Actions variants

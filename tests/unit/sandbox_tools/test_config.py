@@ -193,6 +193,67 @@ def test_skipped_config_candidates_reject_incomplete_coverage(
     assert payload == {"version": 1, "status": "rejected", "reason": "incomplete_coverage"}
 
 
+def test_large_non_iac_json_and_lockfiles_do_not_reject_incomplete_coverage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(config_wrapper, "MAX_CONFIG_FILE_BYTES", 4096)
+    artifact = tmp_path / "artifact"
+    package_lock = b'{"name":"demo","lockfileVersion":3,"pad":"' + b"x" * 5000 + b'"}'
+    artifact.write_bytes(
+        make_zip(
+            [
+                ("package-lock.json", package_lock),
+                ("pnpm-lock.yaml", b"lockfileVersion: '9.0'\n" + (b"# dep\n" * 1000)),
+                ("data/catalog.json", b'{"items":[' + (b'"entry",' * 800) + b'"end"]}'),
+                ("Dockerfile", b"FROM ubuntu:24.04\n"),
+            ]
+        )
+    )
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    inv_file = tmp_path / "inv.json"
+    fake_trivy = _write_fake_trivy(tmp_path, record_invocation_to=inv_file)
+
+    code, payload = config_wrapper.scan_archive(artifact, scratch_dir=scratch, trivy_bin=fake_trivy)
+
+    assert code == config_wrapper.EXIT_OK
+    assert payload["status"] == "ok"
+    assert [f["rule"] for f in payload["findings"]] == ["code.docker.root_user"]
+    assert payload["skipped_files"]["large"] == 3
+    assert not inv_file.exists()
+
+
+@pytest.mark.parametrize(
+    ("rel_path", "content"),
+    [
+        (
+            "k8s/pod.json",
+            b'{"apiVersion":"v1","kind":"Pod","metadata":{"name":"app","pad":"'
+            + b"x" * 5000
+            + b'"}}',
+        ),
+        (
+            "infra/main.tf.json",
+            b'{"resource":{"aws_s3_bucket":{"b":{"bucket":"' + b"x" * 5000 + b'"}}}}',
+        ),
+    ],
+)
+def test_skipped_json_iac_manifests_still_reject_incomplete_coverage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rel_path: str, content: bytes
+) -> None:
+    monkeypatch.setattr(config_wrapper, "MAX_CONFIG_FILE_BYTES", 4096)
+    artifact = tmp_path / "artifact"
+    artifact.write_bytes(make_zip([(rel_path, content), ("Dockerfile", b"FROM ubuntu:24.04\n")]))
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    fake_trivy = _write_fake_trivy(tmp_path)
+
+    code, payload = config_wrapper.scan_archive(artifact, scratch_dir=scratch, trivy_bin=fake_trivy)
+
+    assert code == config_wrapper.EXIT_REJECTED
+    assert payload == {"version": 1, "status": "rejected", "reason": "incomplete_coverage"}
+
+
 def test_caps_per_rule_and_per_repo_are_enforced_deterministically(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

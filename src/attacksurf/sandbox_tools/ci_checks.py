@@ -77,28 +77,56 @@ def is_workflow_path(rel_path: str) -> bool:
     return lower.endswith((".yml", ".yaml")) and not lower.startswith(".")
 
 
+def _consume_quoted(text: str, start: int) -> int:
+    """Return index immediately after the quoted scalar at `start`, or -1 if unclosed."""
+    quote = text[start]
+    i = start + 1
+    length = len(text)
+    while i < length:
+        ch = text[i]
+        if quote == "'":
+            if ch == "'":
+                if i + 1 < length and text[i + 1] == "'":
+                    i += 2
+                    continue
+                return i + 1
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < length:
+            i += 2
+            continue
+        if ch == '"':
+            return i + 1
+        i += 1
+    return -1
+
+
 def _strip_inline_comment(text: str) -> str:
-    """Remove an unquoted `# ...` comment from a YAML value fragment."""
-    in_single = False
-    in_double = False
+    """Remove unquoted `# ...` comments (up to newline) from a YAML value fragment."""
+    out: list[str] = []
     i = 0
     length = len(text)
     while i < length:
         ch = text[i]
-        if ch == "'" and not in_double:
-            if in_single and i + 1 < length and text[i + 1] == "'":
-                i += 2
-                continue
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            if ch == '"' and i > 0 and text[i - 1] == "\\":
-                i += 1
-                continue
-            in_double = not in_double
-        elif ch == "#" and not in_single and not in_double and (i == 0 or text[i - 1].isspace()):
-            return text[:i].rstrip()
+        if ch in {"'", '"'}:
+            end = _consume_quoted(text, i)
+            if end < 0:
+                out.append(text[i:])
+                break
+            out.append(text[i:end])
+            i = end
+            continue
+        if ch == "#" and (i == 0 or text[i - 1].isspace()):
+            while out and out[-1] in " \t":
+                out.pop()
+            nl = text.find("\n", i)
+            if nl < 0:
+                break
+            i = nl
+            continue
+        out.append(ch)
         i += 1
-    return text.rstrip()
+    return "".join(out).rstrip()
 
 
 def _unquote(raw: str) -> str:
@@ -120,31 +148,29 @@ def _split_flow_items(inner: str) -> list[str]:
     items: list[str] = []
     buf: list[str] = []
     depth = 0
-    in_single = False
-    in_double = False
     i = 0
-    while i < len(inner):
+    length = len(inner)
+    while i < length:
         ch = inner[i]
-        if ch == "'" and not in_double:
-            in_single = not in_single
+        if ch in {"'", '"'}:
+            end = _consume_quoted(inner, i)
+            if end < 0:
+                buf.append(inner[i:])
+                break
+            buf.append(inner[i:end])
+            i = end
+            continue
+        if ch in "[{":
+            depth += 1
             buf.append(ch)
-        elif ch == '"' and not in_single and (i == 0 or inner[i - 1] != "\\"):
-            in_double = not in_double
+        elif ch in "]}":
+            depth = max(0, depth - 1)
             buf.append(ch)
-        elif not in_single and not in_double:
-            if ch in "[{":
-                depth += 1
-                buf.append(ch)
-            elif ch in "]}":
-                depth = max(0, depth - 1)
-                buf.append(ch)
-            elif ch == "," and depth == 0:
-                piece = "".join(buf).strip()
-                if piece:
-                    items.append(piece)
-                buf = []
-            else:
-                buf.append(ch)
+        elif ch == "," and depth == 0:
+            piece = "".join(buf).strip()
+            if piece:
+                items.append(piece)
+            buf = []
         else:
             buf.append(ch)
         i += 1
@@ -154,26 +180,45 @@ def _split_flow_items(inner: str) -> list[str]:
     return items
 
 
-def _find_mapping_colon(text: str) -> int:
-    """Return the index of the key/value `:` separator outside quotes/brackets, or -1."""
-    in_single = False
-    in_double = False
+def _quoted_prefix_end(text: str) -> int:
+    """Return index immediately after a leading quoted scalar in `text`, or -1."""
+    start = len(text) - len(text.lstrip(" \t\r\n"))
+    if start >= len(text) or text[start] not in {"'", '"'}:
+        return -1
+    return _consume_quoted(text, start)
+
+
+def _find_mapping_colon(text: str, *, flow: bool = False) -> int:
+    """Return the index of the key/value `:` separator outside quotes/brackets, or -1.
+
+    YAML 1.2 permits JSON-style adjacent colons after quoted keys inside flow mappings
+    (e.g. `{"uses":"someone/action@v1"}`) without requiring whitespace after `:`.
+    """
+    if flow:
+        quoted_end = _quoted_prefix_end(text)
+        if quoted_end >= 0:
+            j = quoted_end
+            while j < len(text) and text[j].isspace():
+                j += 1
+            return j if j < len(text) and text[j] == ":" else -1
+
     depth = 0
     i = 0
     length = len(text)
     while i < length:
         ch = text[i]
-        if ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single and (i == 0 or text[i - 1] != "\\"):
-            in_double = not in_double
-        elif not in_single and not in_double:
-            if ch in "[{":
-                depth += 1
-            elif ch in "]}":
-                depth = max(0, depth - 1)
-            elif ch == ":" and depth == 0 and (i + 1 == length or text[i + 1].isspace()):
-                return i
+        if ch in {"'", '"'}:
+            end = _consume_quoted(text, i)
+            if end < 0:
+                return -1
+            i = end
+            continue
+        if ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth = max(0, depth - 1)
+        elif ch == ":" and depth == 0 and (i + 1 == length or text[i + 1].isspace()):
+            return i
         i += 1
     return -1
 
@@ -182,26 +227,7 @@ def _quoted_scalar_is_closed(text: str) -> bool:
     """True when `text` starts with a quote and that opening quote is closed."""
     if not text or text[0] not in {"'", '"'}:
         return False
-    quote = text[0]
-    i = 1
-    length = len(text)
-    while i < length:
-        ch = text[i]
-        if quote == "'":
-            if ch == "'":
-                if i + 1 < length and text[i + 1] == "'":
-                    i += 2
-                    continue
-                return True
-            i += 1
-            continue
-        if ch == "\\" and i + 1 < length:
-            i += 2
-            continue
-        if ch == '"':
-            return True
-        i += 1
-    return False
+    return _consume_quoted(text, 0) >= 0
 
 
 def _flow_collection_is_closed(text: str) -> bool:
@@ -209,26 +235,24 @@ def _flow_collection_is_closed(text: str) -> bool:
     cleaned = _strip_inline_comment(text).strip()
     if not cleaned or cleaned[0] not in {"[", "{"}:
         return False
-    open_ch = cleaned[0]
-    close_ch = "]" if open_ch == "[" else "}"
+    close_ch = "]" if cleaned[0] == "[" else "}"
     depth = 0
-    in_single = False
-    in_double = False
     i = 0
     length = len(cleaned)
     while i < length:
         ch = cleaned[i]
-        if ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single and (i == 0 or cleaned[i - 1] != "\\"):
-            in_double = not in_double
-        elif not in_single and not in_double:
-            if ch in {"[", "{"}:
-                depth += 1
-            elif ch in {"]", "}"}:
-                depth = max(0, depth - 1)
-                if depth == 0:
-                    return ch == close_ch and i == length - 1
+        if ch in {"'", '"'}:
+            end = _consume_quoted(cleaned, i)
+            if end < 0:
+                return False
+            i = end
+            continue
+        if ch in {"[", "{"}:
+            depth += 1
+        elif ch in {"]", "}"}:
+            depth = max(0, depth - 1)
+            if depth == 0:
+                return ch == close_ch and i == length - 1
         i += 1
     return False
 
@@ -243,7 +267,7 @@ def _parse_flow_or_scalar(raw: str, line: int) -> _Node:
     if cleaned.startswith("{") and cleaned.endswith("}"):
         mapping: dict[str, _Node] = {}
         for item in _split_flow_items(cleaned[1:-1]):
-            colon = _find_mapping_colon(item)
+            colon = _find_mapping_colon(item, flow=True)
             if colon < 0:
                 continue
             key = _unquote(item[:colon]).strip()
@@ -288,6 +312,10 @@ class _YamlParser:
         stripped = line_text.lstrip(" \t")
         if stripped == "-" or stripped.startswith("- "):
             return self._parse_sequence(indent)
+        if stripped.startswith(("{", "[")):
+            start_line = self._pos + 1
+            self._pos += 1
+            return self._parse_flow_collection(stripped, start_line, indent, allow_same_indent=True)
         return self._parse_mapping(indent)
 
     def _parse_block_scalar(self, header_line: int, parent_indent: int, style: str) -> _Node:
@@ -379,6 +407,8 @@ class _YamlParser:
                 items.append(
                     self._parse_sequence_mapping_item(after_dash, colon, item_line, seq_indent)
                 )
+            elif after_dash.startswith(("[", "{")):
+                items.append(self._parse_flow_collection(after_dash, item_line, seq_indent))
             else:
                 items.append(_parse_flow_or_scalar(after_dash, item_line))
         return _Node(items, start_line)
@@ -434,7 +464,9 @@ class _YamlParser:
         joined = "\n".join(parts)
         return _Node(_unquote(_strip_inline_comment(joined).strip()), key_line)
 
-    def _parse_flow_collection(self, rest: str, key_line: int, key_indent: int) -> _Node:
+    def _parse_flow_collection(
+        self, rest: str, key_line: int, key_indent: int, *, allow_same_indent: bool = False
+    ) -> _Node:
         """Consume a flow sequence/mapping through its closing bracket across lines.
 
         A value written as `steps: [` on one line with items on the following lines is still
@@ -451,8 +483,14 @@ class _YamlParser:
             if ind < key_indent:
                 break
             # YAML often closes `steps: [` with `]` at the same indent as the key. Accept a
-            # closing bracket there, but stop before a sibling mapping key.
-            if ind == key_indent and stripped and not stripped.startswith(("]", "}")):
+            # closing bracket there, but stop before a sibling mapping key unless this flow
+            # collection itself started a standalone block (e.g. a JSON-style workflow).
+            if (
+                not allow_same_indent
+                and ind == key_indent
+                and stripped
+                and not stripped.startswith(("]", "}"))
+            ):
                 break
             parts.append(stripped)
             self._pos += 1

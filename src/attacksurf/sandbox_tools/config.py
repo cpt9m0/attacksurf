@@ -125,6 +125,57 @@ TRIVY_RULE_MAP: dict[str, str] = {
     "KSV017": "code.iac.privileged_pod",
 }
 _IAC_SUFFIXES = (".tf", ".tf.json", ".yaml", ".yml", ".json")
+_NON_IAC_FILENAMES = frozenset(
+    {
+        "package.json",
+        "package-lock.json",
+        "npm-shrinkwrap.json",
+        "shrinkwrap.yaml",
+        "shrinkwrap.yml",
+        "pnpm-lock.yaml",
+        "pnpm-lock.yml",
+        "pnpm-workspace.yaml",
+        "pnpm-workspace.yml",
+        "packages.lock.json",
+        "composer.json",
+        "bower.json",
+        "deno.json",
+        "tsconfig.json",
+        "jsconfig.json",
+        "angular.json",
+        "lerna.json",
+        "nx.json",
+        "turbo.json",
+        "biome.json",
+        "renovate.json",
+        ".eslintrc.json",
+        ".prettierrc.json",
+        ".babelrc.json",
+        "babel.config.json",
+        "jest.config.json",
+        "compile_commands.json",
+        ".pre-commit-config.yaml",
+        ".pre-commit-config.yml",
+        "dependabot.yml",
+        "dependabot.yaml",
+        "codecov.yml",
+        "codecov.yaml",
+        "docker-compose.yml",
+        "docker-compose.yaml",
+        "compose.yml",
+        "compose.yaml",
+    }
+)
+_NON_IAC_SUFFIXES = (
+    "-lock.json",
+    ".lock.json",
+    "-lock.yaml",
+    "-lock.yml",
+    ".lock.yaml",
+    ".lock.yml",
+)
+_K8S_JSON_CHUNK_BYTES = 65_536
+_K8S_JSON_OVERLAP_BYTES = 16
 
 
 class _WrapperOutcome(Exception):
@@ -203,7 +254,19 @@ def _classify_content_skip_reason(file_path: Path, size: int) -> str | None:
     return None
 
 
-def _classify_skip_reason(rel_path: str, file_path: Path, size: int) -> str | None:
+def _is_known_non_iac_file(rel_path: str) -> bool:
+    """True for common dependency lockfiles and non-IaC tooling manifests."""
+    name = rel_path.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if name in _NON_IAC_FILENAMES or name.endswith(_NON_IAC_SUFFIXES):
+        return True
+    if name.startswith(("tsconfig.", "jsconfig.")) and name.endswith(".json"):
+        return True
+    return name.startswith(("docker-compose.", "compose.")) and name.endswith((".yml", ".yaml"))
+
+
+def _classify_skip_reason(
+    rel_path: str, classification_path: str, file_path: Path, size: int
+) -> str | None:
     """Return a skip category (`vendored`/`large`/`minified`/`generated`) or `None`."""
     lower_path = rel_path.lower()
     if _is_vendored_path(rel_path):
@@ -215,9 +278,9 @@ def _classify_skip_reason(rel_path: str, file_path: Path, size: int) -> str | No
     elif lower_path.endswith(_GENERATED_NAME_SUFFIXES):
         reason = "generated"
     elif (
-        is_workflow_path(rel_path)
+        is_workflow_path(classification_path)
         or is_dockerfile_path(rel_path)
-        or lower_path.endswith(_IAC_SUFFIXES)
+        or _is_iac_candidate(rel_path, classification_path)
     ):
         reason = _classify_content_skip_reason(file_path, size)
     else:
@@ -225,10 +288,44 @@ def _classify_skip_reason(rel_path: str, file_path: Path, size: int) -> str | No
     return reason
 
 
-def _is_iac_candidate(rel_path: str) -> bool:
-    if is_workflow_path(rel_path):
+def _is_iac_candidate(rel_path: str, classification_path: str | None = None) -> bool:
+    if is_workflow_path(classification_path or rel_path):
+        return False
+    if _is_known_non_iac_file(rel_path):
         return False
     return rel_path.lower().endswith(_IAC_SUFFIXES)
+
+
+def _looks_like_k8s_json(file_path: Path) -> bool:
+    """True when a skipped plain `.json` file looks like a Kubernetes manifest.
+
+    Non-Terraform `.json` files are only analyzed by Trivy's Kubernetes scanner, which
+    requires `apiVersion` and `kind` keys. Stream-checking avoids false `incomplete_coverage`
+    rejections on large/minified data JSON files while failing closed on skipped Kubernetes
+    JSON manifests or unreadable files.
+    """
+    has_api_version = False
+    has_kind = False
+    tail = b""
+    try:
+        with file_path.open("rb") as fh:
+            while True:
+                chunk = fh.read(_K8S_JSON_CHUNK_BYTES)
+                if not chunk:
+                    break
+                if b"\x00" in chunk:
+                    return False
+                buf = tail + chunk
+                if not has_api_version and b'"apiVersion"' in buf:
+                    has_api_version = True
+                if not has_kind and b'"kind"' in buf:
+                    has_kind = True
+                if has_api_version and has_kind:
+                    return True
+                tail = buf[-_K8S_JSON_OVERLAP_BYTES:]
+    except OSError:
+        return True
+    return False
 
 
 def _clean_env(scratch_dir: Path, cache_dir: Path) -> dict[str, str]:
@@ -501,16 +598,19 @@ def _scan_entry(
     if is_dockerfile_path(rel_path):
         text = file_path.read_text(encoding="utf-8", errors="replace")
         return scan_dockerfile(rel_path, text), False
-    return [], _is_iac_candidate(rel_path)
+    return [], _is_iac_candidate(rel_path, classification_path)
 
 
-def _is_config_scan_target(rel_path: str, classification_path: str) -> bool:
+def _is_config_scan_target(rel_path: str, classification_path: str, file_path: Path) -> bool:
     """True when skipping this path would leave CI/Docker/IaC coverage incomplete."""
-    return (
-        is_workflow_path(classification_path)
-        or is_dockerfile_path(rel_path)
-        or _is_iac_candidate(rel_path)
-    )
+    if is_workflow_path(classification_path) or is_dockerfile_path(rel_path):
+        return True
+    if not _is_iac_candidate(rel_path, classification_path):
+        return False
+    lower_path = rel_path.lower()
+    if lower_path.endswith(".json") and not lower_path.endswith(".tf.json"):
+        return _looks_like_k8s_json(file_path)
+    return True
 
 
 def _scan_tree(
@@ -535,10 +635,12 @@ def _scan_tree(
         classification_path = (
             rel_path[len(wrapper) :] if wrapper and rel_path.startswith(wrapper) else rel_path
         )
-        reason = _classify_skip_reason(rel_path, file_path, entry.size)
+        reason = _classify_skip_reason(rel_path, classification_path, file_path, entry.size)
         if reason is not None:
             skipped_files[reason] += 1
-            if reason != "vendored" and _is_config_scan_target(rel_path, classification_path):
+            if reason != "vendored" and _is_config_scan_target(
+                rel_path, classification_path, file_path
+            ):
                 incomplete_coverage = True
             file_path.unlink(missing_ok=True)
             continue
