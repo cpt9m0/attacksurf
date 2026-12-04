@@ -5,17 +5,18 @@
 **Updated:** 2026-12-04 · **Branch:** `95-ci-iac` · **Issue:** #95
 
 ## Status
-PR #230 head `b756c51` has TDD fixes for the three Codex P2s from `61ab3ef`. Hosted Codex is
-re-running on that SHA. `analyzer-lock` failed again (expected after `sandbox_tools` changes);
-lock digests from CI are ready to commit/push.
+PR #230 local fixes for three Codex findings on `9f263e0` are ready to commit/push:
+multiline flow `steps: [`, ADD `--checksum`, and `incomplete_coverage` rejection.
+UI verification remains complete (t_931a783c); this change is scanner-only.
 
 ## Last task
-- Fixed quoted heredoc delimiters, ADD options before JSON, and multiline quoted YAML `run`.
-- Resolved the three Codex threads; requested `@codex review` on `b756c51`.
+- TDD fixes for Codex threads on head `9f263e0` (P2 flow steps, P2 ADD checksum, P1 skip coverage).
+- Focused unit suites green: ci/docker/config + code_config (75 passed).
 
 ## Next step
-Push the lock refresh, wait for CI CLEAN + a clean hosted Codex marker on the final head, then
-squash-merge PR #230.
+Commit + push from authenticated lili checkout, refresh analyzer digests if `analyzer-lock`
+fails, request `@codex review` on the new head, then squash-merge once CI CLEAN and Codex
+marker shows no unresolved findings.
 
 ## Open threads
 - First production rollout needs `runsc`, an owned staging root, and pull access to the GHCR
@@ -24,4 +25,4 @@ squash-merge PR #230.
 
 ## Notes for the next agent
 - GitHub write/`gh` for this repo is on `ubuntu@lili` (`100.107.90.84`); put
-  `/home/ubuntu/.local/bin` on PATH before remote pre-push hooks (`uv`).
+  `/home/ubuntu/.local/bin` on PATH before remote pre-commit/pre-push hooks (`uv`).

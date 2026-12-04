@@ -64,6 +64,8 @@ _REJECTED_REASONS = frozenset(
         "unsupported_type",
         "unknown_format",
         "output_too_large",
+        "too_many_findings",
+        "incomplete_coverage",
     }
 )
 _ERROR_REASONS = frozenset({"io_error", "tool_failed", "invalid_report"})

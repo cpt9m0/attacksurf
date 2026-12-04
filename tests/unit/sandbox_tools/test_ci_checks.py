@@ -244,6 +244,27 @@ jobs:
     assert scan_workflow(".github/workflows/safe-prt.yml", workflow) == []
 
 
+def test_multiline_flow_sequence_steps_are_still_scanned() -> None:
+    workflow = """
+name: Flow steps
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps: [
+      {run: 'echo "${{ github.event.pull_request.title }}"'},
+      {uses: thirdparty/some-action@v1}
+    ]
+"""
+    findings = scan_workflow(".github/workflows/flow-steps.yml", workflow)
+
+    rules = [f["rule"] for f in findings]
+    assert "code.ci.script_injection" in rules
+    assert "code.ci.unpinned_action" in rules
+
+
 def test_first_party_local_and_digest_docker_actions_are_not_flagged_unpinned() -> None:
     workflow = """
 name: Actions variants

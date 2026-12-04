@@ -261,6 +261,19 @@ def _strip_leading_add_options(args: str) -> str:
         trimmed = trimmed[match.end() :]
 
 
+def _add_has_checksum(args: str) -> bool:
+    """True when ADD includes `--checksum=…` before its sources."""
+    trimmed = args.lstrip()
+    while True:
+        match = _ADD_OPTION_RE.match(trimmed)
+        if match is None:
+            return False
+        option = match.group(0).strip()
+        if option == "--checksum" or option.startswith("--checksum="):
+            return True
+        trimmed = trimmed[match.end() :]
+
+
 def _parse_add_sources(args: str) -> list[str]:
     trimmed = _strip_leading_add_options(args.strip())
     if trimmed.startswith("["):
@@ -441,6 +454,9 @@ def _handle_from_instruction(
 
 def _check_add_instruction(args: str, line: int, rel_path: str) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
+    if _add_has_checksum(args):
+        # Docker verifies remote ADD sources when `--checksum=` is present.
+        return findings
     for src in _parse_add_sources(args):
         if _REMOTE_URL_RE.match(src.strip()):
             safe_url = _sanitize_remote_url(src.strip())

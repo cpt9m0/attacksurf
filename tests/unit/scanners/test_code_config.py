@@ -211,6 +211,24 @@ def test_parse_config_output_rejects_invalid_rules_families_and_uncapped_lists(
         ),
         (
             SandboxResult(
+                exit_code=3,
+                stdout=json.dumps(
+                    {"version": 1, "status": "rejected", "reason": "too_many_findings"}
+                ).encode(),
+            ),
+            "too_many_findings",
+        ),
+        (
+            SandboxResult(
+                exit_code=3,
+                stdout=json.dumps(
+                    {"version": 1, "status": "rejected", "reason": "incomplete_coverage"}
+                ).encode(),
+            ),
+            "incomplete_coverage",
+        ),
+        (
+            SandboxResult(
                 exit_code=4,
                 stdout=json.dumps(
                     {"version": 1, "status": "error", "reason": "tool_failed"}

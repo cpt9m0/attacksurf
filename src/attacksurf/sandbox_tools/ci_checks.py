@@ -204,6 +204,35 @@ def _quoted_scalar_is_closed(text: str) -> bool:
     return False
 
 
+def _flow_collection_is_closed(text: str) -> bool:
+    """True when `text` is a balanced YAML flow sequence/mapping (quotes aware)."""
+    cleaned = _strip_inline_comment(text).strip()
+    if not cleaned or cleaned[0] not in {"[", "{"}:
+        return False
+    open_ch = cleaned[0]
+    close_ch = "]" if open_ch == "[" else "}"
+    depth = 0
+    in_single = False
+    in_double = False
+    i = 0
+    length = len(cleaned)
+    while i < length:
+        ch = cleaned[i]
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single and (i == 0 or cleaned[i - 1] != "\\"):
+            in_double = not in_double
+        elif not in_single and not in_double:
+            if ch in {"[", "{"}:
+                depth += 1
+            elif ch in {"]", "}"}:
+                depth = max(0, depth - 1)
+                if depth == 0:
+                    return ch == close_ch and i == length - 1
+        i += 1
+    return False
+
+
 def _parse_flow_or_scalar(raw: str, line: int) -> _Node:
     cleaned = _strip_inline_comment(raw).strip()
     if not cleaned:
@@ -405,6 +434,30 @@ class _YamlParser:
         joined = "\n".join(parts)
         return _Node(_unquote(_strip_inline_comment(joined).strip()), key_line)
 
+    def _parse_flow_collection(self, rest: str, key_line: int, key_indent: int) -> _Node:
+        """Consume a flow sequence/mapping through its closing bracket across lines.
+
+        A value written as `steps: [` on one line with items on the following lines is still
+        valid YAML. Parsing only the opening `[` as a scalar leaves later step bodies
+        unconsumed, so unsafe `run`/`uses` entries can hide behind flow formatting.
+        """
+        parts = [rest]
+        while not _flow_collection_is_closed("\n".join(parts)):
+            if self._pos >= len(self._lines):
+                break
+            raw = self._lines[self._pos]
+            ind = self._indent(raw)
+            stripped = raw.strip()
+            if ind < key_indent:
+                break
+            # YAML often closes `steps: [` with `]` at the same indent as the key. Accept a
+            # closing bracket there, but stop before a sibling mapping key.
+            if ind == key_indent and stripped and not stripped.startswith(("]", "}")):
+                break
+            parts.append(stripped)
+            self._pos += 1
+        return _parse_flow_or_scalar("\n".join(parts), key_line)
+
     def _parse_inline_value(self, rest: str, key_line: int, key_indent: int) -> _Node | None:
         block_match = _BLOCK_SCALAR_RE.fullmatch(rest)
         if block_match:
@@ -414,7 +467,7 @@ class _YamlParser:
         if rest.startswith(("'", '"')):
             return self._parse_quoted_scalar(rest, key_line, key_indent)
         if rest.startswith(("[", "{")):
-            return _parse_flow_or_scalar(rest, key_line)
+            return self._parse_flow_collection(rest, key_line, key_indent)
         return self._parse_plain_scalar(rest, key_line, key_indent)
 
     def _parse_mapping_value(self, rest: str, key_line: int, key_indent: int) -> _Node:

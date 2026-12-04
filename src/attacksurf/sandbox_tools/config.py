@@ -504,12 +504,27 @@ def _scan_entry(
     return [], _is_iac_candidate(rel_path)
 
 
+def _is_config_scan_target(rel_path: str, classification_path: str) -> bool:
+    """True when skipping this path would leave CI/Docker/IaC coverage incomplete."""
+    return (
+        is_workflow_path(classification_path)
+        or is_dockerfile_path(rel_path)
+        or _is_iac_candidate(rel_path)
+    )
+
+
 def _scan_tree(
     manifest: Manifest, tree_dir: Path, skipped_files: dict[str, int]
-) -> tuple[list[dict[str, Any]], bool]:
-    """Scan every extracted file and return `(findings, has_iac_candidates)`."""
+) -> tuple[list[dict[str, Any]], bool, bool]:
+    """Scan every extracted file.
+
+    Returns `(findings, has_iac_candidates, incomplete_coverage)`. Incomplete coverage means a
+    non-vendored skip removed a workflow/Dockerfile/IaC candidate, so a completed result must
+    not be treated as full scanner coverage for finding lifecycle.
+    """
     findings: list[dict[str, Any]] = []
     has_iac_candidates = False
+    incomplete_coverage = False
     # Archives from GitHub are wrapped in `<repo>-<ref>/`; strip one common wrapper when
     # classifying workflows so `.github/workflows/*` is still recognized, while evidence
     # keeps the original extracted path.
@@ -517,18 +532,20 @@ def _scan_tree(
     for entry in manifest.files:
         rel_path = entry.path
         file_path = tree_dir / rel_path
-        reason = _classify_skip_reason(rel_path, file_path, entry.size)
-        if reason is not None:
-            skipped_files[reason] += 1
-            file_path.unlink(missing_ok=True)
-            continue
         classification_path = (
             rel_path[len(wrapper) :] if wrapper and rel_path.startswith(wrapper) else rel_path
         )
+        reason = _classify_skip_reason(rel_path, file_path, entry.size)
+        if reason is not None:
+            skipped_files[reason] += 1
+            if reason != "vendored" and _is_config_scan_target(rel_path, classification_path):
+                incomplete_coverage = True
+            file_path.unlink(missing_ok=True)
+            continue
         entry_findings, entry_is_iac = _scan_entry(rel_path, file_path, classification_path)
         findings.extend(entry_findings)
         has_iac_candidates = has_iac_candidates or entry_is_iac
-    return findings, has_iac_candidates
+    return findings, has_iac_candidates, incomplete_coverage
 
 
 def scan_archive(
@@ -557,7 +574,13 @@ def scan_archive(
             raise _WrapperOutcome(EXIT_ERROR, "error", "io_error") from exc
 
         skipped_files = {"vendored": 0, "generated": 0, "minified": 0, "large": 0}
-        findings, has_iac_candidates = _scan_tree(manifest, tree_dir, skipped_files)
+        findings, has_iac_candidates, incomplete_coverage = _scan_tree(
+            manifest, tree_dir, skipped_files
+        )
+        if incomplete_coverage:
+            # Same lifecycle rule as capped findings: a partial tree must not complete as full
+            # coverage, or prior findings on skipped Dockerfiles/workflows/IaC look fixed.
+            raise _WrapperOutcome(EXIT_REJECTED, "rejected", "incomplete_coverage")
 
         if has_iac_candidates:
             _run_trivy(

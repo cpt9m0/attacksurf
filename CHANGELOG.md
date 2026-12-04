@@ -14,11 +14,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   mounted it read-only into the proxy so its check sees the real host path.
 
 ### Fixed
+- Workflow scanning consumes multiline YAML flow `steps: [` collections so `run`/`uses` findings
+  cannot hide across continuation lines, and still consumes multiline quoted `run` scalars
+  (`#95`, `#230`).
 - Dockerfile scanning keeps real quote-delimited heredocs (`COPY <<'EOF'`) while still ignoring
-  quoted shell text like `echo "<<EOF"`, and detects JSON-form `ADD` remote URLs after leading
-  options such as `--chmod` (`#95`, `#230`).
-- Workflow scanning consumes multiline single-/double-quoted `run` scalars through their closing
-  quote so script-injection findings cannot hide behind YAML quoting (`#95`, `#230`).
+  quoted shell text like `echo "<<EOF"`, detects JSON-form `ADD` remote URLs after leading
+  options such as `--chmod`, and skips `code.docker.add_remote_url` when `--checksum=` is present
+  (`#95`, `#230`).
+- Config scanning rejects archives that skip non-vendored Dockerfile/workflow/IaC candidates
+  (large/generated/minified) as `incomplete_coverage`, so finding lifecycle cannot treat a
+  partial tree as full coverage (`#95`, `#230`).
 - Archive upload validation returns keyboard focus to the file picker. Scan progress distinguishes
   queued from running work and keeps keyboard focus on job links during polling. Repository status
   copy now describes queued rescans accurately and tells users to upload updated code as a new archive.

@@ -185,6 +185,20 @@ USER 65532:65532
     assert findings[0]["meta"]["url"] == "https://example.com/app.tar.gz"
 
 
+def test_add_remote_url_with_checksum_is_not_flagged() -> None:
+    text = f"""
+FROM {PINNED_BASE}
+ADD --checksum=sha256:{"a" * 64} https://example.com/archive.tar.gz /
+ADD --chmod=0644 --checksum=sha256:{"b" * 64} ["https://example.com/app.tar.gz", "/opt/"]
+ADD https://example.com/unverified.tar.gz /tmp/
+USER 65532:65532
+"""
+    findings = scan_dockerfile("Dockerfile", text)
+
+    assert [f["rule"] for f in findings] == ["code.docker.add_remote_url"]
+    assert findings[0]["meta"]["url"] == "https://example.com/unverified.tar.gz"
+
+
 def test_root_user_via_arg_or_env_substitution_is_flagged() -> None:
     arg_text = f"""
 FROM {PINNED_BASE}
