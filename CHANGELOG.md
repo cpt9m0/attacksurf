@@ -14,6 +14,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   mounted it read-only into the proxy so its check sees the real host path.
 
 ### Fixed
+- Dockerfile scanning no longer treats quoted shell text like `echo "<<EOF"` as a heredoc, so later
+  `USER` instructions cannot be skipped (`#95`, `#230`).
 - Archive upload validation returns keyboard focus to the file picker. Scan progress distinguishes
   queued from running work and keeps keyboard focus on job links during polling. Repository status
   copy now describes queued rescans accurately and tells users to upload updated code as a new archive.

@@ -145,6 +145,20 @@ USER root
     assert [f["rule"] for f in findings] == ["code.docker.root_user"]
 
 
+def test_quoted_heredoc_like_text_does_not_hide_later_instructions() -> None:
+    text = f"""
+FROM {PINNED_BASE}
+USER nobody
+RUN echo "<<EOF"
+USER root
+"""
+    findings = scan_dockerfile("Dockerfile", text)
+
+    # A quoted shell string is not a Dockerfile heredoc, so later instructions must still be
+    # analyzed (including a real final USER root).
+    assert [f["rule"] for f in findings] == ["code.docker.root_user"]
+
+
 def test_root_user_via_arg_or_env_substitution_is_flagged() -> None:
     arg_text = f"""
 FROM {PINNED_BASE}

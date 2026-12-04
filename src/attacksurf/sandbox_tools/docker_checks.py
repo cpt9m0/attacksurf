@@ -117,15 +117,51 @@ def _truncate(text: str, limit: int) -> str:
     return text[: limit - 1] + "…"
 
 
+def _mask_quoted_regions(text: str) -> str:
+    """Replace single- and double-quoted spans with spaces so regexes ignore them."""
+    chars = list(text)
+    i = 0
+    while i < len(chars):
+        ch = chars[i]
+        if ch == "'":
+            chars[i] = " "
+            i += 1
+            while i < len(chars) and text[i] != "'":
+                chars[i] = " "
+                i += 1
+            if i < len(chars):
+                chars[i] = " "
+                i += 1
+            continue
+        if ch == '"':
+            chars[i] = " "
+            i += 1
+            while i < len(chars):
+                if text[i] == "\\" and i + 1 < len(chars):
+                    chars[i] = " "
+                    chars[i + 1] = " "
+                    i += 2
+                    continue
+                end = text[i] == '"'
+                chars[i] = " "
+                i += 1
+                if end:
+                    break
+            continue
+        i += 1
+    return "".join(chars)
+
+
 def _skip_heredoc_bodies(keyword: str, args: str, lines: list[str], pos: int) -> int:
     """Advance past heredoc bodies so their lines are never parsed as instructions.
 
     Heredoc content belongs to the enclosing `RUN`/`COPY`/`ADD` (Dockerfile reference), so a
-    copied `USER nobody` line must not change the effective user of the stage.
+    copied `USER nobody` line must not change the effective user of the stage. Quoted shell text
+    such as `echo "<<EOF"` is not a heredoc operator and must not consume later instructions.
     """
     if keyword not in _HEREDOC_KEYWORDS:
         return pos
-    for match in _HEREDOC_RE.finditer(args):
+    for match in _HEREDOC_RE.finditer(_mask_quoted_regions(args)):
         delimiter = match.group(1)
         while pos < len(lines):
             line = lines[pos]
