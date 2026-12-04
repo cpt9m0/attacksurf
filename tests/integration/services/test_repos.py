@@ -98,7 +98,7 @@ def test_upload_creates_repo_asset_artifact_and_queued_code_scan(db_session: Ses
         ScanStatus.QUEUED,
     )
     assert scan.stats == {"revision": digest, "artifact_id": str(artifact.id)}
-    assert {row.stage for row in all_jobs} == {"analysis", "diff", "finalize", "failure"}
+    assert set(jobs_by_stage) == {"diff", "finalize", "failure"}
     assert set(analysis_jobs) == set(CODE_SCANNERS)
     assert [
         (analysis_jobs[name].stage, analysis_jobs[name].status, analysis_jobs[name].asset_id)
@@ -320,7 +320,7 @@ def test_rescan_queues_a_new_code_scan_of_the_stored_snapshot(db_session: Sessio
         ScanStatus.QUEUED,
     )
     assert scan.stats == {"revision": artifact.sha256, "artifact_id": str(artifact.id)}
-    assert {row.stage for row in all_jobs} == {"analysis", "diff", "finalize", "failure"}
+    assert set(jobs_by_stage) == {"diff", "finalize", "failure"}
     assert set(analysis_jobs) == set(CODE_SCANNERS)
     assert [
         (analysis_jobs[name].stage, analysis_jobs[name].status, analysis_jobs[name].asset_id)

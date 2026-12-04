@@ -1,4 +1,4 @@
-"""Upload to the disposable prod-profile stack and wait for persisted, redacted evidence."""
+"""Upload to the disposable prod-profile stack and verify all archive scanners finish."""
 
 import hashlib
 import io
@@ -14,7 +14,8 @@ from sqlalchemy.orm import Session
 
 from attacksurf.app import create_app
 from attacksurf.config import get_settings
-from attacksurf.infra.db.models import Evidence, Finding, Membership, User
+from attacksurf.domain.scans import ScanStatus
+from attacksurf.infra.db.models import Evidence, Finding, Membership, Scan, User
 from attacksurf.infra.db.session import create_db_engine
 
 BASE_URL = "https://localhost"
@@ -47,6 +48,8 @@ def main() -> None:
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as zf:
         zf.writestr("src/config.py", f'AWS_ACCESS_KEY_ID = "{dummy}"\n')
+        zf.writestr("Dockerfile", "FROM ubuntu:24.04\nUSER root\n")
+        zf.writestr("requirements.txt", "requests==2.31.0\n")
     archive.seek(0)
     response = client.post(
         "/assets/upload",
@@ -63,29 +66,37 @@ def main() -> None:
             .join(User, Membership.user_id == User.id)
             .where(User.email == EMAIL)
         ).one()
-    deadline = time.monotonic() + 90
+    deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         with Session(engine) as db:
-            data = db.scalar(
-                select(Evidence.data)
-                .join(Finding, Evidence.finding_id == Finding.id)
-                .where(
-                    Evidence.org_id == org_id,
-                    Finding.org_id == org_id,
-                    Finding.rule_id == "code.secrets.aws_access_key",
+            status = db.scalars(select(Scan.status).where(Scan.org_id == org_id)).one()
+            assert status not in (ScanStatus.FAILED, ScanStatus.CANCELLED), status
+            if status != ScanStatus.COMPLETED:
+                findings = {}
+            else:
+                findings = dict(
+                    db.execute(
+                        select(Finding.rule_id, Evidence.data)
+                        .join(Finding, Evidence.finding_id == Finding.id)
+                        .where(Evidence.org_id == org_id, Finding.org_id == org_id)
+                    )
+                    .tuples()
+                    .all()
                 )
-            )
-        if data is not None:
+        if status == ScanStatus.COMPLETED:
+            assert "code.docker.root_user" in findings, "missing config finding"
+            assert "code.deps.vulnerable" in findings, "missing dependency finding"
+            data = findings["code.secrets.aws_access_key"]
             evidence = json.dumps(data)
             assert dummy not in evidence, "raw secret was persisted"
             assert hashlib.sha256(dummy.encode()).hexdigest() not in evidence, (
                 "raw digest was persisted"
             )
             assert data.get("preview") == f"{dummy[:4]}…{dummy[-4:]}", "expected a redacted preview"
-            print("Production sandbox smoke: upload produced a redacted finding")
+            print("Production sandbox smoke: scan completed with secret, config and deps findings")
             return
         time.sleep(1)
-    raise AssertionError("production analysis produced no AWS finding before the deadline")
+    raise AssertionError("production archive scan did not complete before the deadline")
 
 
 if __name__ == "__main__":

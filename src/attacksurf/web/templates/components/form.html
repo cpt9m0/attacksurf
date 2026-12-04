@@ -25,13 +25,13 @@ autofocus=false, placeholder=none) -%}
 
 {#- A file picker. No `value`: browsers ignore it, so a re-rendered form asks for the file again.
 The form needs enctype="multipart/form-data" and, for HTMX, hx-encoding="multipart/form-data". -#}
-{% macro file_field(name, label, accept=none, error=none, hint=none) -%}
+{% macro file_field(name, label, accept=none, error=none, hint=none, autofocus=false) -%}
 {%- set described = (["f-" ~ name ~ "-hint"] if hint else []) + (["f-" ~ name ~ "-error"] if error else []) -%}
 <div class="field">
   <label for="f-{{ name }}">{{ label }}</label>
-  <input id="f-{{ name }}" name="{{ name }}" type="file" required {%- if accept %} accept="{{ accept }}" {% endif %} {%-
-    if described %} aria-describedby="{{ described | join(' ') }}" {% endif %} {%- if error %} aria-invalid="true" {%
-    endif %}>
+  <input id="f-{{ name }}" name="{{ name }}" type="file" required {%- if accept %} accept="{{ accept }}" {% endif %}
+    {%- if autofocus %} autofocus{% endif %} {%- if described %} aria-describedby="{{ described | join(' ') }}" {% endif %}
+    {%- if error %} aria-invalid="true" {% endif %}>
   {%- if hint %}
   <p class="field-hint" id="f-{{ name }}-hint">{{ hint }}</p>
   {%- endif %}

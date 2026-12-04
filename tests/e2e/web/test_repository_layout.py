@@ -67,8 +67,8 @@ def test_fetched_repository_explains_why_it_cannot_be_rescanned(shell: Shell) ->
 
 
 @pytest.mark.parametrize("width", [PHONE_WIDTH, WIDE_WIDTH])
-def test_clean_scan_copy_names_only_the_scanner_that_ran(shell: Shell, width: int) -> None:
-    """Only `code.secrets` runs today (#212): a clean result must not claim the other checks."""
+def test_clean_scan_copy_describes_only_completed_checks(shell: Shell, width: int) -> None:
+    """Avoid promising scanner-specific coverage for snapshots analyzed before #95."""
     with patch_populated_ui(clean_scan=True):
         page = shell(DETAIL_PATH, "light", width=width)
         scroll_width, inner_width = page.evaluate(
@@ -76,7 +76,7 @@ def test_clean_scan_copy_names_only_the_scanner_that_ran(shell: Shell, width: in
         )
 
     main = page.locator("main").inner_text()
-    assert "The secret scan completed and found no hardcoded secrets." in main
+    assert "The completed checks found no issues." in main
     assert "vulnerable" not in main.lower()
     assert "risky code" not in main.lower()
     assert scroll_width <= inner_width

@@ -67,9 +67,9 @@ DB, Redis or Docker credentials. Each part refuses rather than guesses:
   plain `http://` with a host; wall time is at most 840 s, below the proxy's 900 s, so
   the launcher's own kill fires first; `runc` is refused in prod.
 - `catalog.py`: each analyzer's command, wall-time cap, and limits are code (`binary-native`,
-  `gitleaks`, `osv-scanner`), and its image digest comes from `SANDBOX_IMAGES_LOCK` (default
-  `sandbox-images.lock`); `load_catalog` keeps only analyzers present in both. The committed lock
-  pins the multi-arch GHCR images; in dev, `make sandbox-images` writes a local
+  `gitleaks`, `osv-scanner`, `trivy`), and its image digest comes from `SANDBOX_IMAGES_LOCK`
+  (default `sandbox-images.lock`); `load_catalog` keeps only analyzers present in both. The
+  committed lock pins the multi-arch GHCR images; in dev, `make sandbox-images` writes a local
   `.sandbox/images.lock`.
 - `artifacts.py`: `resolve_artifact` returns `{root}/{uuid}` only if it is a real directory
   directly inside the root, never a symlink; `ArtifactNotFound` never names the path.
@@ -580,7 +580,7 @@ flowchart LR
 | `ai` | LLM calls: connection tests, triage runs, exposure summaries (one call per job) | monthly token budget per org; never fails a scan |
 | `fetch` *(later)* | git smart-HTTP fetches | egress to allowlisted forges through ScopeGuard; no access to `sandbox-launcher`; never parses repository content (ADR 0017) |
 | `active` | verified active checks (`dns.takeover.http`, `dns.axfr`, upcoming website checks) | dedicated `worker-active` on isolated `active-egress` network, per-`(org, host)` Redis rate/concurrency limits, identifying `User-Agent`, gated by `ACTIVE_SCANS_ENABLED` (`false` default; #70, ADR 0033) |
-| `analysis` | code/binary analysis (`analysis.code_scan` / `code.secrets`, `analysis.binary_static` / `binary.native`) | `worker-analysis` never parses artifacts; the launcher runs each job in a fresh gVisor container with no network, no credentials, read-only input and CPU/memory/PID/time/disk caps (ADRs 0016, 0035, 0036). Production pins analyzer images by digest; dev uses the opt-in `sandbox` profile. |
+| `analysis` | code/binary analysis (`analysis.code_scan` / `code.secrets` then `code.config` for archive uploads and rescans; `analysis.binary_static` / `binary.native`) | `worker-analysis` never parses artifacts; the launcher runs each job in a fresh gVisor container with no network, no credentials, read-only input and CPU/memory/PID/time/disk caps (ADRs 0016, 0035, 0036). Production pins analyzer images by digest; dev uses the opt-in `sandbox` profile. |
 
 - `infra/queue.py`: `create_celery(settings)` (Redis broker + result backend from `REDIS_URL`,
   JSON only, `acks_late` + `reject_on_worker_lost`, prefetch 1, results ignored unless a

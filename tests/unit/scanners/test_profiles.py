@@ -3,6 +3,7 @@ analysis scanner."""
 
 from attacksurf.domain.scope import HttpPermission
 from attacksurf.scanners.binary import native as _binary_native  # noqa: F401
+from attacksurf.scanners.code import config as _code_config  # noqa: F401
 from attacksurf.scanners.code import deps as _code_deps  # noqa: F401
 from attacksurf.scanners.code import secrets as _code_secrets  # noqa: F401
 from attacksurf.scanners.dns import axfr as _axfr  # noqa: F401
@@ -142,12 +143,17 @@ def test_code_profile_is_analysis_only_and_not_public() -> None:
     registry.validate(profile)
     assert CODE_PROFILE not in PROFILES
     assert not profile.discover
-    assert profile.checks == ("code.secrets", "code.deps")
+    assert profile.checks == ("code.secrets", "code.config", "code.deps")
     secrets_scanner = registry.get("code.secrets")
     assert secrets_scanner.queue == "analysis"
     assert secrets_scanner.grant.http is HttpPermission.NONE
     assert secrets_scanner.grant.dns_lookups == 0
     assert secrets_scanner.grant.sandbox_analyzers == frozenset({"gitleaks"})
+    config_scanner = registry.get("code.config")
+    assert config_scanner.queue == "analysis"
+    assert config_scanner.grant.http is HttpPermission.NONE
+    assert config_scanner.grant.dns_lookups == 0
+    assert config_scanner.grant.sandbox_analyzers == frozenset({"trivy"})
     deps_scanner = registry.get("code.deps")
     assert deps_scanner.queue == "analysis"
     assert deps_scanner.grant.http is HttpPermission.NONE

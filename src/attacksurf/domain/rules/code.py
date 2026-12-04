@@ -1,4 +1,4 @@
-"""Codebase secret-scanning rules (#212, ADR 0035)."""
+"""Codebase analysis rules: secrets (#212), dependencies (#93), and CI/CD, Docker & IaC (#95)."""
 
 from attacksurf.domain.findings import Severity
 from attacksurf.domain.rules.catalog import Rule
@@ -171,6 +171,190 @@ VULNERABLE_DEPENDENCY = Rule(
     ),
 )
 
+CI_PULL_REQUEST_TARGET_CHECKOUT = Rule(
+    id="code.ci.pull_request_target_checkout",
+    title="GitHub Actions workflow checks out pull request head under pull_request_target",
+    description=(
+        "A workflow triggered by pull_request_target checks out untrusted pull request head code. "
+        "Because pull_request_target runs in the context of the base repository with access to "
+        "secrets and write tokens, executing PR code enables repository compromise."
+    ),
+    default_severity=Severity.HIGH,
+    remediation=(
+        "Switch the trigger on $target to pull_request when building or testing PR code, or avoid "
+        "checking out the untrusted pull request head ref inside a pull_request_target workflow."
+    ),
+    references=(
+        "https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/",
+    ),
+)
+
+CI_SCRIPT_INJECTION = Rule(
+    id="code.ci.script_injection",
+    title="Untrusted GitHub event expression interpolated into workflow run script",
+    description=(
+        "A workflow run step directly interpolates a github.event.* expression. "
+        "Attacker-controlled event fields such as PR titles, branch names, or issue bodies can "
+        "inject arbitrary shell commands into the runner."
+    ),
+    default_severity=Severity.HIGH,
+    remediation=(
+        "Pass github.event.* values through an intermediate env: variable in the workflow step on "
+        "$target and reference the shell variable quoted instead of interpolating ${{ ... }} "
+        "directly into run:."
+    ),
+    references=(
+        "https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions#understanding-the-risk-of-script-injections",
+    ),
+)
+
+CI_UNPINNED_ACTION = Rule(
+    id="code.ci.unpinned_action",
+    title="Third-party GitHub Action is not pinned to a full commit SHA",
+    description=(
+        "A workflow references a third-party GitHub Action by a mutable tag or branch instead of a "
+        "full 40-character commit SHA. If the upstream tag is moved or compromised, malicious code "
+        "runs inside the CI pipeline."
+    ),
+    default_severity=Severity.MEDIUM,
+    remediation=(
+        "Pin third-party actions in $target to a full 40-character commit SHA (with an optional "
+        "version comment) and review updates before bumping the pin."
+    ),
+    references=(
+        "https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions#using-third-party-actions",
+    ),
+)
+
+CI_EXCESSIVE_PERMISSIONS = Rule(
+    id="code.ci.excessive_permissions",
+    title="GitHub Actions workflow grants write-all or omits permissions",
+    description=(
+        "A GitHub Actions workflow grants permissions: write-all or leaves token permissions "
+        "unspecified, relying on repository defaults that may grant broad write access to "
+        "GITHUB_TOKEN."
+    ),
+    default_severity=Severity.MEDIUM,
+    remediation=(
+        "Declare explicit least-privilege top-level permissions (for example permissions: "
+        "{ contents: read }) in the workflow on $target and grant additional scopes only on jobs "
+        "that require them."
+    ),
+    references=(
+        "https://docs.github.com/en/actions/security-for-github-actions/security-guides/automatic-token-authentication#modifying-the-permissions-for-the-github_token",
+    ),
+)
+
+DOCKER_ROOT_USER = Rule(
+    id="code.docker.root_user",
+    title="Dockerfile runs container as root without a non-root USER",
+    description=(
+        "The final build stage of a Dockerfile omits a non-root USER instruction or explicitly "
+        "switches back to root (UID 0), increasing the impact of a container compromise."
+    ),
+    default_severity=Severity.MEDIUM,
+    remediation=(
+        "Create a dedicated unprivileged account and add a non-root USER instruction (such as "
+        "USER 65532:65532) to the final stage of the Dockerfile in $target."
+    ),
+    references=("https://docs.docker.com/build/building/best-practices/#user",),
+)
+
+DOCKER_ADD_REMOTE_URL = Rule(
+    id="code.docker.add_remote_url",
+    title="Dockerfile uses ADD with a remote URL",
+    description=(
+        "A Dockerfile uses ADD to fetch a remote URL. Unlike curl or wget with explicit checksum "
+        "verification, remote ADD fetches unverified content into image layers without cleanup."
+    ),
+    default_severity=Severity.MEDIUM,
+    remediation=(
+        "Replace remote ADD instructions in $target with an explicit download step that verifies "
+        "a pinned SHA-256 checksum and removes temporary archives in the same RUN layer."
+    ),
+    references=("https://docs.docker.com/build/building/best-practices/#add-or-copy",),
+)
+
+DOCKER_SECRET_IN_ENV = Rule(
+    id="code.docker.secret_in_env",
+    title="Dockerfile embeds a secret or credential in ENV or ARG",
+    description=(
+        "A Dockerfile assigns a literal secret or credential value inside an ENV or ARG "
+        "instruction. Values in ENV and ARG persist in image metadata, layer history, and runtime "
+        "environments."
+    ),
+    default_severity=Severity.HIGH,
+    remediation=(
+        "Rotate the exposed credential immediately, remove literal secret defaults from ENV and "
+        "ARG in $target, and inject build secrets with BuildKit --mount=type=secret or runtime "
+        "secret managers."
+    ),
+    references=("https://docs.docker.com/build/building/secrets/",),
+)
+
+DOCKER_LATEST_TAG = Rule(
+    id="code.docker.latest_tag",
+    title="Dockerfile base image uses :latest or an unpinned tag",
+    description=(
+        "A Dockerfile FROM instruction uses the mutable :latest tag or omits a tag and digest, "
+        "causing non-reproducible builds that silently pull upstream changes."
+    ),
+    default_severity=Severity.LOW,
+    remediation=(
+        "Pin base images in $target to a specific version tag and immutable SHA-256 digest "
+        "(image:tag@sha256:...)."
+    ),
+    references=("https://docs.docker.com/build/building/best-practices/#from",),
+)
+
+IAC_PUBLIC_BUCKET = Rule(
+    id="code.iac.public_bucket",
+    title="Cloud storage bucket allows public access",
+    description=(
+        "Infrastructure-as-Code configuration defines a cloud storage bucket (AWS S3, Google "
+        "Cloud Storage, or Azure Blob Storage) without public-access blocks or with a public ACL "
+        "or policy."
+    ),
+    default_severity=Severity.HIGH,
+    remediation=(
+        "Disable public ACLs and anonymous IAM bindings on the storage bucket in $target and "
+        "enable full public-access block controls."
+    ),
+    references=(
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html",
+    ),
+)
+
+IAC_OPEN_INGRESS = Rule(
+    id="code.iac.open_ingress",
+    title="Infrastructure firewall or security group allows unrestricted 0.0.0.0/0 ingress",
+    description=(
+        "Infrastructure-as-Code configuration permits inbound network traffic from 0.0.0.0/0 (any "
+        "IP address) to a security group, network ACL, or firewall rule."
+    ),
+    default_severity=Severity.HIGH,
+    remediation=(
+        "Restrict ingress CIDR blocks in $target to specific trusted IP ranges, VPN gateways, or "
+        "private security-group references instead of 0.0.0.0/0."
+    ),
+    references=("https://cwe.mitre.org/data/definitions/284.html",),
+)
+
+IAC_PRIVILEGED_POD = Rule(
+    id="code.iac.privileged_pod",
+    title="Kubernetes workload runs a privileged container",
+    description=(
+        "A Kubernetes manifest sets securityContext.privileged: true on a container, granting "
+        "near-host root capabilities and weakening container isolation."
+    ),
+    default_severity=Severity.HIGH,
+    remediation=(
+        "Set securityContext.privileged to false (or omit it), drop unnecessary Linux "
+        "capabilities, and run containers as non-root in $target."
+    ),
+    references=("https://kubernetes.io/docs/concepts/security/pod-security-standards/#baseline",),
+)
+
 INTERNAL_HOST = Rule(
     id="code.references.internal_host",
     title="Internal endpoint in repository configuration",
@@ -196,4 +380,15 @@ CODE_RULES: tuple[Rule, ...] = (
     GENERIC_API_KEY,
     OTHER_SECRET,
     VULNERABLE_DEPENDENCY,
+    CI_PULL_REQUEST_TARGET_CHECKOUT,
+    CI_SCRIPT_INJECTION,
+    CI_UNPINNED_ACTION,
+    CI_EXCESSIVE_PERMISSIONS,
+    DOCKER_ROOT_USER,
+    DOCKER_ADD_REMOTE_URL,
+    DOCKER_SECRET_IN_ENV,
+    DOCKER_LATEST_TAG,
+    IAC_PUBLIC_BUCKET,
+    IAC_OPEN_INGRESS,
+    IAC_PRIVILEGED_POD,
 )

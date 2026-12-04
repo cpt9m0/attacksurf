@@ -526,6 +526,23 @@ def test_osv_scanner_image_matches_base_runs_as_sandbox_user_and_pins_release() 
     assert "osv.dev" in notice
 
 
+def test_trivy_image_matches_base_runs_as_sandbox_user_and_pins_release() -> None:
+    image_dir = IMAGES / "trivy"
+    dockerfile = (image_dir / "Dockerfile").read_text()
+    app_base = FROM_LINE.findall((ROOT / "Dockerfile").read_text())[0]
+
+    assert FROM_LINE.findall(dockerfile) == [app_base]
+    assert re.findall(r"^USER\s+(\S+)", dockerfile, re.MULTILINE) == [SANDBOX_USER]
+    assert "TMPDIR=/scratch" in dockerfile
+    assert "ARG TRIVY_VERSION=0.76.2" in dockerfile
+    assert "ARG TRIVY_SHA256_AMD64=" in dockerfile
+    assert "ARG TRIVY_SHA256_ARM64=" in dockerfile
+    assert (image_dir / "LICENSE-TRIVY.txt").is_file()
+    notice = (ROOT / "NOTICE").read_text()
+    assert "Trivy 0.76.2" in notice
+    assert "Apache-2.0" in notice
+
+
 def test_binary_native_collect_rpaths_flags_unsafe_entries_past_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

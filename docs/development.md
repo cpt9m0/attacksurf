@@ -239,11 +239,12 @@ make down                                        # stops everything, profile ser
   others, and create it `0755` when it is missing so the sandbox uid (65532) can still traverse it
   (#214). The proxy mounts it read-only: it checks the path but never reads the plaintext.
 - **Analyzer catalog and local images lock:** `CATALOG` ships `binary-native` (#102),
-  `gitleaks` (#212), and `osv-scanner` (#93). For local builds, run `make sandbox-images` (which
-  writes `.sandbox/images.lock`) and set `SANDBOX_IMAGES_LOCK=.sandbox/images.lock` in `.env`
-  before starting the `sandbox` profile. The committed lock instead names the production GHCR
-  images. The `osv-scanner` analyzer also requires a fresh (< 7 days) offline snapshot in the
-  `attacksurf_osv` Docker volume populated by `passive.osv_sync` (`OSV_DB_ROOT`).
+  `gitleaks` (#212), `osv-scanner` (#93), and `trivy` (#95). For local builds, run
+  `make sandbox-images` (which writes `.sandbox/images.lock`) and set
+  `SANDBOX_IMAGES_LOCK=.sandbox/images.lock` in `.env` before starting the `sandbox` profile. The
+  committed lock instead names the production GHCR images. The `osv-scanner` analyzer also requires
+  a fresh (< 7 days) offline snapshot in the `attacksurf_osv` Docker volume populated by
+  `passive.osv_sync` (`OSV_DB_ROOT`).
 - **Fixture analyzers:** `SANDBOX_FIXTURE_ANALYZERS=true` (default `false`, refused when
   `ENV=prod`) adds `fixture-ok`, `fixture-probe`, `fixture-sleep` and `fixture-flood`. Each runs
   only if the lock at `SANDBOX_IMAGES_LOCK` maps its name to an image. Never add them to the

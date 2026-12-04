@@ -5,34 +5,44 @@
 **Updated:** 2026-12-04 · **Branch:** `93-code-deps` · **Issue:** #93 (PR #231)
 
 ## Status
-Blocked on missing Docker/BuildKit and GitHub credentials in this environment. All merge conflicts
-with `origin/main` (`53ec79d`) and local Codex review findings are resolved and staged on
-`93-code-deps`; `sandbox-images.lock` refresh, full DB/sandbox tests, push, GitHub `@codex review`,
-and PR #231 merge remain.
+Blocked on missing Docker/BuildKit, test PostgreSQL database, and GitHub credentials in this
+environment. All 25 merge conflicts with `origin/main` (`847e88c`, including #225 Repositories UI,
+#227 production sandbox, and #230 `code.config` / Trivy) are resolved and staged on `93-code-deps`,
+and `ruff`, `pyright`, `lint-imports`, and 3,719/3,721 unit tests pass. Remaining blockers before
+commit/push/merge: regenerate `sandbox-images.lock` (currently missing `"osv-scanner"`), run full
+DB + sandbox tests, push to `origin/93-code-deps`, run GitHub `@codex review` until clean, and
+merge PR #231.
 
 ## Last task
-- Merged `origin/main` (`53ec79d`, including `#225` Repositories UI and `#227` production sandbox)
-  into `93-code-deps` (`bf76573`) and resolved all 6 conflicts (`Dockerfile`, `compose.prod.yaml`,
-  `docs/architecture.md`, `docs/development.md`, `tests/integration/services/test_repos.py`,
-  `tests/unit/test_sandbox_compose.py`).
-- Updated `services/repos.py` (`start_repo_rescan`) to queue all `CODE_SCANNERS`, updated
-  `scripts/build-production-analyzers.sh`, `sandbox/images/osv-scanner/Dockerfile`, and
-  `tests/e2e/production_sandbox_smoke.sh` to include `osv-scanner`.
-- Addressed local `codex review` feedback: seeded initial OSV snapshot on `worker-passive` in
-  `scripts/deploy.sh` (and documented it in `docs/deployment.md`), fixed UUIDv7 ordering assertions
-  in `tests/integration/services/test_repos.py`, and rendered path-only dependency manifest
-  locations in `services/repo_views.py` and `templates/components/code_findings.html`.
+- Resolved the remaining merge conflicts with `origin/main` (`847e88c`) across code, tests, CI,
+  build scripts, `NOTICE`, and docs so `code.secrets`, `code.config`, and `code.deps` run together
+  in `CODE_PROFILE` / `CODE_SCANNERS`.
+- Fixed `tests/integration/services/test_osv_sync.py` so `_run_code_pipeline` registers and executes
+  all three `CODE_SCANNERS` (`code.secrets`, `code.config`, `code.deps`) with a clean `trivy`
+  sandbox stub.
+- Fixed `tests/e2e/production_sandbox_smoke.sh` so seeded `snapshot.json` updates `snapshot_id`
+  alongside `synced_at`, and shortened the module docstring in `src/attacksurf/domain/rules/code.py`
+  to satisfy `ruff` line-length limits.
+- Verified `uv run ruff check .`, `uv run ruff format --check .`, `uv run pyright` (0 errors),
+  `uv run lint-imports` (9 kept, 0 broken), and `uv run pytest tests/unit` (3,719 passed, 29
+  skipped, 2 expected failures on `sandbox-images.lock` missing `"osv-scanner"`).
 
 ## Next step
-On a host with Docker BuildKit (`moby/buildkit:v0.35.0` + QEMU `arm64`), PostgreSQL, and GitHub
-auth (`gh` / git credentials): run `scripts/build-production-analyzers.sh --print-lock > sandbox-images.lock`,
-verify `uv run pytest`, commit the staged merge, push `93-code-deps`, comment `@codex review` on
-PR #231, confirm clean Codex review + green CI on the new head SHA, and merge PR #231 to `main`.
+In an environment with Docker/BuildKit, PostgreSQL (`TEST_DATABASE_URL`), and GitHub credentials:
+1. Run `scripts/build-production-analyzers.sh --print-lock > sandbox-images.lock` (using the
+   CI-pinned `moby/buildkit:v0.35.0` builder) so all 4 analyzers (`binary-native`, `gitleaks`,
+   `osv-scanner`, `trivy`) are locked by multi-arch digest.
+2. Run full validations (`uv run ruff check .`, `uv run ruff format --check .`, `uv run pyright`,
+   `uv run lint-imports`, `SCALE_BUDGET_SECONDS=180 TEST_DATABASE_URL=... uv run pytest`, and
+   `make sandbox-test`).
+3. Finish the merge commit, push `93-code-deps`, trigger `@codex review` on PR #231 until clean on
+   the latest head, wait for green CI, and merge PR #231 to `main`.
+4. After `publish-analyzers` runs on `main`, ensure `attacksurf-sandbox-osv-scanner` is made public
+   in GHCR (see `docs/deployment.md`).
 
 ## Open threads
-- `sandbox-images.lock` still holds only `binary-native` and `gitleaks` from `main`; regenerating
-  it will add `osv-scanner` and refresh `gitleaks` (because `sandbox_tools/deps.py` changed
-  `src/attacksurf/sandbox_tools/`).
+- After merging to `main` and `publish-analyzers` completes, verify `attacksurf-sandbox-osv-scanner`
+  GHCR package visibility (see `docs/deployment.md`).
 - Pack-aware analysis remains #216; fetched Git packs cannot be rescanned by the archive analyzer.
 
 ## Notes for the next agent

@@ -25,6 +25,7 @@ from attacksurf.infra.crypto import HmacSecretHasher
 from attacksurf.infra.db.models import Asset, Finding, Job, Org, Scan, User, VulnCve, VulnSyncState
 from attacksurf.infra.scope_guard import ScopeGuard, UnverifiedOwnership
 from attacksurf.sandbox_tools import deps as deps_wrapper
+from attacksurf.scanners.code import config as _code_config  # noqa: F401
 from attacksurf.scanners.code import deps as _code_deps  # noqa: F401
 from attacksurf.scanners.code import secrets as _code_secrets  # noqa: F401
 from attacksurf.scanners.registry import registry
@@ -226,9 +227,27 @@ def _run_code_pipeline(
         def lookup_cves(self, cve_ids):
             return vulnintel.lookup_cves(db_session, cve_ids)
 
+    clean_config = json.dumps(
+        {
+            "version": 1,
+            "status": "ok",
+            "extraction": {
+                "format": "zip",
+                "files": 4,
+                "total_bytes": len(repo_zip),
+                "skipped": 0,
+                "skipped_sample": [],
+            },
+            "findings": [],
+            "skipped_files": {"vendored": 0, "generated": 0, "minified": 0, "large": 0},
+            "findings_truncated": False,
+            "capped_rules": [],
+        }
+    ).encode("utf-8")
     sandbox = _DispatchSandbox(
         {
             "gitleaks": SandboxResult(0, clean_secrets),
+            "trivy": SandboxResult(0, clean_config),
             "osv-scanner": SandboxResult(0, json.dumps(deps_payload).encode("utf-8")),
         }
     )
@@ -241,7 +260,7 @@ def _run_code_pipeline(
         vuln_intel=_SessionVulnIntel(),
     )
     events = _RecordingEvents()
-    for scanner_name in ("code.secrets", "code.deps"):
+    for scanner_name in repos.CODE_SCANNERS:
         code_scans.run_code_scan(
             db_session,
             org_id,

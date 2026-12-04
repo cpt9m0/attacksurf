@@ -105,18 +105,8 @@ def run_analysis_scan(
     if not _commit_output(session, run, spec=spec, output=output, events=events, catalog=catalog):
         return
 
-    if policy.retention_hours == 0:
-        # Multi-scanner pipelines (e.g. code.secrets -> code.deps) share one artifact; keep it
-        # until the last analysis job in this scan has finished.
-        remaining = session.scalars(
-            scoped(Job, org_id).where(
-                Job.scan_id == run.scan_id,
-                Job.stage == "analysis",
-                Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING)),
-            )
-        ).first()
-        if remaining is None:
-            _delete_after_analysis(session, store, org_id, run.artifact_id, spec=spec)
+    if policy.retention_hours == 0 and not _has_pending_analysis_jobs(session, org_id, run.scan_id):
+        _delete_after_analysis(session, store, org_id, run.artifact_id, spec=spec)
 
 
 def _prepare_run(
@@ -339,6 +329,20 @@ def _commit_output(
     for event in produced:
         events.publish(event)
     return True
+
+
+def _has_pending_analysis_jobs(session: Session, org_id: UUID, scan_id: UUID) -> bool:
+    """True while another `analysis` job on `scan_id` still needs the artifact."""
+    return (
+        session.scalars(
+            scoped(Job, org_id).where(
+                Job.scan_id == scan_id,
+                Job.stage == "analysis",
+                Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING)),
+            )
+        ).first()
+        is not None
+    )
 
 
 def _delete_after_analysis(
