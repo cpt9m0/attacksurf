@@ -1,0 +1,12 @@
+{
+  "state": "active",
+  "role": "admin",
+  "organization": {
+    "login": "acme-corp",
+    "id": 1001
+  },
+  "user": {
+    "login": "alice",
+    "id": 2002
+  }
+}

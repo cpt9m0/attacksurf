@@ -1,0 +1,10 @@
+{
+  "id": 424242,
+  "account": {
+    "login": "acme-corp",
+    "id": 1001,
+    "type": "Organization"
+  },
+  "repository_selection": "selected",
+  "suspended_at": null
+}

@@ -1,0 +1,9 @@
+{
+  "token": "fixture-ephemeral-installation-token-do-not-store",
+  "expires_at": "2026-12-01T22:00:00Z",
+  "permissions": {
+    "contents": "read",
+    "metadata": "read"
+  },
+  "repository_selection": "selected"
+}

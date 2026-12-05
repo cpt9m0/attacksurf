@@ -22,6 +22,7 @@ from attacksurf.domain.llm import ProviderKind
 from attacksurf.services import (
     asset_views,
     finding_views,
+    github_app,
     llm_usage,
     notifications,
     org_settings,
@@ -119,6 +120,7 @@ def _no_assets(monkeypatch: pytest.MonkeyPatch) -> None:
             email_enabled=True, min_severity=Severity.HIGH
         ),
     )
+    monkeypatch.setattr(github_app, "list_installations", lambda *_args, **_kw: ())
 
 
 @pytest.fixture

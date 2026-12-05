@@ -28,6 +28,14 @@ from attacksurf.domain.findings import (
     FindingStatus,
     InvalidFindingTransition,
 )
+from attacksurf.domain.github_app import (
+    GitHubApiError,
+    GitHubAppError,
+    GitHubAppNotConfigured,
+    GitHubInstallationConflict,
+    GitHubInstallationNotFound,
+    GitHubInstallationRevoked,
+)
 from attacksurf.domain.scans import (
     ScanAlreadyActive,
     ScanError,
@@ -40,8 +48,10 @@ from attacksurf.scanners.registry import registry
 from attacksurf.services import asset_views, finding_views, repo_views, scan_views
 from attacksurf.services import assets as assets_service
 from attacksurf.services import findings as findings_service
+from attacksurf.services import github_app as github_app_service
 from attacksurf.services import repos as repos_service
 from attacksurf.services import scans as scans_service
+from attacksurf.web import github as github_web
 from attacksurf.web.asset_params import parse_asset_filter
 from attacksurf.web.auth import get_settings, require_role
 from attacksurf.web.db import get_session
@@ -375,6 +385,92 @@ def archive_asset(asset_id: UUID) -> Response:
     except AssetNotFound as exc:
         return _asset_error(exc)
     return jsonify(_json(asset_views.get_asset(session, _org_id(), asset_id)))
+
+
+@bp.get("/github/installations")
+def list_github_installations() -> Response:
+    """List this organization's connected GitHub App installations (#90)."""
+    rows = github_app_service.list_installations(get_session(), _org_id())
+    return jsonify(items=[_json(row) for row in rows])
+
+
+@bp.get("/github/installations/<uuid:installation_pk>/repositories")
+@require_role(Role.ADMIN)
+def list_github_installation_repositories(installation_pk: UUID) -> Response:
+    """List accessible repositories for one organization's active GitHub App installation."""
+    session = get_session()
+    try:
+        github_app_service.get_installation(session, _org_id(), installation_pk)
+        client = github_web.get_github_app_client()
+        try:
+            installation, repos = github_app_service.list_installation_repositories(
+                session,
+                client,
+                org_id=_org_id(),
+                installation_pk=installation_pk,
+            )
+        finally:
+            client.close()
+    except GitHubAppError as exc:
+        return _github_error(exc)
+    return jsonify(
+        installation=_json(installation),
+        items=[_json(repo) for repo in repos],
+    )
+
+
+@bp.post("/github/installations/<uuid:installation_pk>/repositories")
+@require_role(Role.ADMIN)
+def import_github_installation_repositories(installation_pk: UUID) -> Response:
+    """Import selected repositories from a GitHub App installation into `repo` assets."""
+    body = request.get_json(silent=True)
+    raw_repos = body.get("repositories") if isinstance(body, dict) else None
+    if not isinstance(raw_repos, list) or not all(isinstance(item, str) for item in raw_repos):
+        return _error(422, 'Send {"repositories": ["owner/name", ...]}.')
+    session = get_session()
+    try:
+        github_app_service.get_installation(session, _org_id(), installation_pk)
+        client = github_web.get_github_app_client()
+        try:
+            result = github_app_service.import_repositories(
+                session,
+                client,
+                org_id=_org_id(),
+                installation_pk=installation_pk,
+                selected_full_names=raw_repos,
+                actor_id=current_user.session_user.user_id,
+            )
+        finally:
+            client.close()
+    except GitHubAppError as exc:
+        return _github_error(exc)
+    return jsonify(_json(result))
+
+
+@bp.post("/github/installations/<uuid:installation_pk>/disconnect")
+@require_role(Role.ADMIN)
+def disconnect_github_installation(installation_pk: UUID) -> Response:
+    """Disconnect one organization's GitHub App installation."""
+    try:
+        view = github_app_service.disconnect_installation(
+            get_session(),
+            org_id=_org_id(),
+            installation_pk=installation_pk,
+            actor_id=current_user.session_user.user_id,
+        )
+    except GitHubAppError as exc:
+        return _github_error(exc)
+    return jsonify(_json(view))
+
+
+def _github_error(exc: GitHubAppError) -> Response:
+    if isinstance(exc, GitHubInstallationNotFound):
+        return _error(404, str(exc))
+    if isinstance(exc, (GitHubInstallationConflict, GitHubInstallationRevoked)):
+        return _error(409, str(exc))
+    if isinstance(exc, (GitHubAppNotConfigured, GitHubApiError)):
+        return _error(503, str(exc))
+    return _error(422, str(exc))
 
 
 def _parse_status_body(body: Any) -> tuple[FindingStatus, str | None] | None:

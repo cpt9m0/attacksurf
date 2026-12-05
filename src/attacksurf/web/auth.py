@@ -50,7 +50,9 @@ log = structlog.get_logger(__name__)
 bp = Blueprint("auth", __name__)
 
 # Everything else requires a logged-in user (default deny).
-PUBLIC_ENDPOINTS = frozenset({"auth.login", "auth.signup", "static", "health.healthz"})
+PUBLIC_ENDPOINTS = frozenset(
+    {"auth.login", "auth.signup", "static", "health.healthz", "webhooks.github"}
+)
 LOGIN_LIMITS = ("5 per minute", "20 per hour")
 LOGIN_PER_EMAIL_LIMIT = "10 per hour"
 SIGNUP_LIMIT = "5 per hour"
@@ -103,7 +105,7 @@ def init_auth(app: Flask, settings: Settings) -> None:
     manager.user_loader(_load_user)
     # Before CSRFProtect: anonymous requests get 401/redirect, not a CSRF 400.
     app.before_request(_require_login)
-    CSRFProtect(app)
+    app.extensions["csrf"] = CSRFProtect(app)
     app.register_blueprint(bp)
     _apply_rate_limits(app, settings)
 

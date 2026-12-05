@@ -37,6 +37,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   verified with unit and real-container `sandbox_runtime` tests.
 
 ### Added
+- GitHub App repository import (`#90`): added GitHub App integration allowing org admins to
+  connect an installation via a session-bound `state` flow, list accessible repositories, and
+  import selected repositories as verified `repo` assets; installation tokens are minted on demand
+  per job in `services/github_app.py` (never persisted), and uninstall/suspension events are
+  reconciled via signed HMAC-SHA256 webhooks (`/webhooks/github`), admin disconnect, and API
+  404/403 responses (`0019_add_github_installations`).
 - Codebase static analysis (`#94`): added the sandboxed `opengrep` analyzer image (v2.0.0,
   LGPL-2.1, documented in `NOTICE`) with curated first-party AGPL rules for Python, JS/TS, Go,
   Java, and PHP, stdlib-only `sandbox_tools/sast.py` wrapper with vendored/minified/generated/large

@@ -40,6 +40,7 @@ from attacksurf.web.queue import init_queue
 from attacksurf.web.security import init_security_headers
 from attacksurf.web.ui import bp as ui_bp
 from attacksurf.web.uploads import init_uploads
+from attacksurf.web.webhooks import bp as webhooks_bp
 
 
 def create_app(settings: Settings | None = None) -> Flask:
@@ -64,6 +65,9 @@ def create_app(settings: Settings | None = None) -> Flask:
     app.register_blueprint(ui_bp)
     app.register_blueprint(health_bp)
     app.register_blueprint(api_v1_bp)
+    app.register_blueprint(webhooks_bp)
+    # Signed HMAC-SHA256 webhooks do not carry browser session CSRF tokens.
+    app.extensions["csrf"].exempt(webhooks_bp)
 
     log = structlog.get_logger(__name__)
     if settings.secret_key_generated:

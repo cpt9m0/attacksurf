@@ -1,0 +1,5 @@
+{
+  "access_token": "fixture-ephemeral-user-oauth-token-do-not-store",
+  "token_type": "bearer",
+  "scope": ""
+}

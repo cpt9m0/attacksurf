@@ -1,5 +1,6 @@
 """HTML UI blueprint (Jinja + HTMX pages)."""
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -16,6 +17,9 @@ from flask import (
     redirect,
     request,
     url_for,
+)
+from flask import (
+    session as flask_session,
 )
 from flask_login import current_user
 from werkzeug.exceptions import HTTPException
@@ -34,6 +38,16 @@ from attacksurf.domain.findings import (
     FindingNotFound,
     FindingStatus,
     Severity,
+)
+from attacksurf.domain.github_app import (
+    GitHubAppError,
+    GitHubInstallationConflict,
+    GitHubInstallationNotFound,
+    GitHubInstallationRevoked,
+    GitHubInstallationUnauthorized,
+    GitHubStateError,
+    new_install_state,
+    verify_install_state,
 )
 from attacksurf.domain.llm import ProviderKind
 from attacksurf.domain.net import DnsResolver
@@ -68,6 +82,7 @@ from attacksurf.services import (
 )
 from attacksurf.services import assets as assets_service
 from attacksurf.services import findings as findings_service
+from attacksurf.services import github_app as github_app_service
 from attacksurf.services import scans as scans_service
 from attacksurf.services.asset_views import AssetFilter, AssetStatus
 from attacksurf.services.finding_views import (
@@ -79,6 +94,7 @@ from attacksurf.services.org_settings import InvalidOrgSettings, OrgSettingsErro
 from attacksurf.services.scan_views import ScanFilter
 from attacksurf.services.uploads import AssetUpload
 from attacksurf.web import export as export_module
+from attacksurf.web import github as github_web
 from attacksurf.web import uploads
 from attacksurf.web.asset_params import parse_asset_filter
 from attacksurf.web.auth import get_settings, require_role
@@ -118,7 +134,7 @@ NAV_ITEMS = (
     NavItem("ui.repositories", "Repositories", "folder-git-2", subpages=("ui.repository_detail",)),
     NavItem("ui.scans", "Scans", "radar", subpages=("ui.scan_detail",)),
     NavItem("ui.findings", "Findings", "bug", subpages=("ui.finding_detail",)),
-    NavItem("ui.settings", "Settings", "settings"),
+    NavItem("ui.settings", "Settings", "settings", subpages=("ui.github_installation_repos",)),
 )
 # Binary assets don't exist yet (#101), so they aren't offered as a filter.
 _TYPE_LABELS = {
@@ -821,6 +837,179 @@ def test_ai_connection() -> BaseResponse:
     return redirect(url_for("ui.settings"), 303)
 
 
+_GITHUB_STATE_SESSION_KEY = "github_install_state"
+
+
+@bp.post("/settings/github/connect")
+@require_role(Role.ADMIN)
+def github_connect() -> BaseResponse:
+    """Start the GitHub App installation flow with a session-bound state token (#90)."""
+    state = new_install_state()
+    try:
+        client = github_web.get_github_app_client()
+        try:
+            install_url = github_app_service.start_installation(client, state=state)
+        finally:
+            client.close()
+    except GitHubAppError as exc:
+        flash(str(exc), "error")
+        return _navigate(url_for("ui.settings"))
+    flask_session[_GITHUB_STATE_SESSION_KEY] = {
+        "state": state,
+        "org_id": str(_org_id()),
+        "user_id": str(current_user.session_user.user_id),
+        "issued_at": int(time.time()),
+    }
+    if is_htmx_request():
+        # Keeps CSP `form-action 'self'` strict while navigating the browser to github.com.
+        return Response(status=200, headers={"HX-Redirect": install_url})
+    return redirect(install_url, 302)
+
+
+@bp.get("/settings/github/callback")
+@require_role(Role.ADMIN)
+def github_callback() -> BaseResponse:
+    """Verify the session-bound `state`, record the installation, and open the repo picker."""
+    pending = flask_session.pop(_GITHUB_STATE_SESSION_KEY, None)
+    if (
+        not isinstance(pending, dict)
+        or pending.get("org_id") != str(_org_id())
+        or pending.get("user_id") != str(current_user.session_user.user_id)
+    ):
+        abort(400)
+    try:
+        verify_install_state(
+            pending.get("state"),
+            request.args.get("state"),
+            issued_at=pending.get("issued_at"),
+            now=int(time.time()),
+        )
+    except GitHubStateError:
+        abort(400)
+
+    setup_action = request.args.get("setup_action", "install").strip().lower()
+    if setup_action == "request":
+        flash("GitHub App installation request submitted. Return after approval.", "info")
+        return redirect(url_for("ui.settings"), 303)
+
+    raw_id = request.args.get("installation_id", "").strip()
+    if not raw_id.isascii() or not raw_id.isdigit() or int(raw_id) <= 0:
+        abort(400)
+    installation_id = int(raw_id)
+    oauth_code = request.args.get("code", "").strip()
+    if not oauth_code:
+        abort(400)
+
+    try:
+        client = github_web.get_github_app_client()
+        try:
+            installation = github_app_service.complete_installation(
+                get_session(),
+                client,
+                org_id=_org_id(),
+                installation_id=installation_id,
+                oauth_code=oauth_code,
+                actor_id=current_user.session_user.user_id,
+            )
+        finally:
+            client.close()
+    except GitHubInstallationUnauthorized:
+        abort(403)
+    except GitHubInstallationConflict:
+        abort(409)
+    except GitHubAppError as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("ui.settings"), 303)
+
+    flash(f"Connected GitHub account {installation.account}.", "success")
+    return redirect(url_for("ui.github_installation_repos", installation_pk=installation.id), 303)
+
+
+@bp.get("/settings/github/installations/<uuid:installation_pk>/repos")
+@require_role(Role.ADMIN)
+def github_installation_repos(installation_pk: UUID) -> BaseResponse:
+    """List repositories accessible to one org installation so an admin can import them."""
+    session = get_session()
+    try:
+        # Check tenant ownership first so unknown/foreign IDs always 404 before any client setup.
+        github_app_service.get_installation(session, _org_id(), installation_pk)
+        client = github_web.get_github_app_client()
+        try:
+            installation, repositories = github_app_service.list_installation_repositories(
+                session,
+                client,
+                org_id=_org_id(),
+                installation_pk=installation_pk,
+            )
+        finally:
+            client.close()
+    except GitHubInstallationNotFound:
+        abort(404)
+    except GitHubAppError as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("ui.settings"), 303)
+    return render_page(
+        "pages/github_repos.html",
+        installation=installation,
+        repositories=repositories,
+    )
+
+
+@bp.post("/settings/github/installations/<uuid:installation_pk>/repos")
+@require_role(Role.ADMIN)
+def github_import_repos(installation_pk: UUID) -> BaseResponse:
+    """Import admin-selected repositories into `repo` assets verified by the installation."""
+    selected = request.form.getlist("repositories")
+    session = get_session()
+    try:
+        github_app_service.get_installation(session, _org_id(), installation_pk)
+        client = github_web.get_github_app_client()
+        try:
+            result = github_app_service.import_repositories(
+                session,
+                client,
+                org_id=_org_id(),
+                installation_pk=installation_pk,
+                selected_full_names=selected,
+                actor_id=current_user.session_user.user_id,
+            )
+        finally:
+            client.close()
+    except GitHubInstallationNotFound:
+        abort(404)
+    except GitHubInstallationRevoked as exc:
+        flash(str(exc), "error")
+        return _navigate(url_for("ui.settings"))
+    except GitHubAppError as exc:
+        flash(str(exc), "error")
+        return _navigate(url_for("ui.github_installation_repos", installation_pk=installation_pk))
+
+    added = len(result.imported) + len(result.reactivated)
+    if added:
+        noun = "repository" if added == 1 else "repositories"
+        flash(f"Imported {added} {noun} from GitHub.", "success")
+    else:
+        flash("Selected repositories are already in your assets.", "info")
+    return _navigate(url_for("ui.assets", type=AssetType.REPO.value))
+
+
+@bp.post("/settings/github/installations/<uuid:installation_pk>/disconnect")
+@require_role(Role.ADMIN)
+def github_disconnect(installation_pk: UUID) -> BaseResponse:
+    """Disconnect one organization's GitHub App installation."""
+    try:
+        github_app_service.disconnect_installation(
+            get_session(),
+            org_id=_org_id(),
+            installation_pk=installation_pk,
+            actor_id=current_user.session_user.user_id,
+        )
+    except GitHubInstallationNotFound:
+        abort(404)
+    flash("GitHub App installation disconnected.", "success")
+    return _navigate(url_for("ui.settings"))
+
+
 def get_dns_resolver() -> DnsResolver:
     current = get_settings()
     return DnsPythonResolver(
@@ -1125,10 +1314,15 @@ def _settings_page(
     overview = org_settings.get_org_budget_overview(session, org_id, app_settings)
     usage = llm_usage.get_usage_summary(session, org_id)
     test_status = org_settings.get_ai_test_status(session, org_id)
+    github_installations = github_app_service.list_installations(session, org_id)
+    is_admin = has_role(current_user.role, Role.ADMIN)
     return render_page(
         "pages/settings.html",
         status=status,
-        can_manage_ai=has_role(current_user.role, Role.ADMIN),
+        can_manage_ai=is_admin,
+        can_manage_github=is_admin,
+        github_configured=app_settings.github_app_configured,
+        github_installations=github_installations,
         overview=overview,
         usage=usage,
         test_status=test_status,
