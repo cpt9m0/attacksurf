@@ -2,7 +2,7 @@
 # Multi-stage image: `dev` (compose, hot reload, dev deps) and `prod` (no dev deps, non-root).
 # Base image is pinned by digest; Dependabot proposes updates.
 
-FROM python:3.15-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928 AS base
+FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS base
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     UV_COMPILE_BYTECODE=1 \
