@@ -1,5 +1,6 @@
 {
   "binary-native": "ghcr.io/cpt9m0/attacksurf-sandbox-binary-native@sha256:f9c7a6366d6855d4a9c396bf8d555607227ada77731dffe18fa7cb1c8d69af2e",
-  "gitleaks": "ghcr.io/cpt9m0/attacksurf-sandbox-gitleaks@sha256:738bfab455e8437c494f9214ce405c1f2f07c88d60c4547494ed29940c1f6990",
-  "trivy": "ghcr.io/cpt9m0/attacksurf-sandbox-trivy@sha256:f9e71828f9bdab662e59678dff2a53ef2b4c73ae489b4266abf1246fe45beb68"
+  "gitleaks": "ghcr.io/cpt9m0/attacksurf-sandbox-gitleaks@sha256:d0f441b1af7c48254cabf01bd6a3bc2742989daf84aa36c93912c2583b96925b",
+  "osv-scanner": "ghcr.io/cpt9m0/attacksurf-sandbox-osv-scanner@sha256:1fdad94066ccae1079d3f7e3cb3d1683f6cf3b5b8fd69182ffbaff74ff125adb",
+  "trivy": "ghcr.io/cpt9m0/attacksurf-sandbox-trivy@sha256:a99d14d29c23f9ea21f8d73f6393846c4259aaeec1c8017ca9d12659ba6852ea"
 }

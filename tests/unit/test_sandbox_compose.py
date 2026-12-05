@@ -255,6 +255,23 @@ def test_sandbox_services_publish_no_ports_and_are_opt_in(
     assert profiles == ["sandbox"], f"{name} has profiles {profiles}"
 
 
+@pytest.mark.parametrize("config_name", ["config", "production"])
+def test_only_worker_passive_mounts_the_osv_volume(
+    request: pytest.FixtureRequest, config_name: str
+) -> None:
+    rendered = request.getfixturevalue(config_name)
+    services = rendered["services"]
+    osv_holders = {
+        name
+        for name, service in services.items()
+        for _, source, target, _ in mounts(service)
+        if source == "osv" or target == "/var/lib/attacksurf/osv"
+    }
+
+    assert osv_holders == {PASSIVE}, f"services mounting OSV volume: {sorted(osv_holders)}"
+    assert rendered["volumes"]["osv"]["name"] == "attacksurf_osv"
+
+
 def test_production_sandbox_only_the_proxy_can_mount_the_socket(production: dict[str, Any]) -> None:
     services = production["services"]
     root = STAGING_ROOT
@@ -328,7 +345,7 @@ def test_production_sandbox_starts_hardened_without_app_secrets(production: dict
 
 def test_production_lock_allows_only_real_analyzers_by_registry_digest() -> None:
     images = json.loads((ROOT / "sandbox-images.lock").read_text())
-    assert set(images) == {"binary-native", "gitleaks", "trivy"}
+    assert set(images) == {"binary-native", "gitleaks", "osv-scanner", "trivy"}
     for analyzer, image in images.items():
         assert re.fullmatch(
             rf"ghcr\.io/cpt9m0/attacksurf-sandbox-{analyzer}@sha256:[0-9a-f]{{64}}", image

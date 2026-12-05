@@ -80,8 +80,8 @@ def test_upload_creates_repo_asset_artifact_and_queued_code_scan(db_session: Ses
     asset = db_session.get_one(Asset, upload.asset_id)
     artifact = db_session.get_one(Artifact, upload.artifact_id)
     scan = db_session.get_one(Scan, upload.scan_id)
-    all_jobs = db_session.scalars(select(Job).where(Job.scan_id == scan.id)).all()
-    analysis_jobs = [row for row in all_jobs if row.stage == "analysis"]
+    all_jobs = list(db_session.scalars(select(Job).where(Job.scan_id == scan.id)).all())
+    analysis_jobs = {row.scanner: row for row in all_jobs if row.stage == "analysis"}
     jobs_by_stage = {row.stage: row for row in all_jobs if row.stage != "analysis"}
     digest = hashlib.sha256(ZIP).hexdigest()
     assert (asset.type, asset.value, asset.source) == (
@@ -99,15 +99,17 @@ def test_upload_creates_repo_asset_artifact_and_queued_code_scan(db_session: Ses
     )
     assert scan.stats == {"revision": digest, "artifact_id": str(artifact.id)}
     assert set(jobs_by_stage) == {"diff", "finalize", "failure"}
-    assert [(j.scanner, j.status, j.asset_id) for j in analysis_jobs] == [
-        (scanner, JobStatus.QUEUED, asset.id) for scanner in CODE_SCANNERS
-    ]
+    assert set(analysis_jobs) == set(CODE_SCANNERS)
+    assert [
+        (analysis_jobs[name].stage, analysis_jobs[name].status, analysis_jobs[name].asset_id)
+        for name in CODE_SCANNERS
+    ] == [("analysis", JobStatus.QUEUED, asset.id) for _ in CODE_SCANNERS]
     # Sent only after everything was committed: a worker must find the rows.
     assert len(queue.workflows) == 1
     header, tail, error, committed = queue.workflows[0]
     assert header == ()
     assert tail == (
-        *(JobTask(CODE_SCAN_TASK, org_id, j.id) for j in analysis_jobs),
+        *(JobTask(CODE_SCAN_TASK, org_id, analysis_jobs[name].id) for name in CODE_SCANNERS),
         JobTask("passive.diff", org_id, jobs_by_stage["diff"].id),
         JobTask("passive.finalize", org_id, jobs_by_stage["finalize"].id),
     )
@@ -309,9 +311,9 @@ def test_rescan_queues_a_new_code_scan_of_the_stored_snapshot(db_session: Sessio
     scan = _rescan(db_session, org_id, upload.asset_id, queue=queue)
 
     artifact = db_session.get_one(Artifact, upload.artifact_id)
-    rows = db_session.scalars(select(Job).where(Job.scan_id == scan.id)).all()
-    analysis_jobs = {row.scanner: row for row in rows if row.stage == "analysis"}
-    jobs_by_stage = {row.stage: row for row in rows if row.stage != "analysis"}
+    all_jobs = list(db_session.scalars(select(Job).where(Job.scan_id == scan.id)).all())
+    analysis_jobs = {row.scanner: row for row in all_jobs if row.stage == "analysis"}
+    jobs_by_stage = {row.stage: row for row in all_jobs if row.stage != "analysis"}
     assert (scan.root_asset_id, scan.profile, scan.status) == (
         upload.asset_id,
         CODE_PROFILE,
@@ -319,17 +321,19 @@ def test_rescan_queues_a_new_code_scan_of_the_stored_snapshot(db_session: Sessio
     )
     assert scan.stats == {"revision": artifact.sha256, "artifact_id": str(artifact.id)}
     assert set(jobs_by_stage) == {"diff", "finalize", "failure"}
-    assert set(analysis_jobs) == {"code.secrets", "code.config"}
-    assert all(job.asset_id == upload.asset_id for job in analysis_jobs.values())
+    assert set(analysis_jobs) == set(CODE_SCANNERS)
+    assert [
+        (analysis_jobs[name].stage, analysis_jobs[name].status, analysis_jobs[name].asset_id)
+        for name in CODE_SCANNERS
+    ] == [("analysis", JobStatus.QUEUED, upload.asset_id) for _ in CODE_SCANNERS]
     header, tail, error, committed = queue.workflows[0]
     assert header == ()
     assert tail == (
-        JobTask(CODE_SCAN_TASK, org_id, analysis_jobs["code.secrets"].id),
-        JobTask(CODE_SCAN_TASK, org_id, analysis_jobs["code.config"].id),
+        *(JobTask(CODE_SCAN_TASK, org_id, analysis_jobs[name].id) for name in CODE_SCANNERS),
         JobTask("passive.diff", org_id, jobs_by_stage["diff"].id),
         JobTask("passive.finalize", org_id, jobs_by_stage["finalize"].id),
     )
-    assert error.task_name == "passive.fail_scan"
+    assert error == JobTask("passive.fail_scan", org_id, jobs_by_stage["failure"].id)
     assert committed is True
     audit_row = db_session.scalars(
         select(AuditLog).where(AuditLog.action == "repo.rescan_requested")

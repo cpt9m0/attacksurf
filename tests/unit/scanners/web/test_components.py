@@ -56,6 +56,10 @@ class _FakeVulnIntel:
         self.calls.append(key)
         return self._catalog.get(key, ())
 
+    def lookup_cves(self, cve_ids: object) -> dict[str, ProductVulnerability]:
+        del cve_ids
+        return {}
+
 
 def _vuln(
     cve_id: str,

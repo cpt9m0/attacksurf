@@ -132,7 +132,13 @@ Technology fingerprinting (`scanners/web/fingerprint.py`, #73) inspects only the
 already captured by `web.probe` (zero extra network requests, cookie names only, ReDoS-audited
 subset of GPL-3.0 `enthec/webappanalyzer` rules). Known-vulnerable component matching
 (`web.components`, #75) runs passively with `ScannerGrant()` (no outbound network) against the
-local global `vuln_cves` / `vuln_cpe_ranges` catalog via `VulnIntelLookup`. `web.tls` (#76)
+local global `vuln_cves` / `vuln_cpe_ranges` catalog via `VulnIntelLookup`. Offline dependency
+vulnerability scanning (`code.deps`, #93, ADR 0018) runs `osv-scanner` inside the networkless
+sandbox against a daily snapshot synced by `passive.osv_sync` (streaming, unparsed, pinned to
+`osv-vulnerabilities.storage.googleapis.com` with no redirects or content encoding, swapped
+atomically into `attacksurf_osv`, mounted read-only at `/data/osv` for `osv-scanner` only, and
+failing closed if older than 7 days), enriching CVE aliases with KEV/EPSS via `VulnIntelLookup`.
+`web.tls` (#76)
 inspects verified HTTPS URLs via `ctx.runtime.tls.inspect(..., probe_legacy=True)` on the
 allowlisted web ports and records only parsed chain-summary metadata (never private keys).
 `web.headers` (#77) runs passively on `Asset.details["web"]` captured by `web.probe` with

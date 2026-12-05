@@ -165,7 +165,7 @@ class RepoPage:
 @dataclass(frozen=True)
 class RepoLocation:
     path: str
-    line: int
+    line: int | None
     test_path: bool
     href: str | None  # blob URL at the scanned commit; None for uploads and unknown forges
 
@@ -261,14 +261,18 @@ def _revision(kind: str, prefix: str, value: str) -> Revision:
     return Revision(kind, f"{prefix} {short}", short, value)
 
 
-def blob_url(repo_value: str, revision: Revision | None, path: str, line: int) -> str | None:
-    """The forge's blob URL for `path:line` at the scanned commit, when one can be built.
+def blob_url(
+    repo_value: str, revision: Revision | None, path: str, line: int | None = None
+) -> str | None:
+    """The forge's blob URL for `path` (and optional `line`) at the scanned commit.
 
     Only known forges and a real commit revision: an uploaded snapshot has no repository to link
     to, and a guess would send the reviewer to the wrong file. Every path segment is
     percent-encoded, so an occurrence path can never add a query, fragment or host.
     """
-    if revision is None or revision.kind != "commit" or line < 1:
+    if revision is None or revision.kind != "commit":
+        return None
+    if line is not None and line < 1:
         return None
     host, _, rest = repo_value.partition("/")
     segments = rest.split("/")
@@ -281,6 +285,8 @@ def blob_url(repo_value: str, revision: Revision | None, path: str, line: int) -
     owner = "/".join(quote(segment, safe="") for segment in segments[:-1])
     name = quote(segments[-1], safe="")
     base = template.format(owner=owner, name=name, revision=revision.full)
+    if line is None:
+        return f"{base}/{quoted_path}"
     return f"{base}/{quoted_path}#L{line}"
 
 
@@ -620,7 +626,7 @@ def _groups(
 
 def _locations_by_finding(
     session: Session, org_id: UUID, finding_ids: list[UUID]
-) -> dict[UUID, tuple[tuple[tuple[str, int, bool], ...], int, bool]]:
+) -> dict[UUID, tuple[tuple[tuple[str, int | None, bool], ...], int, bool]]:
     """The newest evidence of each finding, reduced to `(path, line, test_path)` occurrences.
 
     Each scan appends a new evidence row per finding, so the newest one is picked in the database
@@ -650,30 +656,44 @@ def _locations_by_finding(
     return {finding_id: _occurrences(data) for finding_id, data in rows}
 
 
-def _occurrences(data: Any) -> tuple[tuple[tuple[str, int, bool], ...], int, bool]:
+def _occurrences(data: Any) -> tuple[tuple[tuple[str, int | None, bool], ...], int, bool]:
     """`((path, line, test_path), ...)`, the reported total and the scanner's truncation flag."""
     if not isinstance(data, dict):
         return (), 0, False
     raw = data.get("occurrences")
-    if not isinstance(raw, list):
-        single, total = _single_occurrence(data)
-        return single, total, False
-    parsed: list[tuple[str, int, bool]] = []
-    for item in raw[:MAX_LOCATIONS]:
-        if not isinstance(item, dict):
-            continue
-        path = _text(item.get("path"), MAX_PATH_LENGTH)
-        line = item.get("line")
-        if path is None or not isinstance(line, int) or isinstance(line, bool) or line < 1:
-            continue
-        parsed.append((path, line, item.get("test_path") is True))
-    total = len(raw)
-    # The secret scanner caps `occurrences` at 20 per finding and sets this flag; without it the
-    # page would present the capped list as complete and `locations_total` as the real count.
-    return tuple(parsed), total, data.get("occurrences_truncated") is True
+    if isinstance(raw, list):
+        parsed: list[tuple[str, int | None, bool]] = []
+        for item in raw[:MAX_LOCATIONS]:
+            if not isinstance(item, dict):
+                continue
+            path = _text(item.get("path"), MAX_PATH_LENGTH)
+            line = item.get("line")
+            if path is None or not isinstance(line, int) or isinstance(line, bool) or line < 1:
+                continue
+            parsed.append((path, line, item.get("test_path") is True))
+        total = len(raw)
+        # The secret scanner caps `occurrences` at 20 per finding and sets this flag; without it
+        # the page would present the capped list as complete and `locations_total` as the real
+        # count.
+        return tuple(parsed), total, data.get("occurrences_truncated") is True
+    sources = data.get("sources")
+    if isinstance(sources, list):
+        parsed_sources: list[tuple[str, int | None, bool]] = []
+        for item in sources[:MAX_LOCATIONS]:
+            if not isinstance(item, dict):
+                continue
+            path = _text(item.get("path"), MAX_PATH_LENGTH)
+            if path is None:
+                continue
+            parsed_sources.append((path, None, False))
+        return tuple(parsed_sources), len(sources), data.get("sources_truncated") is True
+    single, total = _single_occurrence(data)
+    return single, total, False
 
 
-def _single_occurrence(data: dict[str, Any]) -> tuple[tuple[tuple[str, int, bool], ...], int]:
+def _single_occurrence(
+    data: dict[str, Any],
+) -> tuple[tuple[tuple[str, int | None, bool], ...], int]:
     """Fallback for a scanner that reports one location per evidence record (`path` + `line`)."""
     path = _text(data.get("path"), MAX_PATH_LENGTH)
     line = data.get("line", data.get("start_line"))

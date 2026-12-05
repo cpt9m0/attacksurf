@@ -1,5 +1,6 @@
 """Vulnerability intelligence sync and product-version matching use cases (#74)."""
 
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, insert, select, update
@@ -16,6 +17,7 @@ from attacksurf.domain.vulnintel import (
     SyncSummary,
     is_valid_version,
     normalize_cpe_part,
+    normalize_cve_id,
     version_matches_range,
 )
 from attacksurf.infra.db.models import VulnCpeRange, VulnCve, VulnSyncState
@@ -387,8 +389,37 @@ def match_product(
     return tuple(results)
 
 
+def _to_product_vulnerability(cve: VulnCve) -> ProductVulnerability:
+    return ProductVulnerability(
+        cve_id=cve.cve_id,
+        description=cve.description,
+        published_at=cve.published_at,
+        cvss_v3_score=cve.cvss_v3_score,
+        cvss_v3_vector=cve.cvss_v3_vector,
+        cvss_v4_score=cve.cvss_v4_score,
+        cvss_v4_vector=cve.cvss_v4_vector,
+        in_kev=cve.in_kev,
+        kev_date_added=cve.kev_date_added,
+        epss_score=cve.epss_score,
+        epss_percentile=cve.epss_percentile,
+    )
+
+
+def lookup_cves(session: Session, cve_ids: Sequence[str]) -> dict[str, ProductVulnerability]:
+    """Return local NVD/KEV/EPSS metadata keyed by normalized CVE ID."""
+    normalized = sorted({cid for raw in cve_ids if (cid := normalize_cve_id(raw)) is not None})
+    if not normalized:
+        return {}
+    found: dict[str, ProductVulnerability] = {}
+    for offset in range(0, len(normalized), _DB_BATCH_SIZE):
+        batch = normalized[offset : offset + _DB_BATCH_SIZE]
+        for row in session.scalars(select(VulnCve).where(VulnCve.cve_id.in_(batch))):
+            found[row.cve_id] = _to_product_vulnerability(row)
+    return found
+
+
 class DbVulnIntelLookup:
-    """Short-lived read-only vulnerability catalog lookup for passive scanners."""
+    """Short-lived read-only vulnerability catalog lookup for passive and analysis scanners."""
 
     def __init__(self, session_factory: sessionmaker[Session]) -> None:
         self._session_factory = session_factory
@@ -398,3 +429,7 @@ class DbVulnIntelLookup:
     ) -> tuple[ProductVulnerability, ...]:
         with self._session_factory() as session:
             return match_product(session, vendor, product, version)
+
+    def lookup_cves(self, cve_ids: Sequence[str]) -> Mapping[str, ProductVulnerability]:
+        with self._session_factory() as session:
+            return lookup_cves(session, cve_ids)

@@ -57,8 +57,8 @@ def write_lock(tmp_path: Path, content: str) -> Path:
     return path
 
 
-def test_catalog_contains_binary_native_gitleaks_and_trivy_with_bounded_wall_times() -> None:
-    assert [spec.name for spec in CATALOG] == ["binary-native", "gitleaks", "trivy"]
+def test_catalog_contains_all_production_analyzers_with_bounded_wall_times() -> None:
+    assert [spec.name for spec in CATALOG] == ["binary-native", "gitleaks", "osv-scanner", "trivy"]
     native = CATALOG[0]
     assert native.command == (
         "/usr/local/bin/python",
@@ -79,7 +79,18 @@ def test_catalog_contains_binary_native_gitleaks_and_trivy_with_bounded_wall_tim
     assert gitleaks.wall_time_seconds == 180
     assert gitleaks.limits == SandboxLimits()
 
-    trivy = CATALOG[2]
+    osv = CATALOG[2]
+    assert osv.command == (
+        "/usr/local/bin/python",
+        "-I",
+        "-m",
+        "attacksurf.sandbox_tools.deps",
+        "/input/artifact",
+    )
+    assert osv.wall_time_seconds == 180
+    assert osv.limits == SandboxLimits()
+
+    trivy = CATALOG[3]
     assert trivy.command == (
         "/usr/local/bin/python",
         "-I",

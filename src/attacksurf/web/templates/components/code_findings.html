@@ -22,8 +22,9 @@
 <ul class="file-list" aria-label="Where this finding appears">
   {%- for location in finding.locations %}
   <li>
-    {%- if location.href %}<a class="mono" href="{{ location.href }}" rel="noreferrer noopener">{{ location.path }}:{{ location.line }}</a>
-    {%- else %}<span class="mono">{{ location.path }}:{{ location.line }}</span>{% endif %}
+    {%- set location_label = location.path ~ ":" ~ location.line if location.line is not none else location.path %}
+    {%- if location.href %}<a class="mono" href="{{ location.href }}" rel="noreferrer noopener">{{ location_label }}</a>
+    {%- else %}<span class="mono">{{ location_label }}</span>{% endif %}
     {%- if location.test_path %} <span class="muted">(test or fixture path)</span>{% endif %}
   </li>
   {%- endfor %}

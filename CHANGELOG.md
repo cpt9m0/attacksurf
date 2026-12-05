@@ -37,6 +37,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   verified with unit and real-container `sandbox_runtime` tests.
 
 ### Added
+- Codebase dependency vulnerability scanning (`#93`): added the sandboxed `osv-scanner` analyzer
+  image (v2.7.1, Apache-2.0, documented in `NOTICE`), stdlib-only `sandbox_tools/deps.py` wrapper
+  with trusted empty OSV config override, daily `passive.osv_sync` offline snapshot sync to the
+  `attacksurf_osv` volume (with cross-process lock and initial production deploy seeding in
+  `scripts/deploy.sh`), `code.deps` scanner plugin and `code.deps.vulnerable` rule enriched with
+  KEV/EPSS metadata, multi-scanner `code` upload/rescan pipelines (`code.secrets` + `code.config` +
+  `code.deps`), and path-only dependency manifest locations in the Repositories UI.
 - Repository configuration scanning (`#95`): archive uploads and rescans now check supported
   GitHub Actions, Dockerfile, Terraform and Kubernetes configurations after secret scanning.
   Findings appear in the repository's CI/CD and infrastructure category. The production sandbox

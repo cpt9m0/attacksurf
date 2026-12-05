@@ -33,6 +33,7 @@ from attacksurf.infra.db.models import (
 from attacksurf.infra.db.tenancy import scoped
 from attacksurf.infra.scope_guard import ScopeGuard, UnverifiedOwnership
 from attacksurf.scanners.code import config as _code_config  # noqa: F401
+from attacksurf.scanners.code import deps as _code_deps  # noqa: F401
 from attacksurf.scanners.code import secrets as _code_secrets  # noqa: F401
 from attacksurf.scanners.registry import registry
 from attacksurf.services import (
@@ -98,6 +99,29 @@ def _org(session: Session, slug: str = "acme") -> UUID:
     return org.id
 
 
+def _clean_deps_payload() -> bytes:
+    return json.dumps(
+        {
+            "version": 1,
+            "status": "ok",
+            "osv_snapshot": {
+                "snapshot_id": "20261201T034500Z-fixture1",
+                "synced_at": datetime.now(UTC).isoformat(),
+                "sha256": "a" * 64,
+            },
+            "extraction": {
+                "format": "zip",
+                "files": 1,
+                "total_bytes": 42,
+                "skipped": 0,
+                "skipped_sample": [],
+            },
+            "sources": [],
+            "packages": [],
+        }
+    ).encode("utf-8")
+
+
 def _upload_sample(
     session: Session, store: FakeArtifactStore, org_id: UUID, policy: ArtifactPolicy = POLICY_ZERO
 ) -> tuple[repos.AssetUpload, dict[str, Job]]:
@@ -111,7 +135,9 @@ def _upload_sample(
         source=io.BytesIO(ZIP),
         actor_id=None,
     )
-    all_jobs = session.scalars(select(Job).where(Job.scan_id == upload.scan_id)).all()
+    all_jobs = list(
+        session.scalars(select(Job).where(Job.scan_id == upload.scan_id).order_by(Job.id)).all()
+    )
     jobs_by_key: dict[str, Job] = {}
     for row in all_jobs:
         if row.stage == "analysis":
@@ -245,7 +271,7 @@ def test_run_code_scan_persists_findings_unstages_and_deletes_at_zero_retention(
 
     assert sandbox.calls == [("gitleaks", upload.artifact_id)]
     assert upload.artifact_id not in store.staged
-    # Artifact stays until the final analysis job (`code.config`) finishes.
+    # Artifact stays until every analysis job (`code.config` and `code.deps`) finishes.
     assert store.deleted == []
 
     code_scans.run_code_scan(
@@ -262,7 +288,7 @@ def test_run_code_scan_persists_findings_unstages_and_deletes_at_zero_retention(
 
     assert sandbox.calls == [("gitleaks", upload.artifact_id), ("trivy", upload.artifact_id)]
     assert upload.artifact_id not in store.staged
-    assert (org_id, upload.artifact_id) in store.deleted
+    assert store.deleted == []
     asset = db_session.get_one(Asset, upload.asset_id)
     assert asset.details["secrets_scan"]["format"] == "zip"
     assert asset.details["config_scan"]["format"] == "zip"
@@ -273,6 +299,22 @@ def test_run_code_scan_persists_findings_unstages_and_deletes_at_zero_retention(
     ]
     assert db_session.get_one(Job, jobs_by_stage["analysis"].id).status == JobStatus.COMPLETED
     assert db_session.get_one(Job, jobs_by_stage["code.config"].id).status == JobStatus.COMPLETED
+
+    deps_sandbox = _FakeSandbox(SandboxResult(0, _clean_deps_payload()))
+    code_scans.run_code_scan(
+        db_session,
+        org_id,
+        jobs_by_stage["code.deps"].id,
+        store=store,
+        policy=POLICY_ZERO,
+        registry=registry,
+        gate=_gate(deps_sandbox),
+        events=events,
+        retry_allowed=True,
+    )
+    assert deps_sandbox.calls == [("osv-scanner", upload.artifact_id)]
+    assert db_session.get_one(Job, jobs_by_stage["code.deps"].id).status == JobStatus.COMPLETED
+    assert (org_id, upload.artifact_id) in store.deleted
 
     scan_diff.diff_scan(db_session, org_id, jobs_by_stage["diff"].id, events)
     jobs.mark_job_completed(db_session, org_id, jobs_by_stage["diff"].id)
@@ -404,6 +446,17 @@ def test_rescanning_clean_repo_marks_previous_secret_fixed(db_session: Session) 
         events=_RecordingEvents(),
         retry_allowed=True,
     )
+    code_scans.run_code_scan(
+        db_session,
+        org_id,
+        first_jobs["code.deps"].id,
+        store=store,
+        policy=POLICY_KEEP,
+        registry=registry,
+        gate=_gate(_FakeSandbox(SandboxResult(0, _clean_deps_payload()))),
+        events=_RecordingEvents(),
+        retry_allowed=True,
+    )
     scan_diff.diff_scan(db_session, org_id, first_jobs["diff"].id, _RecordingEvents())
     jobs.mark_job_completed(db_session, org_id, first_jobs["diff"].id)
     scans.finalize_scan(
@@ -431,6 +484,17 @@ def test_rescanning_clean_repo_marks_previous_secret_fixed(db_session: Session) 
         policy=POLICY_KEEP,
         registry=registry,
         gate=_gate(_FakeSandbox(SandboxResult(0, _clean_config_payload()))),
+        events=_RecordingEvents(),
+        retry_allowed=True,
+    )
+    code_scans.run_code_scan(
+        db_session,
+        org_id,
+        second_jobs["code.deps"].id,
+        store=store,
+        policy=POLICY_KEEP,
+        registry=registry,
+        gate=_gate(_FakeSandbox(SandboxResult(0, _clean_deps_payload()))),
         events=_RecordingEvents(),
         retry_allowed=True,
     )
@@ -476,6 +540,17 @@ def test_rescanning_repo_updates_source_suppression_on_same_finding(db_session: 
             policy=POLICY_KEEP,
             registry=registry,
             gate=_gate(_FakeSandbox(SandboxResult(0, _clean_config_payload()))),
+            events=events,
+            retry_allowed=True,
+        )
+        code_scans.run_code_scan(
+            db_session,
+            org_id,
+            stages["code.deps"].id,
+            store=store,
+            policy=POLICY_KEEP,
+            registry=registry,
+            gate=_gate(_FakeSandbox(SandboxResult(0, _clean_deps_payload()))),
             events=events,
             retry_allowed=True,
         )
@@ -649,6 +724,7 @@ def test_finalize_scan_never_completes_when_analysis_job_is_not_completed(
     upload, jobs_by_stage = _upload_sample(db_session, store, org_id, POLICY_KEEP)
     db_session.get_one(Job, jobs_by_stage["analysis"].id).status = JobStatus.SKIPPED
     db_session.get_one(Job, jobs_by_stage["code.config"].id).status = JobStatus.COMPLETED
+    db_session.get_one(Job, jobs_by_stage["code.deps"].id).status = JobStatus.COMPLETED
     db_session.get_one(Job, jobs_by_stage["diff"].id).status = JobStatus.COMPLETED
     db_session.commit()
 
@@ -716,6 +792,17 @@ def test_repo_findings_and_scans_are_excluded_from_ai_triage_and_summary(
         policy=POLICY_KEEP,
         registry=registry,
         gate=_gate(_FakeSandbox(SandboxResult(0, _clean_config_payload()))),
+        events=_RecordingEvents(),
+        retry_allowed=True,
+    )
+    code_scans.run_code_scan(
+        db_session,
+        org_id,
+        jobs_by_stage["code.deps"].id,
+        store=store,
+        policy=POLICY_KEEP,
+        registry=registry,
+        gate=_gate(_FakeSandbox(SandboxResult(0, _clean_deps_payload()))),
         events=_RecordingEvents(),
         retry_allowed=True,
     )

@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import secrets
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
@@ -21,6 +22,7 @@ from attacksurf.infra.db.models import Evidence, Finding, Job, Org, Scan, User
 from attacksurf.infra.queue import queue_for
 from attacksurf.infra.scope_guard import ScopeGuard, UnverifiedOwnership
 from attacksurf.scanners.code import config as _code_config  # noqa: F401
+from attacksurf.scanners.code import deps as _code_deps  # noqa: F401
 from attacksurf.scanners.code import secrets as _code_secrets  # noqa: F401
 from attacksurf.scanners.registry import registry
 from attacksurf.services import (
@@ -70,6 +72,29 @@ _CLEAN_CONFIG = json.dumps(
 ).encode("utf-8")
 
 
+def _clean_deps() -> bytes:
+    return json.dumps(
+        {
+            "version": 1,
+            "status": "ok",
+            "osv_snapshot": {
+                "snapshot_id": "20261201T034500Z-fixture1",
+                "synced_at": datetime.now(UTC).isoformat(),
+                "sha256": "a" * 64,
+            },
+            "extraction": {
+                "format": "zip",
+                "files": 1,
+                "total_bytes": 64,
+                "skipped": 0,
+                "skipped_sample": [],
+            },
+            "sources": [],
+            "packages": [],
+        }
+    ).encode("utf-8")
+
+
 class _FakeSandbox:
     def __init__(self, stdout: bytes) -> None:
         self._stdout = stdout
@@ -78,6 +103,8 @@ class _FakeSandbox:
         del artifact_id
         if analyzer == "trivy":
             return SandboxResult(exit_code=0, stdout=_CLEAN_CONFIG)
+        if analyzer == "osv-scanner":
+            return SandboxResult(exit_code=0, stdout=_clean_deps())
         return SandboxResult(exit_code=0, stdout=self._stdout)
 
 

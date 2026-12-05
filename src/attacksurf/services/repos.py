@@ -60,7 +60,7 @@ from attacksurf.services.uploads import (
 log = structlog.get_logger(__name__)
 
 CODE_SCAN_TASK = "analysis.code_scan"
-CODE_SCANNERS = ("code.secrets", "code.config")
+CODE_SCANNERS = ("code.secrets", "code.config", "code.deps")
 REPO_FETCH_TASK = "fetch.repository"
 _CODE_SCAN = AnalysisRequest(
     ArtifactKind.REPO,

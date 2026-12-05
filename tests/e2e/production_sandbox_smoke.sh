@@ -29,8 +29,8 @@ done
 # The PR build cannot push to GHCR. Use exactly the same local analyzer Dockerfiles; the
 # analyzer-lock check separately compares the real multi-arch output to the committed pins.
 jq -n --arg gitleaks "$SANDBOX_GITLEAKS_IMAGE" --arg native "$SANDBOX_BINARY_NATIVE_IMAGE" \
-  --arg trivy "$SANDBOX_TRIVY_IMAGE" \
-  '{gitleaks: $gitleaks, "binary-native": $native, trivy: $trivy}' > "$work/lock.json"
+  --arg osv "$SANDBOX_OSV_SCANNER_IMAGE" --arg trivy "$SANDBOX_TRIVY_IMAGE" \
+  '{gitleaks: $gitleaks, "binary-native": $native, "osv-scanner": $osv, trivy: $trivy}' > "$work/lock.json"
 cat > "$work/override.yaml" <<EOF
 services:
   sandbox-proxy:
@@ -59,4 +59,36 @@ for host in ('sandbox-proxy', sys.argv[1]):
     connection.close()
     raise AssertionError('analysis worker can connect directly to the sandbox proxy')
 PY
+# Seed the offline OSV fixture snapshot into worker-passive's volume so code.deps can run offline.
+tar -C tests/fixtures/osv/snapshot -cf - . | compose exec -T worker-passive python -c '
+import io, json, os, shutil, sys, tarfile
+from datetime import UTC, datetime
+from pathlib import Path
+
+root = Path("/var/lib/attacksurf/osv")
+snap_id = "20261201T034500Z-smoke1"
+snap_dir = root / "snapshots" / snap_id
+if snap_dir.exists():
+    shutil.rmtree(snap_dir)
+snap_dir.mkdir(parents=True, exist_ok=True)
+with tarfile.open(fileobj=io.BytesIO(sys.stdin.buffer.read()), mode="r:") as tf:
+    tf.extractall(snap_dir, filter="data")
+meta_path = snap_dir / "snapshot.json"
+meta = json.loads(meta_path.read_text(encoding="utf-8"))
+meta["snapshot_id"] = snap_id
+meta["synced_at"] = datetime.now(UTC).isoformat()
+meta_path.write_text(json.dumps(meta, sort_keys=True), encoding="utf-8")
+for dirpath, dirnames, filenames in os.walk(root):
+    os.chmod(dirpath, 0o755)
+    for d in dirnames:
+        os.chmod(os.path.join(dirpath, d), 0o755)
+    for f in filenames:
+        fp = os.path.join(dirpath, f)
+        if not os.path.islink(fp):
+            os.chmod(fp, 0o644)
+link = root / "current"
+if link.is_symlink() or link.exists():
+    link.unlink()
+link.symlink_to(f"snapshots/{snap_id}")
+'
 compose run --rm -T --no-deps web python - < tests/e2e/production_sandbox_smoke.py

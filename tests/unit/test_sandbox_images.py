@@ -508,6 +508,24 @@ def test_gitleaks_image_matches_base_runs_as_sandbox_user_and_pins_release() -> 
     assert "MIT" in notice
 
 
+def test_osv_scanner_image_matches_base_runs_as_sandbox_user_and_pins_release() -> None:
+    image_dir = IMAGES / "osv-scanner"
+    dockerfile = (image_dir / "Dockerfile").read_text()
+    app_base = FROM_LINE.findall((ROOT / "Dockerfile").read_text())[0]
+
+    assert FROM_LINE.findall(dockerfile) == [app_base]
+    assert re.findall(r"^USER\s+(\S+)", dockerfile, re.MULTILINE) == [SANDBOX_USER]
+    assert "TMPDIR=/scratch" in dockerfile
+    assert "ARG OSV_SCANNER_VERSION=2.7.1" in dockerfile
+    assert "ARG OSV_SCANNER_SHA256_AMD64=" in dockerfile
+    assert "ARG OSV_SCANNER_SHA256_ARM64=" in dockerfile
+    assert (image_dir / "LICENSE-OSV-SCANNER.txt").is_file()
+    notice = (ROOT / "NOTICE").read_text()
+    assert "osv-scanner 2.7.1" in notice
+    assert "Apache-2.0" in notice
+    assert "osv.dev" in notice
+
+
 def test_trivy_image_matches_base_runs_as_sandbox_user_and_pins_release() -> None:
     image_dir = IMAGES / "trivy"
     dockerfile = (image_dir / "Dockerfile").read_text()

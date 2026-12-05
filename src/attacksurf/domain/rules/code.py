@@ -1,4 +1,4 @@
-"""Codebase analysis rules: secrets (#212, ADR 0035) and CI/CD, Docker & IaC config (#95)."""
+"""Codebase analysis rules: secrets (#212), dependencies (#93), and CI/CD, Docker & IaC (#95)."""
 
 from attacksurf.domain.findings import Severity
 from attacksurf.domain.rules.catalog import Rule
@@ -147,6 +147,28 @@ OTHER_SECRET = Rule(
         "rotate it immediately and move it to runtime secret storage."
     ),
     references=("https://cwe.mitre.org/data/definitions/798.html",),
+)
+
+VULNERABLE_DEPENDENCY = Rule(
+    id="code.deps.vulnerable",
+    title="Repository uses a dependency with known vulnerabilities",
+    description=(
+        "A lockfile or manifest in the repository declares a third-party package version matching "
+        "known advisories in the offline OSV vulnerability database, enriched with CISA KEV and "
+        "FIRST EPSS signals when available. Matches derived only from manifests without a "
+        "lockfile carry low confidence."
+    ),
+    default_severity=Severity.MEDIUM,
+    remediation=(
+        "Upgrade $package ($ecosystem) from $version to $fixed_version in $target to address "
+        "$advisory_summary, prioritizing any advisories linked to CISA KEV entries."
+    ),
+    references=(
+        "https://osv.dev/",
+        "https://nvd.nist.gov/",
+        "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
+        "https://www.first.org/epss/",
+    ),
 )
 
 CI_PULL_REQUEST_TARGET_CHECKOUT = Rule(
@@ -357,6 +379,7 @@ CODE_RULES: tuple[Rule, ...] = (
     GOOGLE_API_KEY,
     GENERIC_API_KEY,
     OTHER_SECRET,
+    VULNERABLE_DEPENDENCY,
     CI_PULL_REQUEST_TARGET_CHECKOUT,
     CI_SCRIPT_INJECTION,
     CI_UNPINNED_ACTION,

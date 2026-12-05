@@ -179,6 +179,22 @@ prepare_sandbox() {
   done <<< "$refs"
 }
 
+seed_osv_snapshot() {
+  # On a fresh deployment, attacksurf_osv starts empty until the daily 03:45 UTC beat task;
+  # seed it on worker-passive before replacing services so code.deps never fails on first boot
+  # (ADR 0018 keeps all OSV downloads on the passive worker).
+  local rendered
+  rendered=$(compose config) || return 1
+  grep -Fq '/var/lib/attacksurf/osv' <<< "$rendered" || return 0
+  if compose run --rm -T --no-deps --entrypoint test worker-passive \
+      -f /var/lib/attacksurf/osv/current/snapshot.json; then
+    return 0
+  fi
+  log "seeding initial OSV vulnerability snapshot on worker-passive"
+  compose run --rm -T worker-passive \
+    python -c "from attacksurf.workers.tasks.system import osv_sync; osv_sync()"
+}
+
 smoke() {
   local attempt
   for ((attempt = 1; attempt <= HEALTH_ATTEMPTS; attempt++)); do
@@ -340,6 +356,14 @@ main() {
   if ! compose run --rm -T migrate; then
     log "ERROR: migration failed; web was not replaced, ${deployed:-the previous version} is still live"
     # Leave the checkout on what prod runs, so the next attempt starts from a known state.
+    if [ -n "$prev_sha" ]; then
+      git_ checkout --quiet --force --detach "$prev_sha" || log "WARNING: could not restore $prev_sha in $APP_DIR"
+    fi
+    exit 1
+  fi
+
+  if ! seed_osv_snapshot; then
+    log "ERROR: initial OSV snapshot sync failed; web was not replaced, ${deployed:-the previous version} is still live"
     if [ -n "$prev_sha" ]; then
       git_ checkout --quiet --force --detach "$prev_sha" || log "WARNING: could not restore $prev_sha in $APP_DIR"
     fi

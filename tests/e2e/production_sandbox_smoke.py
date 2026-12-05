@@ -1,4 +1,4 @@
-"""Upload to the disposable prod-profile stack and verify both archive scanners finish."""
+"""Upload to the disposable prod-profile stack and verify all archive scanners finish."""
 
 import hashlib
 import io
@@ -49,6 +49,7 @@ def main() -> None:
     with zipfile.ZipFile(archive, "w") as zf:
         zf.writestr("src/config.py", f'AWS_ACCESS_KEY_ID = "{dummy}"\n')
         zf.writestr("Dockerfile", "FROM ubuntu:24.04\nUSER root\n")
+        zf.writestr("requirements.txt", "requests==2.31.0\n")
     archive.seek(0)
     response = client.post(
         "/assets/upload",
@@ -84,6 +85,7 @@ def main() -> None:
                 )
         if status == ScanStatus.COMPLETED:
             assert "code.docker.root_user" in findings, "missing config finding"
+            assert "code.deps.vulnerable" in findings, "missing dependency finding"
             data = findings["code.secrets.aws_access_key"]
             evidence = json.dumps(data)
             assert dummy not in evidence, "raw secret was persisted"
@@ -91,7 +93,7 @@ def main() -> None:
                 "raw digest was persisted"
             )
             assert data.get("preview") == f"{dummy[:4]}…{dummy[-4:]}", "expected a redacted preview"
-            print("Production sandbox smoke: scan completed with secret and config findings")
+            print("Production sandbox smoke: scan completed with secret, config and deps findings")
             return
         time.sleep(1)
     raise AssertionError("production archive scan did not complete before the deadline")

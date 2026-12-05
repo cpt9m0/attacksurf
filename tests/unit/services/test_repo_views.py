@@ -6,6 +6,7 @@ from attacksurf.services.repo_views import (
     FindingCategory,
     RepoSource,
     Revision,
+    _occurrences,
     blob_url,
     finding_category,
     repo_revision,
@@ -108,3 +109,38 @@ def test_blob_url_refuses_a_path_that_escapes_the_repository(path: str) -> None:
 
 def test_blob_url_needs_a_positive_line() -> None:
     assert blob_url("github.com/acme/app", repo_revision(COMMIT), "app.py", 0) is None
+
+
+def test_blob_url_supports_path_only_locations_without_line_fragment() -> None:
+    revision = repo_revision(COMMIT)
+
+    assert (
+        blob_url("github.com/acme/app", revision, "backend/requirements.txt")
+        == f"https://github.com/acme/app/blob/{COMMIT}/backend/requirements.txt"
+    )
+    assert (
+        blob_url("gitlab.com/acme/app", revision, "poetry.lock", None)
+        == f"https://gitlab.com/acme/app/-/blob/{COMMIT}/poetry.lock"
+    )
+
+
+def test_occurrences_reads_dependency_manifest_sources_as_path_only_locations() -> None:
+    locations, total, truncated = _occurrences(
+        {
+            "ecosystem": "PyPI",
+            "package": "requests",
+            "version": "2.31.0",
+            "sources": [
+                {"path": "requirements.txt", "kind": "lockfile", "scope": "runtime"},
+                {"path": "services/api/uv.lock", "kind": "lockfile", "scope": "dev"},
+            ],
+            "sources_truncated": True,
+        }
+    )
+
+    assert locations == (
+        ("requirements.txt", None, False),
+        ("services/api/uv.lock", None, False),
+    )
+    assert total == 2
+    assert truncated is True

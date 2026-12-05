@@ -9,5 +9,12 @@ respective open-source licenses:
   License: Apache-2.0 (bundled in `binary-native` at `/usr/share/licenses/lief/LICENSE`)
 - gitleaks 8.30.1 (https://github.com/gitleaks/gitleaks)
   License: MIT (bundled in `gitleaks` at `/usr/share/licenses/gitleaks/LICENSE`)
+- osv-scanner 2.7.1 (https://github.com/google/osv-scanner)
+  License: Apache-2.0 (bundled in `osv-scanner` at `/usr/share/licenses/osv-scanner/LICENSE`)
 - Trivy 0.76.2 (https://github.com/aquasecurity/trivy)
   License: Apache-2.0 (bundled in `trivy` at `/usr/share/licenses/trivy/LICENSE`)
+
+Offline vulnerability advisory snapshots are synced from the OSV database
+(https://osv.dev, gs://osv-vulnerabilities), distributed under CC-BY-4.0 and the
+respective licenses of upstream advisory sources (including GHSA, PyPA, Go,
+RustSec, and NVD).

@@ -525,13 +525,15 @@ The launcher exits without `runsc`; neither fixtures nor `runc` are allowed in p
 CI checks that the built amd64/arm64 OCI indexes match the committed `sandbox-images.lock`. Only a
 push to `main` can run `publish-analyzers`, which publishes the exact digests to GHCR after the
 sandbox tests pass. GitHub makes new packages private by default; after the first publish, make
-`attacksurf-sandbox-gitleaks`, `attacksurf-sandbox-binary-native`, and `attacksurf-sandbox-trivy`
-public (or give root on the VPS read-only registry credentials if keeping packages private).
-The deploy timer leaves the old stack
-running and retries if a digest cannot be pulled. It checks the staging root and runtime, pulls the
-locked references before migrating or replacing services, and waits for all three services to be
+`attacksurf-sandbox-gitleaks`, `attacksurf-sandbox-binary-native`, `attacksurf-sandbox-osv-scanner`,
+and `attacksurf-sandbox-trivy` public (or give root on the VPS read-only registry credentials if
+keeping packages private). The deploy timer leaves the old stack running and retries if a digest
+cannot be pulled. It checks the staging root and runtime, pulls the locked references before
+migrating or replacing services, seeds the `attacksurf_osv` volume via `worker-passive`
+(`passive.osv_sync`) when no snapshot exists yet, and waits for all three sandbox services to be
 healthy. For a manual Compose deploy, pull in advance with
-`jq -er '.[]' sandbox-images.lock | xargs -r -n1 sudo docker pull`.
+`jq -er '.[]' sandbox-images.lock | xargs -r -n1 sudo docker pull` and seed the OSV volume once
+with `sudo docker compose -f compose.prod.yaml run --rm -T worker-passive python -c "from attacksurf.workers.tasks.system import osv_sync; osv_sync()"`.
 
 To update an analyzer, regenerate `sandbox-images.lock` with
 `scripts/build-production-analyzers.sh --print-lock` using the digest-pinned BuildKit builder in
