@@ -13,6 +13,8 @@ respective open-source licenses:
   License: Apache-2.0 (bundled in `osv-scanner` at `/usr/share/licenses/osv-scanner/LICENSE`)
 - Trivy 0.76.2 (https://github.com/aquasecurity/trivy)
   License: Apache-2.0 (bundled in `trivy` at `/usr/share/licenses/trivy/LICENSE`)
+- Opengrep 2.0.0 (https://github.com/opengrep/opengrep)
+  License: LGPL-2.1 (bundled in `opengrep` at `/usr/share/licenses/opengrep/LICENSE`)
 
 Offline vulnerability advisory snapshots are synced from the OSV database
 (https://osv.dev, gs://osv-vulnerabilities), distributed under CC-BY-4.0 and the

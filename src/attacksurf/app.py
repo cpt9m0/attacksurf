@@ -10,6 +10,7 @@ from attacksurf.infra.sentry import init_sentry
 from attacksurf.scanners.binary import native as _binary_native  # noqa: F401
 from attacksurf.scanners.code import config as _code_config  # noqa: F401
 from attacksurf.scanners.code import deps as _code_deps  # noqa: F401
+from attacksurf.scanners.code import sast as _code_sast  # noqa: F401
 from attacksurf.scanners.code import secrets as _code_secrets  # noqa: F401
 from attacksurf.scanners.dns import axfr as _dns_axfr  # noqa: F401
 from attacksurf.scanners.dns import caa as _dns_caa  # noqa: F401

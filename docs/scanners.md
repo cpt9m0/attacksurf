@@ -14,7 +14,7 @@ in this catalog (`src/attacksurf/domain/rules/`).
 | `web_active` | UI, API, CLI | `web.probe` | `web.components`, `web.tls`, `web.headers`, `web.cors`, `web.exposures`, `web.wordpress` | `1000` assets / root |
 | `dns_scheduled` | Scheduled rescans only (internal) | — | `dns.resolve`, `dns.email`, `dns.dnssec` | `1000` assets / root |
 | `binary_static` | Binary upload (`POST /assets/upload-binary`, internal) | — | `binary.native` | — |
-| `code` | Codebase upload (`POST /assets/upload`, internal) | — | `code.secrets`, `code.config`, `code.deps` | — |
+| `code` | Codebase upload (`POST /assets/upload`, internal) | — | `code.secrets`, `code.config`, `code.deps`, `code.sast` | — |
 
 > [!NOTE]
 > `dns_scheduled` is absent from user-selectable `PROFILES` so scheduled rescans run read-only DNS
@@ -54,10 +54,11 @@ job status when active scans are disabled or the target is unverified.
 | `code.secrets` | `repo` | No | 240 s | Networkless sandbox analyzer `gitleaks` (180 s wall time, no HTTP/DNS/TLS/RDAP grants) | Safely unpacks an uploaded archive inside the isolated sandbox, runs `gitleaks dir` with the image's fixed config and empty ignore file, drops raw secrets in the sandbox, keys SHA-256 digests with per-org HMAC, and groups redacted previews/locations into deduped findings. Matches named in the repository’s `.gitleaksignore` remain visible with a reason; `secrets_scan` reports their count. |
 | `code.config` | `repo` | No | 240 s | Networkless sandbox analyzer `trivy` (180 s wall time, no HTTP/DNS/TLS/RDAP grants) | Safely unpacks an uploaded archive inside the isolated sandbox, skips vendored files, runs pure-Python GitHub Actions (`code.ci.*`) and Dockerfile (`code.docker.*`) checks plus offline pinned `trivy config` for Terraform and Kubernetes (`code.iac.*`), ignores repository `.trivyignore`, redacts `ENV`/`ARG` secrets (never emitting raw values), and rejects both capped results (`too_many_findings`) and non-vendored skips of Dockerfile/workflow/IaC candidates (`incomplete_coverage`) so finding lifecycle cannot treat a partial tree as full coverage. |
 | `code.deps` | `repo` | No | 240 s | Networkless sandbox analyzer `osv-scanner` (180 s wall time, read-only `/data/osv` volume, local `VulnIntelLookup`) | Safely unpacks an uploaded archive inside the isolated sandbox, runs `osv-scanner` offline against the daily OSV snapshot (failing closed if missing or older than 7 days) across PyPI, npm, Go, Maven, Cargo (`crates.io`), RubyGems, Packagist, and NuGet, enriches CVE aliases with CISA KEV and FIRST EPSS from `vuln_cves`, marks manifest-only matches `low` confidence, and emits one `code.deps.vulnerable` finding per `(ecosystem, package, version)`. |
+| `code.sast` | `repo` | No | 240 s | Networkless sandbox analyzer `opengrep` (180 s wall time, no HTTP/DNS/TLS/RDAP grants) | Safely unpacks an uploaded archive inside the isolated sandbox, removes repo ignore files and skips vendored/minified/generated/large files, runs pinned offline Opengrep 2.0.0 with curated first-party rules for Python, JS/TS, Go, Java, and PHP, redacts secrets from ≤ 10-line snippets and paths (inside the sandbox and again on ingest), and enforces per-rule (50) and per-repo (200) caps. |
 
 ---
 
-## Detection Rules (90)
+## Detection Rules (100)
 
 ### DNS Records (`dns.resolve`)
 
@@ -233,6 +234,20 @@ only references covered by the org's live DNS proofs become graph links and disc
 | `code.iac.public_bucket` | `high` | Cloud storage bucket allows public access | [Amazon S3 Block Public Access](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html) |
 | `code.iac.open_ingress` | `high` | Infrastructure firewall or security group allows unrestricted 0.0.0.0/0 ingress | [CWE-284](https://cwe.mitre.org/data/definitions/284.html) |
 | `code.iac.privileged_pod` | `high` | Kubernetes workload runs a privileged container | [Kubernetes Pod Security Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/#baseline) |
+
+### Code Static Analysis (`code.sast`)
+
+| Rule ID | Default severity | Title | References |
+|---|---|---|---|
+| `code.sast.sql_injection` | `high` | Potential SQL injection via dynamic query construction | [CWE-89](https://cwe.mitre.org/data/definitions/89.html) |
+| `code.sast.command_injection` | `high` | Potential OS command injection via shell execution | [CWE-78](https://cwe.mitre.org/data/definitions/78.html) |
+| `code.sast.template_injection` | `high` | Potential server-side template or expression injection | [CWE-1336](https://cwe.mitre.org/data/definitions/1336.html) |
+| `code.sast.ssrf` | `high` | Potential server-side request forgery (SSRF) | [CWE-918](https://cwe.mitre.org/data/definitions/918.html) |
+| `code.sast.unsafe_deserialization` | `high` | Unsafe deserialization of untrusted data | [CWE-502](https://cwe.mitre.org/data/definitions/502.html) |
+| `code.sast.path_traversal` | `high` | Potential path traversal in filesystem access | [CWE-22](https://cwe.mitre.org/data/definitions/22.html) |
+| `code.sast.weak_crypto` | `medium` | Weak or deprecated cryptographic algorithm | [CWE-327](https://cwe.mitre.org/data/definitions/327.html) |
+| `code.sast.tls_verify_disabled` | `medium` | TLS certificate verification disabled in code | [CWE-295](https://cwe.mitre.org/data/definitions/295.html) |
+| `code.sast.debug_mode` | `medium` | Debug mode enabled in application or production configuration | [CWE-489](https://cwe.mitre.org/data/definitions/489.html) |
 
 ---
 

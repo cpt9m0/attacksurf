@@ -48,6 +48,13 @@ def main() -> None:
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as zf:
         zf.writestr("src/config.py", f'AWS_ACCESS_KEY_ID = "{dummy}"\n')
+        zf.writestr(
+            "src/app.py",
+            (
+                "def query(cursor, uid):\n"
+                '    cursor.execute(f"SELECT * FROM users WHERE id = {uid}")\n'
+            ),
+        )
         zf.writestr("Dockerfile", "FROM ubuntu:24.04\nUSER root\n")
         zf.writestr("requirements.txt", "requests==2.31.0\n")
     archive.seek(0)
@@ -86,6 +93,7 @@ def main() -> None:
         if status == ScanStatus.COMPLETED:
             assert "code.docker.root_user" in findings, "missing config finding"
             assert "code.deps.vulnerable" in findings, "missing dependency finding"
+            assert "code.sast.sql_injection" in findings, "missing SAST finding"
             data = findings["code.secrets.aws_access_key"]
             evidence = json.dumps(data)
             assert dummy not in evidence, "raw secret was persisted"
@@ -93,7 +101,9 @@ def main() -> None:
                 "raw digest was persisted"
             )
             assert data.get("preview") == f"{dummy[:4]}…{dummy[-4:]}", "expected a redacted preview"
-            print("Production sandbox smoke: scan completed with secret, config and deps findings")
+            print(
+                "Production sandbox smoke: scan completed with secret, config, deps, SAST findings"
+            )
             return
         time.sleep(1)
     raise AssertionError("production archive scan did not complete before the deadline")

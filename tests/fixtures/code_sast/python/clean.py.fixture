@@ -1,0 +1,48 @@
+# Clean Python SAST fixture (#94): safe patterns must produce zero findings.
+import hashlib
+import os
+import subprocess
+import flask
+import requests
+import yaml
+from flask import request
+
+
+def sql_safe(cursor, user_id):
+    return cursor.execute("SELECT * FROM users WHERE id = %s", (user_id,))
+
+
+def cmd_safe(host):
+    return subprocess.run(["ping", "-c", "1", host], check=False)
+
+
+def ssti_safe():
+    return flask.render_template_string("Hello world")
+
+
+def ssrf_safe():
+    payload = request.get_json()
+    return requests.post("https://example.com/events", json=payload, timeout=5)
+
+
+def deser_safe(raw):
+    return yaml.safe_load(raw)
+
+
+def path_safe():
+    name = os.path.basename(request.args.get("file", ""))
+    return open(f"/srv/uploads/{name}").read()
+
+
+def crypto_safe(data):
+    etag = hashlib.md5(data, usedforsecurity=False).hexdigest()
+    digest = hashlib.sha256(data).hexdigest()
+    return etag, digest
+
+
+def tls_safe(url):
+    return requests.get(url, verify=True, timeout=5)
+
+
+def debug_safe(app):
+    app.run(host="127.0.0.1", debug=False)

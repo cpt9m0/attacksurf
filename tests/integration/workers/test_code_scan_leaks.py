@@ -23,6 +23,7 @@ from attacksurf.infra.queue import queue_for
 from attacksurf.infra.scope_guard import ScopeGuard, UnverifiedOwnership
 from attacksurf.scanners.code import config as _code_config  # noqa: F401
 from attacksurf.scanners.code import deps as _code_deps  # noqa: F401
+from attacksurf.scanners.code import sast as _code_sast  # noqa: F401
 from attacksurf.scanners.code import secrets as _code_secrets  # noqa: F401
 from attacksurf.scanners.registry import registry
 from attacksurf.services import (
@@ -72,6 +73,27 @@ _CLEAN_CONFIG = json.dumps(
 ).encode("utf-8")
 
 
+_CLEAN_SAST = json.dumps(
+    {
+        "version": 1,
+        "status": "ok",
+        "engine": "opengrep",
+        "engine_version": "2.0.0",
+        "extraction": {
+            "format": "zip",
+            "files": 1,
+            "total_bytes": 64,
+            "skipped": 0,
+            "skipped_sample": [],
+        },
+        "skipped_files": {"vendored": 0, "minified": 0, "generated": 0, "large": 0},
+        "findings": [],
+        "findings_truncated": False,
+        "capped_rules": [],
+    }
+).encode("utf-8")
+
+
 def _clean_deps() -> bytes:
     return json.dumps(
         {
@@ -105,6 +127,8 @@ class _FakeSandbox:
             return SandboxResult(exit_code=0, stdout=_CLEAN_CONFIG)
         if analyzer == "osv-scanner":
             return SandboxResult(exit_code=0, stdout=_clean_deps())
+        if analyzer == "opengrep":
+            return SandboxResult(exit_code=0, stdout=_CLEAN_SAST)
         return SandboxResult(exit_code=0, stdout=self._stdout)
 
 

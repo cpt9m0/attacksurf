@@ -37,6 +37,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   verified with unit and real-container `sandbox_runtime` tests.
 
 ### Added
+- Codebase static analysis (`#94`): added the sandboxed `opengrep` analyzer image (v2.0.0,
+  LGPL-2.1, documented in `NOTICE`) with curated first-party AGPL rules for Python, JS/TS, Go,
+  Java, and PHP, stdlib-only `sandbox_tools/sast.py` wrapper with vendored/minified/generated/large
+  skip rules, per-rule/per-repo caps, and secret-redacted ≤ 10-line snippets, `code.sast` scanner
+  plugin and 9 `code.sast.*` rules wired into `CODE_PROFILE` / `CODE_SCANNERS`, and truncation-safe
+  diff lifecycle handling so capped or partial SAST runs never auto-fix omitted findings.
 - Codebase dependency vulnerability scanning (`#93`): added the sandboxed `osv-scanner` analyzer
   image (v2.7.1, Apache-2.0, documented in `NOTICE`), stdlib-only `sandbox_tools/deps.py` wrapper
   with trusted empty OSV config override, daily `passive.osv_sync` offline snapshot sync to the

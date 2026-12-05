@@ -1,0 +1,2864 @@
+{
+  "version": "2.0.0",
+  "results": [
+    {
+      "check_id": "go-sql-injection",
+      "path": "/scratch/src/tree/go/vuln.go",
+      "start": {
+        "line": 17,
+        "col": 9,
+        "offset": 283
+      },
+      "end": {
+        "line": 17,
+        "col": 71,
+        "offset": 345
+      },
+      "extra": {
+        "metavars": {
+          "$DB": {
+            "start": {
+              "line": 17,
+              "col": 9,
+              "offset": 283
+            },
+            "end": {
+              "line": 17,
+              "col": 11,
+              "offset": 285
+            },
+            "abstract_content": "db"
+          }
+        },
+        "message": "SQL query constructed with fmt.Sprintf or string concatenation instead of placeholders.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.sql_injection",
+          "cwe": "CWE-89",
+          "confidence": "HIGH"
+        },
+        "severity": "ERROR",
+        "fingerprint": "61b7219249e73647ac6fbe94b03dccb846f898a6d85035017f77f624230b14a415fdb0926c1aada74d4f44a45d522d71e468e377046aa1fa0e1daef6b447f330_0",
+        "lines": "\treturn db.Query(fmt.Sprintf(\"SELECT * FROM users WHERE id = %s\", id))",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "go-command-injection",
+      "path": "/scratch/src/tree/go/vuln.go",
+      "start": {
+        "line": 21,
+        "col": 9,
+        "offset": 401
+      },
+      "end": {
+        "line": 21,
+        "col": 52,
+        "offset": 444
+      },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": {
+              "line": 1,
+              "col": 2,
+              "offset": 1
+            },
+            "end": {
+              "line": 1,
+              "col": 4,
+              "offset": 3
+            },
+            "abstract_content": "sh"
+          },
+          "$SHELL": {
+            "start": {
+              "line": 21,
+              "col": 22,
+              "offset": 414
+            },
+            "end": {
+              "line": 21,
+              "col": 26,
+              "offset": 418
+            },
+            "abstract_content": "\"sh\""
+          },
+          "$CMD": {
+            "start": {
+              "line": 21,
+              "col": 34,
+              "offset": 426
+            },
+            "end": {
+              "line": 21,
+              "col": 51,
+              "offset": 443
+            },
+            "abstract_content": "\"ping -c 1 \"+host"
+          }
+        },
+        "message": "OS command executed via a shell with dynamic input or tainted arguments.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.command_injection",
+          "cwe": "CWE-78",
+          "confidence": "HIGH"
+        },
+        "severity": "ERROR",
+        "fingerprint": "03858cbd2298e13eb9b03e14cbc16a10e723f4fec23dfa20ad6cb5c614e8bbc700c377553a56264b16ba0b38e2ac565587513c23c0ea9ef90267a3fc00a11c54_0",
+        "lines": "\treturn exec.Command(\"sh\", \"-c\", \"ping -c 1 \"+host).Output()",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "go-template-injection",
+      "path": "/scratch/src/tree/go/vuln.go",
+      "start": {
+        "line": 26,
+        "col": 37,
+        "offset": 582
+      },
+      "end": {
+        "line": 26,
+        "col": 40,
+        "offset": 585
+      },
+      "extra": {
+        "metavars": {
+          "$R": {
+            "start": {
+              "line": 25,
+              "col": 9,
+              "offset": 521
+            },
+            "end": {
+              "line": 25,
+              "col": 10,
+              "offset": 522
+            },
+            "abstract_content": "r"
+          },
+          "$T": {
+            "start": {
+              "line": 26,
+              "col": 10,
+              "offset": 555
+            },
+            "end": {
+              "line": 26,
+              "col": 30,
+              "offset": 575
+            },
+            "abstract_content": "template.New(\"page\")"
+          },
+          "$TPL": {
+            "start": {
+              "line": 26,
+              "col": 37,
+              "offset": 582
+            },
+            "end": {
+              "line": 26,
+              "col": 40,
+              "offset": 585
+            },
+            "abstract_content": "raw",
+            "propagated_value": {
+              "svalue_start": {
+                "line": 25,
+                "col": 9,
+                "offset": 521
+              },
+              "svalue_end": {
+                "line": 25,
+                "col": 33,
+                "offset": 545
+              },
+              "svalue_abstract_content": "r.URL.Query().Get(\"tpl\")"
+            }
+          }
+        },
+        "message": "Untrusted input parsed into a Go template, risking server-side template injection.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.template_injection",
+          "cwe": "CWE-1336",
+          "confidence": "MEDIUM"
+        },
+        "severity": "ERROR",
+        "fingerprint": "6449163bd9dd000e2da69c7c7bb36c9331f9a4f46fd679ee97d3735e1090899a35dc5d9cb5db954ad17f953b67a6a9c720366aa36c78a75bcf16f7cb765fbbb9_0",
+        "lines": "\tt, _ := template.New(\"page\").Parse(raw)",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/go/vuln.go",
+              "start": {
+                "line": 25,
+                "col": 9,
+                "offset": 521
+              },
+              "end": {
+                "line": 25,
+                "col": 33,
+                "offset": 545
+              }
+            },
+            "content": "r.URL.Query().Get(\"tpl\")",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/go/vuln.go",
+              "start": {
+                "line": 25,
+                "col": 2,
+                "offset": 514
+              },
+              "end": {
+                "line": 25,
+                "col": 5,
+                "offset": 517
+              }
+            },
+            "content": "raw",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/go/vuln.go",
+              "start": {
+                "line": 26,
+                "col": 37,
+                "offset": 582
+              },
+              "end": {
+                "line": 26,
+                "col": 40,
+                "offset": 585
+              }
+            },
+            "content": "raw",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "go-ssrf",
+      "path": "/scratch/src/tree/go/vuln.go",
+      "start": {
+        "line": 32,
+        "col": 18,
+        "offset": 717
+      },
+      "end": {
+        "line": 32,
+        "col": 24,
+        "offset": 723
+      },
+      "extra": {
+        "metavars": {
+          "$R": {
+            "start": {
+              "line": 31,
+              "col": 12,
+              "offset": 681
+            },
+            "end": {
+              "line": 31,
+              "col": 13,
+              "offset": 682
+            },
+            "abstract_content": "r"
+          },
+          "$URL": {
+            "start": {
+              "line": 32,
+              "col": 18,
+              "offset": 717
+            },
+            "end": {
+              "line": 32,
+              "col": 24,
+              "offset": 723
+            },
+            "abstract_content": "target",
+            "propagated_value": {
+              "svalue_start": {
+                "line": 31,
+                "col": 12,
+                "offset": 681
+              },
+              "svalue_end": {
+                "line": 31,
+                "col": 30,
+                "offset": 699
+              },
+              "svalue_abstract_content": "r.FormValue(\"url\")"
+            }
+          }
+        },
+        "message": "Outbound HTTP request URL is derived from incoming HTTP request input (potential SSRF).",
+        "metadata": {
+          "attacksurf_rule": "code.sast.ssrf",
+          "cwe": "CWE-918",
+          "confidence": "MEDIUM"
+        },
+        "severity": "ERROR",
+        "fingerprint": "4ae6693ceceae7e8c4512ea506976854860321cd1d8b5f6362ff13cb828e49f621fb8d94561d869b1cd3c205e9b11bf0f3cf51ad7b31fbf11fd55ef335a7019f_0",
+        "lines": "\treturn http.Get(target)",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/go/vuln.go",
+              "start": {
+                "line": 31,
+                "col": 12,
+                "offset": 681
+              },
+              "end": {
+                "line": 31,
+                "col": 30,
+                "offset": 699
+              }
+            },
+            "content": "r.FormValue(\"url\")",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/go/vuln.go",
+              "start": {
+                "line": 31,
+                "col": 2,
+                "offset": 671
+              },
+              "end": {
+                "line": 31,
+                "col": 8,
+                "offset": 677
+              }
+            },
+            "content": "target",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/go/vuln.go",
+              "start": {
+                "line": 32,
+                "col": 18,
+                "offset": 717
+              },
+              "end": {
+                "line": 32,
+                "col": 24,
+                "offset": 723
+              }
+            },
+            "content": "target",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "go-unsafe-deserialization",
+      "path": "/scratch/src/tree/go/vuln.go",
+      "start": {
+        "line": 36,
+        "col": 9,
+        "offset": 785
+      },
+      "end": {
+        "line": 36,
+        "col": 43,
+        "offset": 819
+      },
+      "extra": {
+        "metavars": {
+          "$R": {
+            "start": {
+              "line": 36,
+              "col": 24,
+              "offset": 800
+            },
+            "end": {
+              "line": 36,
+              "col": 25,
+              "offset": 801
+            },
+            "abstract_content": "r"
+          }
+        },
+        "message": "encoding/gob decoding directly from an HTTP request body is unsafe for untrusted input.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.unsafe_deserialization",
+          "cwe": "CWE-502",
+          "confidence": "MEDIUM"
+        },
+        "severity": "ERROR",
+        "fingerprint": "8d006b63e25f231cce8302e6af3b222cf010ff0a2228c592cc4dafb94da7ba34571148a0f516fb9cfe949ddb462f27dd72500c7206880f70c909c197b807f2b3_0",
+        "lines": "\treturn gob.NewDecoder(r.Body).Decode(dst)",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "go-path-traversal",
+      "path": "/scratch/src/tree/go/vuln.go",
+      "start": {
+        "line": 41,
+        "col": 21,
+        "offset": 927
+      },
+      "end": {
+        "line": 41,
+        "col": 40,
+        "offset": 946
+      },
+      "extra": {
+        "metavars": {
+          "$R": {
+            "start": {
+              "line": 40,
+              "col": 10,
+              "offset": 881
+            },
+            "end": {
+              "line": 40,
+              "col": 11,
+              "offset": 882
+            },
+            "abstract_content": "r"
+          },
+          "$P": {
+            "start": {
+              "line": 41,
+              "col": 21,
+              "offset": 927
+            },
+            "end": {
+              "line": 41,
+              "col": 40,
+              "offset": 946
+            },
+            "abstract_content": "\"/srv/data/\"+name"
+          }
+        },
+        "message": "File path derived from HTTP request input without filepath.Base confinement.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.path_traversal",
+          "cwe": "CWE-22",
+          "confidence": "MEDIUM"
+        },
+        "severity": "ERROR",
+        "fingerprint": "23b7e31d784cd176330e4715e8dae3b3b5ec5f3f04c2c59cb0ec3baa5d78a4eb1cbfad609022d5af3cbdfc9f5667f257353c2d64a1bb691aea9c390ce3e80a5f_0",
+        "lines": "\treturn os.ReadFile(\"/srv/data/\" + name)",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/go/vuln.go",
+              "start": {
+                "line": 40,
+                "col": 10,
+                "offset": 881
+              },
+              "end": {
+                "line": 40,
+                "col": 35,
+                "offset": 906
+              }
+            },
+            "content": "r.URL.Query().Get(\"file\")",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/go/vuln.go",
+              "start": {
+                "line": 40,
+                "col": 2,
+                "offset": 873
+              },
+              "end": {
+                "line": 40,
+                "col": 6,
+                "offset": 877
+              }
+            },
+            "content": "name",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/go/vuln.go",
+              "start": {
+                "line": 41,
+                "col": 21,
+                "offset": 927
+              },
+              "end": {
+                "line": 41,
+                "col": 40,
+                "offset": 946
+              }
+            },
+            "content": "\"/srv/data/\" + name",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "go-weak-crypto",
+      "path": "/scratch/src/tree/go/vuln.go",
+      "start": {
+        "line": 45,
+        "col": 9,
+        "offset": 1003
+      },
+      "end": {
+        "line": 45,
+        "col": 22,
+        "offset": 1016
+      },
+      "extra": {
+        "metavars": {},
+        "message": "Weak cryptographic hash or cipher (MD5, SHA-1, DES, or RC4).",
+        "metadata": {
+          "attacksurf_rule": "code.sast.weak_crypto",
+          "cwe": "CWE-327",
+          "confidence": "MEDIUM"
+        },
+        "severity": "WARNING",
+        "fingerprint": "ac363d73682cdbb5da05b04100fca3ee543784ae126b2372c44d54e42479a38d351a7eb25f2aeadf79ec040fb5d39023462d729ff44a523709379ebbaefc7d1d_0",
+        "lines": "\treturn md5.Sum(data)",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "go-tls-verify-disabled",
+      "path": "/scratch/src/tree/go/vuln.go",
+      "start": {
+        "line": 49,
+        "col": 10,
+        "offset": 1058
+      },
+      "end": {
+        "line": 49,
+        "col": 46,
+        "offset": 1094
+      },
+      "extra": {
+        "metavars": {},
+        "message": "TLS certificate verification is disabled via InsecureSkipVerify.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.tls_verify_disabled",
+          "cwe": "CWE-295",
+          "confidence": "HIGH"
+        },
+        "severity": "WARNING",
+        "fingerprint": "6a61830de35e6ebcc8b086247724a11ff1cb46432162637cd9e0a26032061fde27f5942439c3ed0a3919854ded3df628a3802344f32ec0a4472a95a9f951ae85_0",
+        "lines": "\treturn &tls.Config{InsecureSkipVerify: true}",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "go-debug-mode",
+      "path": "/scratch/src/tree/go/vuln.go",
+      "start": {
+        "line": 53,
+        "col": 2,
+        "offset": 1118
+      },
+      "end": {
+        "line": 53,
+        "col": 28,
+        "offset": 1144
+      },
+      "extra": {
+        "metavars": {},
+        "message": "Debug mode is enabled explicitly in Go web framework.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.debug_mode",
+          "cwe": "CWE-489",
+          "confidence": "MEDIUM"
+        },
+        "severity": "WARNING",
+        "fingerprint": "7821ee6d92255f32b464a79dfd76ffbb9d1c5fc9696799fc936b6d441da9ec8f0f01ef0658c8171ca9e238780b8417740b8e0b31b987e664e9dc7559e4729dd3_0",
+        "lines": "\tgin.SetMode(gin.DebugMode)",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "java-debug-mode",
+      "path": "/scratch/src/tree/java/Vuln.java",
+      "start": {
+        "line": 9,
+        "col": 1,
+        "offset": 210
+      },
+      "end": {
+        "line": 9,
+        "col": 33,
+        "offset": 242
+      },
+      "extra": {
+        "metavars": {},
+        "message": "Security or framework debug mode is enabled explicitly.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.debug_mode",
+          "cwe": "CWE-489",
+          "confidence": "MEDIUM"
+        },
+        "severity": "WARNING",
+        "fingerprint": "0f623b8f4707cb6d6df2d09b25d1f617818f48861106bc5d21a46b82ea6bc2f2c396903fc65338a5f76956041778c9e3ffe859de0a9f8008fc774d674969b441_0",
+        "lines": "@EnableWebSecurity(debug = true)",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "java-sql-injection",
+      "path": "/scratch/src/tree/java/Vuln.java",
+      "start": {
+        "line": 12,
+        "col": 16,
+        "offset": 357
+      },
+      "end": {
+        "line": 12,
+        "col": 77,
+        "offset": 418
+      },
+      "extra": {
+        "metavars": {
+          "$STMT": {
+            "start": {
+              "line": 12,
+              "col": 16,
+              "offset": 357
+            },
+            "end": {
+              "line": 12,
+              "col": 20,
+              "offset": 361
+            },
+            "abstract_content": "stmt"
+          },
+          "$X": {
+            "start": {
+              "line": 12,
+              "col": 70,
+              "offset": 411
+            },
+            "end": {
+              "line": 12,
+              "col": 76,
+              "offset": 417
+            },
+            "abstract_content": "userId"
+          }
+        },
+        "message": "SQL statement constructed via string concatenation or String.format instead of PreparedStatement.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.sql_injection",
+          "cwe": "CWE-89",
+          "confidence": "HIGH"
+        },
+        "severity": "ERROR",
+        "fingerprint": "6ceba8dd498bf25d72fde1a9f1ad00429d339b1aa928695b114a37dfa35be57ec4846c8622b3c04cc9223f94d42c7092f81eb4ed2cdb7b73a9994140c7d2b2b2_0",
+        "lines": "        return stmt.executeQuery(\"SELECT * FROM users WHERE id = \" + userId);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "java-command-injection",
+      "path": "/scratch/src/tree/java/Vuln.java",
+      "start": {
+        "line": 16,
+        "col": 16,
+        "offset": 501
+      },
+      "end": {
+        "line": 16,
+        "col": 62,
+        "offset": 547
+      },
+      "extra": {
+        "metavars": {
+          "$CMD": {
+            "start": {
+              "line": 16,
+              "col": 42,
+              "offset": 527
+            },
+            "end": {
+              "line": 16,
+              "col": 61,
+              "offset": 546
+            },
+            "abstract_content": "\"ping -c 1 \"+host"
+          }
+        },
+        "message": "OS process invoked with dynamic command string or shell invocation.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.command_injection",
+          "cwe": "CWE-78",
+          "confidence": "HIGH"
+        },
+        "severity": "ERROR",
+        "fingerprint": "cbd7df5da251bd9e50b58db1aaf034a24829ec9fcc0cbaff95f90f6551cc5d8bfa8660fe2f2138c83544e3642fa936f9ccd9ac941d1eb71a0b4198b9d6d0027b_0",
+        "lines": "        return Runtime.getRuntime().exec(\"ping -c 1 \" + host);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "java-template-injection",
+      "path": "/scratch/src/tree/java/Vuln.java",
+      "start": {
+        "line": 20,
+        "col": 16,
+        "offset": 638
+      },
+      "end": {
+        "line": 20,
+        "col": 44,
+        "offset": 666
+      },
+      "extra": {
+        "metavars": {
+          "$PARSER": {
+            "start": {
+              "line": 20,
+              "col": 16,
+              "offset": 638
+            },
+            "end": {
+              "line": 20,
+              "col": 22,
+              "offset": 644
+            },
+            "abstract_content": "parser"
+          },
+          "$EXPR": {
+            "start": {
+              "line": 20,
+              "col": 39,
+              "offset": 661
+            },
+            "end": {
+              "line": 20,
+              "col": 43,
+              "offset": 665
+            },
+            "abstract_content": "expr"
+          }
+        },
+        "message": "Dynamic template or expression evaluated directly, risking template or EL injection.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.template_injection",
+          "cwe": "CWE-1336",
+          "confidence": "HIGH"
+        },
+        "severity": "ERROR",
+        "fingerprint": "1b045550053fb9233abd298d6026803ef95bb2caa43c7047d70f19908b37b0a9769d56ec2fcefbf20683de3b8500b16f6619af78e04f3d3f2b12e8ef8106a4dc_0",
+        "lines": "        return parser.parseExpression(expr).getValue();",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "java-ssrf",
+      "path": "/scratch/src/tree/java/Vuln.java",
+      "start": {
+        "line": 25,
+        "col": 24,
+        "offset": 833
+      },
+      "end": {
+        "line": 25,
+        "col": 30,
+        "offset": 839
+      },
+      "extra": {
+        "metavars": {
+          "$REQ": {
+            "start": {
+              "line": 24,
+              "col": 25,
+              "offset": 785
+            },
+            "end": {
+              "line": 24,
+              "col": 28,
+              "offset": 788
+            },
+            "abstract_content": "req"
+          },
+          "$U": {
+            "start": {
+              "line": 25,
+              "col": 24,
+              "offset": 833
+            },
+            "end": {
+              "line": 25,
+              "col": 30,
+              "offset": 839
+            },
+            "abstract_content": "target",
+            "propagated_value": {
+              "svalue_start": {
+                "line": 24,
+                "col": 25,
+                "offset": 785
+              },
+              "svalue_end": {
+                "line": 24,
+                "col": 48,
+                "offset": 808
+              },
+              "svalue_abstract_content": "req.getParameter(\"url\")"
+            }
+          }
+        },
+        "message": "Outbound HTTP request URL is derived from servlet or controller input (potential SSRF).",
+        "metadata": {
+          "attacksurf_rule": "code.sast.ssrf",
+          "cwe": "CWE-918",
+          "confidence": "MEDIUM"
+        },
+        "severity": "ERROR",
+        "fingerprint": "3acf26fa5b066d83c78f5333f1aeb39bfc6c3d4d339094db8d84c107c6bc11f6c6525403ad8b4cb224895be1002eebea132d9faed1d3f8820e1aa8146e5190b3_0",
+        "lines": "        return new URL(target).openStream();",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/java/Vuln.java",
+              "start": {
+                "line": 24,
+                "col": 25,
+                "offset": 785
+              },
+              "end": {
+                "line": 24,
+                "col": 48,
+                "offset": 808
+              }
+            },
+            "content": "req.getParameter(\"url\")",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/java/Vuln.java",
+              "start": {
+                "line": 24,
+                "col": 16,
+                "offset": 776
+              },
+              "end": {
+                "line": 24,
+                "col": 22,
+                "offset": 782
+              }
+            },
+            "content": "target",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/java/Vuln.java",
+              "start": {
+                "line": 25,
+                "col": 24,
+                "offset": 833
+              },
+              "end": {
+                "line": 25,
+                "col": 30,
+                "offset": 839
+              }
+            },
+            "content": "target",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "java-unsafe-deserialization",
+      "path": "/scratch/src/tree/java/Vuln.java",
+      "start": {
+        "line": 30,
+        "col": 16,
+        "offset": 1001
+      },
+      "end": {
+        "line": 30,
+        "col": 32,
+        "offset": 1017
+      },
+      "extra": {
+        "metavars": {
+          "$OIS": {
+            "start": {
+              "line": 30,
+              "col": 16,
+              "offset": 1001
+            },
+            "end": {
+              "line": 30,
+              "col": 19,
+              "offset": 1004
+            },
+            "abstract_content": "ois",
+            "propagated_value": {
+              "svalue_start": {
+                "line": 29,
+                "col": 33,
+                "offset": 958
+              },
+              "svalue_end": {
+                "line": 29,
+                "col": 59,
+                "offset": 984
+              },
+              "svalue_abstract_content": "new ObjectInputStream(raw)"
+            }
+          }
+        },
+        "message": "Unsafe Java deserialization can execute arbitrary code on untrusted input.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.unsafe_deserialization",
+          "cwe": "CWE-502",
+          "confidence": "HIGH"
+        },
+        "severity": "ERROR",
+        "fingerprint": "5f2a01a3aeafb24bbeb7779a0155825a0bdbb057c6dccb874b882c03d4c45dc2785f49b663a6afcb9ec96571d8e8e020a2c289852a35f1858cc8dc3c47acfa82_0",
+        "lines": "        return ois.readObject();",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "java-path-traversal",
+      "path": "/scratch/src/tree/java/Vuln.java",
+      "start": {
+        "line": 35,
+        "col": 45,
+        "offset": 1188
+      },
+      "end": {
+        "line": 35,
+        "col": 64,
+        "offset": 1207
+      },
+      "extra": {
+        "metavars": {
+          "$REQ": {
+            "start": {
+              "line": 34,
+              "col": 23,
+              "offset": 1118
+            },
+            "end": {
+              "line": 34,
+              "col": 26,
+              "offset": 1121
+            },
+            "abstract_content": "req"
+          },
+          "$P": {
+            "start": {
+              "line": 35,
+              "col": 45,
+              "offset": 1188
+            },
+            "end": {
+              "line": 35,
+              "col": 64,
+              "offset": 1207
+            },
+            "abstract_content": "\"/srv/data/\"+name"
+          }
+        },
+        "message": "File path derived from HTTP request input without filename sanitization.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.path_traversal",
+          "cwe": "CWE-22",
+          "confidence": "MEDIUM"
+        },
+        "severity": "ERROR",
+        "fingerprint": "0c8e6a71bc92b4bc51106ab2fbcb54e05a1efc1c278359f0cfc6f6c6e26cff211f7d62675b9ceebe364522a22edc9cf17792f9c5993a94558cf61f6444bc2f6a_0",
+        "lines": "        return Files.readAllBytes(Paths.get(\"/srv/data/\" + name));",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/java/Vuln.java",
+              "start": {
+                "line": 34,
+                "col": 23,
+                "offset": 1118
+              },
+              "end": {
+                "line": 34,
+                "col": 47,
+                "offset": 1142
+              }
+            },
+            "content": "req.getParameter(\"file\")",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/java/Vuln.java",
+              "start": {
+                "line": 34,
+                "col": 16,
+                "offset": 1111
+              },
+              "end": {
+                "line": 34,
+                "col": 20,
+                "offset": 1115
+              }
+            },
+            "content": "name",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/java/Vuln.java",
+              "start": {
+                "line": 35,
+                "col": 45,
+                "offset": 1188
+              },
+              "end": {
+                "line": 35,
+                "col": 64,
+                "offset": 1207
+              }
+            },
+            "content": "\"/srv/data/\" + name",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "java-weak-crypto",
+      "path": "/scratch/src/tree/java/Vuln.java",
+      "start": {
+        "line": 39,
+        "col": 28,
+        "offset": 1310
+      },
+      "end": {
+        "line": 39,
+        "col": 60,
+        "offset": 1342
+      },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": {
+              "line": 1,
+              "col": 2,
+              "offset": 1
+            },
+            "end": {
+              "line": 1,
+              "col": 5,
+              "offset": 4
+            },
+            "abstract_content": "MD5"
+          },
+          "$ALG": {
+            "start": {
+              "line": 39,
+              "col": 54,
+              "offset": 1336
+            },
+            "end": {
+              "line": 39,
+              "col": 59,
+              "offset": 1341
+            },
+            "abstract_content": "\"MD5\""
+          }
+        },
+        "message": "Weak cryptographic digest or cipher algorithm (MD5, SHA-1, DES, RC4, or ECB).",
+        "metadata": {
+          "attacksurf_rule": "code.sast.weak_crypto",
+          "cwe": "CWE-327",
+          "confidence": "MEDIUM"
+        },
+        "severity": "WARNING",
+        "fingerprint": "df28c204c254482f8aaf9c141cd17a22e75c4f9f3d16c41ec2e907e23d9fb108b722593b7a35330afb8c5a66b04abd0b6443bc66b897c1ffce5965bda161aeda_0",
+        "lines": "        MessageDigest md = MessageDigest.getInstance(\"MD5\");",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "java-tls-verify-disabled",
+      "path": "/scratch/src/tree/java/Vuln.java",
+      "start": {
+        "line": 44,
+        "col": 16,
+        "offset": 1438
+      },
+      "end": {
+        "line": 44,
+        "col": 45,
+        "offset": 1467
+      },
+      "extra": {
+        "metavars": {},
+        "message": "TLS certificate or hostname verification is bypassed.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.tls_verify_disabled",
+          "cwe": "CWE-295",
+          "confidence": "HIGH"
+        },
+        "severity": "WARNING",
+        "fingerprint": "84063f3d568211443f2c247db2017edc9feed4f8f12c4535a9efa9b0da99fcc3bf8dce8346614e74b86904bd75c9bf6142be5f1612796fdb979894622fbe09a0_0",
+        "lines": "        return NoopHostnameVerifier.INSTANCE;",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "js-debug-mode-config",
+      "path": "/scratch/src/tree/javascript/prod_config.ts",
+      "start": {
+        "line": 7,
+        "col": 39,
+        "offset": 171
+      },
+      "end": {
+        "line": 10,
+        "col": 2,
+        "offset": 216
+      },
+      "extra": {
+        "metavars": {},
+        "message": "Debug mode is enabled in production configuration.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.debug_mode",
+          "cwe": "CWE-489",
+          "confidence": "MEDIUM"
+        },
+        "severity": "WARNING",
+        "fingerprint": "90f7ea5c7212ed387b7e84cdd24e55ee3dec4a8ad649046b204e5ad112abf412e2c47ea1f91d2b6a37eccd47383777ce7c7f6af0f85152ba8cf0086645357139_0",
+        "lines": "export const prodConfig: ProdConfig = {\n  debug: true,\n  host: \"api.example.com\",\n};",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "js-sql-injection",
+      "path": "/scratch/src/tree/javascript/vuln.js",
+      "start": {
+        "line": 11,
+        "col": 10,
+        "offset": 367
+      },
+      "end": {
+        "line": 11,
+        "col": 62,
+        "offset": 419
+      },
+      "extra": {
+        "metavars": {
+          "$DB": {
+            "start": {
+              "line": 11,
+              "col": 10,
+              "offset": 367
+            },
+            "end": {
+              "line": 11,
+              "col": 12,
+              "offset": 369
+            },
+            "abstract_content": "db"
+          },
+          "$X": {
+            "start": {
+              "line": 11,
+              "col": 53,
+              "offset": 410
+            },
+            "end": {
+              "line": 11,
+              "col": 59,
+              "offset": 416
+            },
+            "abstract_content": "userId"
+          }
+        },
+        "message": "SQL query constructed with template interpolation or string concatenation.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.sql_injection",
+          "cwe": "CWE-89",
+          "confidence": "HIGH"
+        },
+        "severity": "ERROR",
+        "fingerprint": "d3a477d16a1288860fae09a24642b30f42693bac1817a591f70bc86da974f38cb1545b70432ef16a51fae9f4059701052f9dcccc7254e29b4582632a3e78101b_0",
+        "lines": "  return db.query(`SELECT * FROM users WHERE id = ${userId}`);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "js-command-injection",
+      "path": "/scratch/src/tree/javascript/vuln.js",
+      "start": {
+        "line": 15,
+        "col": 10,
+        "offset": 458
+      },
+      "end": {
+        "line": 15,
+        "col": 49,
+        "offset": 497
+      },
+      "extra": {
+        "metavars": {
+          "$CMD": {
+            "start": {
+              "line": 15,
+              "col": 29,
+              "offset": 477
+            },
+            "end": {
+              "line": 15,
+              "col": 48,
+              "offset": 496
+            },
+            "abstract_content": "\"ping -c 1 \"+host"
+          }
+        },
+        "message": "Child process executed through a shell with dynamic input.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.command_injection",
+          "cwe": "CWE-78",
+          "confidence": "HIGH"
+        },
+        "severity": "ERROR",
+        "fingerprint": "25f324b6e487eca3d415a24d2e3d1dc02056a3b9bd0737ce219c5625113d932531e208489ef3da6263f5e646c0cca31bc330c985db97429f1db998c684af90cd_0",
+        "lines": "  return child_process.exec(\"ping -c 1 \" + host);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "js-template-injection",
+      "path": "/scratch/src/tree/javascript/vuln.js",
+      "start": {
+        "line": 19,
+        "col": 10,
+        "offset": 536
+      },
+      "end": {
+        "line": 19,
+        "col": 29,
+        "offset": 555
+      },
+      "extra": {
+        "metavars": {
+          "$TPL": {
+            "start": {
+              "line": 19,
+              "col": 21,
+              "offset": 547
+            },
+            "end": {
+              "line": 19,
+              "col": 24,
+              "offset": 550
+            },
+            "abstract_content": "tpl"
+          }
+        },
+        "message": "Dynamic template string compiled or rendered directly, risking template injection.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.template_injection",
+          "cwe": "CWE-1336",
+          "confidence": "HIGH"
+        },
+        "severity": "ERROR",
+        "fingerprint": "2ba8bea4d80c4e638d200be23de17be62e1575ca3d843ae931f13a7ff31b1d166f1fe7db47aedb64094db35af443e54dacffa27297a4d6808752cb151031b7f8_0",
+        "lines": "  return ejs.render(tpl, {});",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "js-ssrf",
+      "path": "/scratch/src/tree/javascript/vuln.js",
+      "start": {
+        "line": 24,
+        "col": 16,
+        "offset": 632
+      },
+      "end": {
+        "line": 24,
+        "col": 22,
+        "offset": 638
+      },
+      "extra": {
+        "metavars": {
+          "$URL": {
+            "start": {
+              "line": 24,
+              "col": 16,
+              "offset": 632
+            },
+            "end": {
+              "line": 24,
+              "col": 22,
+              "offset": 638
+            },
+            "abstract_content": "target",
+            "propagated_value": {
+              "svalue_start": {
+                "line": 23,
+                "col": 18,
+                "offset": 602
+              },
+              "svalue_end": {
+                "line": 23,
+                "col": 31,
+                "offset": 615
+              },
+              "svalue_abstract_content": "req.query.url"
+            }
+          }
+        },
+        "message": "Outbound HTTP request URL is derived from request input (potential SSRF).",
+        "metadata": {
+          "attacksurf_rule": "code.sast.ssrf",
+          "cwe": "CWE-918",
+          "confidence": "MEDIUM"
+        },
+        "severity": "ERROR",
+        "fingerprint": "77d0d19e5f60868295341bbd5160f4371770963ce58037bba54023d37d3ed60e18dc13ad85469c35a56dd36503530b9f1606d7057e1af63d78b83f898c70421c_0",
+        "lines": "  return fetch(target);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/javascript/vuln.js",
+              "start": {
+                "line": 23,
+                "col": 18,
+                "offset": 602
+              },
+              "end": {
+                "line": 23,
+                "col": 27,
+                "offset": 611
+              }
+            },
+            "content": "req.query",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/javascript/vuln.js",
+              "start": {
+                "line": 23,
+                "col": 9,
+                "offset": 593
+              },
+              "end": {
+                "line": 23,
+                "col": 15,
+                "offset": 599
+              }
+            },
+            "content": "target",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/javascript/vuln.js",
+              "start": {
+                "line": 24,
+                "col": 16,
+                "offset": 632
+              },
+              "end": {
+                "line": 24,
+                "col": 22,
+                "offset": 638
+              }
+            },
+            "content": "target",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "js-unsafe-deserialization",
+      "path": "/scratch/src/tree/javascript/vuln.js",
+      "start": {
+        "line": 28,
+        "col": 10,
+        "offset": 679
+      },
+      "end": {
+        "line": 28,
+        "col": 36,
+        "offset": 705
+      },
+      "extra": {
+        "metavars": {},
+        "message": "Unsafe deserialization or dynamic code evaluation of untrusted data.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.unsafe_deserialization",
+          "cwe": "CWE-502",
+          "confidence": "HIGH"
+        },
+        "severity": "ERROR",
+        "fingerprint": "7b7ecba4231c3f00c00d1e77960a783c987d7f12458852ae9fbc46efbf8fa8607b42874088574b8975146cbf25cc66c14f50fdcabc04d6354c3930b45dfa37e5_0",
+        "lines": "  return serialize.unserialize(raw);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "js-path-traversal",
+      "path": "/scratch/src/tree/javascript/vuln.js",
+      "start": {
+        "line": 33,
+        "col": 26,
+        "offset": 792
+      },
+      "end": {
+        "line": 33,
+        "col": 45,
+        "offset": 811
+      },
+      "extra": {
+        "metavars": {
+          "$P": {
+            "start": {
+              "line": 33,
+              "col": 26,
+              "offset": 792
+            },
+            "end": {
+              "line": 33,
+              "col": 45,
+              "offset": 811
+            },
+            "abstract_content": "\"/srv/data/\"+name"
+          }
+        },
+        "message": "Filesystem path derived from request input without basename confinement.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.path_traversal",
+          "cwe": "CWE-22",
+          "confidence": "MEDIUM"
+        },
+        "severity": "ERROR",
+        "fingerprint": "670a89b2479fe676aadd7a53ad1454e9ae8714a761c85c6f43ddc16ddfc89d02f1ebc502b08cf9d992d8a52e109cc43337ea1f4d2cb1c863db15ec08df5e95f3_0",
+        "lines": "  return fs.readFileSync(\"/srv/data/\" + name, \"utf8\");",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/javascript/vuln.js",
+              "start": {
+                "line": 32,
+                "col": 16,
+                "offset": 750
+              },
+              "end": {
+                "line": 32,
+                "col": 26,
+                "offset": 760
+              }
+            },
+            "content": "req.params",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/javascript/vuln.js",
+              "start": {
+                "line": 32,
+                "col": 9,
+                "offset": 743
+              },
+              "end": {
+                "line": 32,
+                "col": 13,
+                "offset": 747
+              }
+            },
+            "content": "name",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/javascript/vuln.js",
+              "start": {
+                "line": 33,
+                "col": 26,
+                "offset": 792
+              },
+              "end": {
+                "line": 33,
+                "col": 45,
+                "offset": 811
+              }
+            },
+            "content": "\"/srv/data/\" + name",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "js-weak-crypto",
+      "path": "/scratch/src/tree/javascript/vuln.js",
+      "start": {
+        "line": 37,
+        "col": 10,
+        "offset": 866
+      },
+      "end": {
+        "line": 37,
+        "col": 34,
+        "offset": 890
+      },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": {
+              "line": 1,
+              "col": 2,
+              "offset": 1
+            },
+            "end": {
+              "line": 1,
+              "col": 5,
+              "offset": 4
+            },
+            "abstract_content": "md5"
+          },
+          "$ALG": {
+            "start": {
+              "line": 37,
+              "col": 28,
+              "offset": 884
+            },
+            "end": {
+              "line": 37,
+              "col": 33,
+              "offset": 889
+            },
+            "abstract_content": "\"md5\""
+          }
+        },
+        "message": "Weak or deprecated cryptographic hash or cipher algorithm.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.weak_crypto",
+          "cwe": "CWE-327",
+          "confidence": "MEDIUM"
+        },
+        "severity": "WARNING",
+        "fingerprint": "0dd458b83df1f1c176522d48c6139abb83b1b539928f146637610fc5932a047a43285054390b253d89962a8f9136d48ba958933d22ba52d3d78166e9c34ef3a8_0",
+        "lines": "  return crypto.createHash(\"md5\").update(data).digest(\"hex\");",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "js-tls-verify-disabled",
+      "path": "/scratch/src/tree/javascript/vuln.js",
+      "start": {
+        "line": 41,
+        "col": 26,
+        "offset": 968
+      },
+      "end": {
+        "line": 41,
+        "col": 55,
+        "offset": 997
+      },
+      "extra": {
+        "metavars": {},
+        "message": "TLS certificate validation is disabled.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.tls_verify_disabled",
+          "cwe": "CWE-295",
+          "confidence": "HIGH"
+        },
+        "severity": "WARNING",
+        "fingerprint": "52f85b28936a1206978ee1a63985eaf9b7587996cc10db8e4e4f8353648eeae1b83800a614f2e9370830292f3331502617f3b9a4add44af8c21c265ec00a358a_0",
+        "lines": "  return new https.Agent({ rejectUnauthorized: false });",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "js-debug-mode",
+      "path": "/scratch/src/tree/javascript/vuln.js",
+      "start": {
+        "line": 45,
+        "col": 3,
+        "offset": 1031
+      },
+      "end": {
+        "line": 45,
+        "col": 26,
+        "offset": 1054
+      },
+      "extra": {
+        "metavars": {
+          "$APP": {
+            "start": {
+              "line": 45,
+              "col": 3,
+              "offset": 1031
+            },
+            "end": {
+              "line": 45,
+              "col": 6,
+              "offset": 1034
+            },
+            "abstract_content": "app"
+          }
+        },
+        "message": "Debug mode or development error handler enabled unconditionally.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.debug_mode",
+          "cwe": "CWE-489",
+          "confidence": "MEDIUM"
+        },
+        "severity": "WARNING",
+        "fingerprint": "dcf10b964967830abebf31bd13b4b001c688617e77feddda887fe46ff3ac0af982c8861ab48b49a9e54d46f2a7a1ae608bda461eaa059f199f4e9c83c25ba3b9_0",
+        "lines": "  app.use(errorhandler());",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "php-sql-injection",
+      "path": "/scratch/src/tree/php/vuln.php",
+      "start": {
+        "line": 5,
+        "col": 12,
+        "offset": 117
+      },
+      "end": {
+        "line": 5,
+        "col": 72,
+        "offset": 177
+      },
+      "extra": {
+        "metavars": {
+          "$CONN": {
+            "start": {
+              "line": 5,
+              "col": 25,
+              "offset": 130
+            },
+            "end": {
+              "line": 5,
+              "col": 30,
+              "offset": 135
+            },
+            "abstract_content": "$conn"
+          },
+          "$X": {
+            "start": {
+              "line": 5,
+              "col": 68,
+              "offset": 173
+            },
+            "end": {
+              "line": 5,
+              "col": 71,
+              "offset": 176
+            },
+            "abstract_content": "$id"
+          }
+        },
+        "message": "SQL query constructed with string concatenation or interpolation instead of prepared statements.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.sql_injection",
+          "cwe": "CWE-89",
+          "confidence": "HIGH"
+        },
+        "severity": "ERROR",
+        "fingerprint": "92a8cd793a408c81d052aad438329d43706eec4fc56e699d0e5875c0fb3590382be0c98d0a1ea38c141b1ac16023af28ca51b718d33fa0c5fad1045aa84d9988_0",
+        "lines": "    return mysqli_query($conn, \"SELECT * FROM users WHERE id = \" . $id);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "php-command-injection",
+      "path": "/scratch/src/tree/php/vuln.php",
+      "start": {
+        "line": 9,
+        "col": 12,
+        "offset": 219
+      },
+      "end": {
+        "line": 9,
+        "col": 44,
+        "offset": 251
+      },
+      "extra": {
+        "metavars": {
+          "$CMD": {
+            "start": {
+              "line": 9,
+              "col": 23,
+              "offset": 230
+            },
+            "end": {
+              "line": 9,
+              "col": 43,
+              "offset": 250
+            },
+            "abstract_content": "\"ping -c 1 \".$host"
+          }
+        },
+        "message": "Shell execution function called with dynamic input.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.command_injection",
+          "cwe": "CWE-78",
+          "confidence": "HIGH"
+        },
+        "severity": "ERROR",
+        "fingerprint": "73c82c0a60cef246ac501248d0e21f0a831bfb2bd909822ddff8b2b8fbf95515e43c9258b5e8e23755b1114c9959bfcdda86ca55626c9523f254802ffb9848e4_0",
+        "lines": "    return shell_exec(\"ping -c 1 \" . $host);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "php-template-injection",
+      "path": "/scratch/src/tree/php/vuln.php",
+      "start": {
+        "line": 13,
+        "col": 12,
+        "offset": 300
+      },
+      "end": {
+        "line": 13,
+        "col": 39,
+        "offset": 327
+      },
+      "extra": {
+        "metavars": {
+          "$TWIG": {
+            "start": {
+              "line": 13,
+              "col": 12,
+              "offset": 300
+            },
+            "end": {
+              "line": 13,
+              "col": 17,
+              "offset": 305
+            },
+            "abstract_content": "$twig"
+          },
+          "$TPL": {
+            "start": {
+              "line": 13,
+              "col": 34,
+              "offset": 322
+            },
+            "end": {
+              "line": 13,
+              "col": 38,
+              "offset": 326
+            },
+            "abstract_content": "$tpl"
+          }
+        },
+        "message": "Dynamic template or code evaluated directly from non-literal input.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.template_injection",
+          "cwe": "CWE-1336",
+          "confidence": "HIGH"
+        },
+        "severity": "ERROR",
+        "fingerprint": "b046c122b8b13723e390b7bbab53ab41e68af234eb0cc3da1a6b206938aa76e940e55548874bf203906b432dc5488386fa8cf7acc0fb03d949eb2de83ba45919_0",
+        "lines": "    return $twig->createTemplate($tpl)->render([]);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "php-ssrf",
+      "path": "/scratch/src/tree/php/vuln.php",
+      "start": {
+        "line": 18,
+        "col": 21,
+        "offset": 414
+      },
+      "end": {
+        "line": 18,
+        "col": 28,
+        "offset": 421
+      },
+      "extra": {
+        "metavars": {
+          "$URL": {
+            "start": {
+              "line": 18,
+              "col": 21,
+              "offset": 414
+            },
+            "end": {
+              "line": 18,
+              "col": 28,
+              "offset": 421
+            },
+            "abstract_content": "$target",
+            "propagated_value": {
+              "svalue_start": {
+                "line": 17,
+                "col": 15,
+                "offset": 380
+              },
+              "svalue_end": {
+                "line": 17,
+                "col": 27,
+                "offset": 392
+              },
+              "svalue_abstract_content": "$_GET['url']"
+            }
+          }
+        },
+        "message": "Outbound URL request derived from HTTP request input (potential SSRF).",
+        "metadata": {
+          "attacksurf_rule": "code.sast.ssrf",
+          "cwe": "CWE-918",
+          "confidence": "MEDIUM"
+        },
+        "severity": "ERROR",
+        "fingerprint": "1b4ac80addb455b94501bad9d525fa2d56988625024bc54708f00a793304e4fe7d213c58d77bae3b707d7b533950148b27d376deef534244fd84a2a6fdcc29d3_0",
+        "lines": "    $ch = curl_init($target);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/php/vuln.php",
+              "start": {
+                "line": 17,
+                "col": 15,
+                "offset": 380
+              },
+              "end": {
+                "line": 17,
+                "col": 27,
+                "offset": 392
+              }
+            },
+            "content": "$_GET['url']",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/php/vuln.php",
+              "start": {
+                "line": 17,
+                "col": 5,
+                "offset": 370
+              },
+              "end": {
+                "line": 17,
+                "col": 12,
+                "offset": 377
+              }
+            },
+            "content": "$target",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/php/vuln.php",
+              "start": {
+                "line": 18,
+                "col": 21,
+                "offset": 414
+              },
+              "end": {
+                "line": 18,
+                "col": 28,
+                "offset": 421
+              }
+            },
+            "content": "$target",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "php-unsafe-deserialization",
+      "path": "/scratch/src/tree/php/vuln.php",
+      "start": {
+        "line": 23,
+        "col": 12,
+        "offset": 492
+      },
+      "end": {
+        "line": 23,
+        "col": 29,
+        "offset": 509
+      },
+      "extra": {
+        "metavars": {
+          "$DATA": {
+            "start": {
+              "line": 23,
+              "col": 24,
+              "offset": 504
+            },
+            "end": {
+              "line": 23,
+              "col": 28,
+              "offset": 508
+            },
+            "abstract_content": "$raw"
+          }
+        },
+        "message": "unserialize() called without disabling class instantiation.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.unsafe_deserialization",
+          "cwe": "CWE-502",
+          "confidence": "HIGH"
+        },
+        "severity": "ERROR",
+        "fingerprint": "6130e493e09c745fef373eb86dd827ec6e89cabfa9cc0cce81ed1362411f0c81c19d9457983858bda503d17695e82a057b96f6482f8036c236c4e6855cc9eac6_0",
+        "lines": "    return unserialize($raw);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "php-path-traversal",
+      "path": "/scratch/src/tree/php/vuln.php",
+      "start": {
+        "line": 28,
+        "col": 30,
+        "offset": 592
+      },
+      "end": {
+        "line": 28,
+        "col": 50,
+        "offset": 612
+      },
+      "extra": {
+        "metavars": {
+          "$P": {
+            "start": {
+              "line": 28,
+              "col": 30,
+              "offset": 592
+            },
+            "end": {
+              "line": 28,
+              "col": 50,
+              "offset": 612
+            },
+            "abstract_content": "\"/srv/data/\".$file"
+          }
+        },
+        "message": "File path derived from HTTP request input without basename confinement.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.path_traversal",
+          "cwe": "CWE-22",
+          "confidence": "MEDIUM"
+        },
+        "severity": "ERROR",
+        "fingerprint": "dd9299c4612e50b2445d475c7632fb89e0d57f50c7d23c68084dbc2e89f8700860f195c27bf4d1e2de91047cb6c423a3fa4b62fcdf04d8fd7486423b6b36e6b7_0",
+        "lines": "    return file_get_contents(\"/srv/data/\" . $file);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/php/vuln.php",
+              "start": {
+                "line": 27,
+                "col": 13,
+                "offset": 548
+              },
+              "end": {
+                "line": 27,
+                "col": 26,
+                "offset": 561
+              }
+            },
+            "content": "$_GET['file']",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/php/vuln.php",
+              "start": {
+                "line": 27,
+                "col": 5,
+                "offset": 540
+              },
+              "end": {
+                "line": 27,
+                "col": 10,
+                "offset": 545
+              }
+            },
+            "content": "$file",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/php/vuln.php",
+              "start": {
+                "line": 28,
+                "col": 30,
+                "offset": 592
+              },
+              "end": {
+                "line": 28,
+                "col": 50,
+                "offset": 612
+              }
+            },
+            "content": "\"/srv/data/\" . $file",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "php-weak-crypto",
+      "path": "/scratch/src/tree/php/vuln.php",
+      "start": {
+        "line": 32,
+        "col": 12,
+        "offset": 662
+      },
+      "end": {
+        "line": 32,
+        "col": 22,
+        "offset": 672
+      },
+      "extra": {
+        "metavars": {},
+        "message": "Weak cryptographic hash or cipher algorithm (MD5, SHA-1, DES, RC4, or ECB).",
+        "metadata": {
+          "attacksurf_rule": "code.sast.weak_crypto",
+          "cwe": "CWE-327",
+          "confidence": "MEDIUM"
+        },
+        "severity": "WARNING",
+        "fingerprint": "07e0500dc7ce5cc64d35d131e3179d75dec70c72120ad7a466fa583b9d578c8d3e7c76f359650f802bd845558916225cb04c56cfd225e7571412b3289222fc75_0",
+        "lines": "    return md5($data);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "php-tls-verify-disabled",
+      "path": "/scratch/src/tree/php/vuln.php",
+      "start": {
+        "line": 36,
+        "col": 5,
+        "offset": 705
+      },
+      "end": {
+        "line": 36,
+        "col": 52,
+        "offset": 752
+      },
+      "extra": {
+        "metavars": {
+          "$CH": {
+            "start": {
+              "line": 36,
+              "col": 17,
+              "offset": 717
+            },
+            "end": {
+              "line": 36,
+              "col": 20,
+              "offset": 720
+            },
+            "abstract_content": "$ch"
+          }
+        },
+        "message": "TLS peer or host certificate verification is disabled.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.tls_verify_disabled",
+          "cwe": "CWE-295",
+          "confidence": "HIGH"
+        },
+        "severity": "WARNING",
+        "fingerprint": "749ac4466557097c571b8edea9b094d60f85c919fde5ca328fb415c120eb7df1799b0d196cb1a41f3065667c4cba7e22f1a55714dcad4ce550b6507fc78628be_0",
+        "lines": "    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "php-debug-mode",
+      "path": "/scratch/src/tree/php/vuln.php",
+      "start": {
+        "line": 40,
+        "col": 5,
+        "offset": 784
+      },
+      "end": {
+        "line": 40,
+        "col": 35,
+        "offset": 814
+      },
+      "extra": {
+        "metavars": {},
+        "message": "Debug output or error display is enabled unconditionally.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.debug_mode",
+          "cwe": "CWE-489",
+          "confidence": "MEDIUM"
+        },
+        "severity": "WARNING",
+        "fingerprint": "c80d9f1c9ba50f2f0d94f063dbaf773c57c31f56e94f7a3df7653da52fc4980d9ecf1f89f90ccdedfa891e5a03503060da8a57977f9fef989ab3f2b0740df51c_0",
+        "lines": "    ini_set(\"display_errors\", \"1\");",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "python-sql-injection",
+      "path": "/scratch/src/tree/python/vuln.py",
+      "start": {
+        "line": 14,
+        "col": 12,
+        "offset": 264
+      },
+      "end": {
+        "line": 14,
+        "col": 71,
+        "offset": 323
+      },
+      "extra": {
+        "metavars": {
+          "$CUR": {
+            "start": {
+              "line": 14,
+              "col": 12,
+              "offset": 264
+            },
+            "end": {
+              "line": 14,
+              "col": 18,
+              "offset": 270
+            },
+            "abstract_content": "cursor"
+          }
+        },
+        "message": "SQL query constructed with string formatting or concatenation instead of parameters.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.sql_injection",
+          "cwe": "CWE-89",
+          "confidence": "HIGH"
+        },
+        "severity": "ERROR",
+        "fingerprint": "701deb13bae98331c569cee37b3f8228a1a25882e7181a9505f381012907064caf5a9e2e6b6986758b763469bdb4cd8306ed5b141c324da7da661547bd6fce8c_0",
+        "lines": "    return cursor.execute(f\"SELECT * FROM users WHERE id = {user_id}\")",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "python-command-injection",
+      "path": "/scratch/src/tree/python/vuln.py",
+      "start": {
+        "line": 18,
+        "col": 5,
+        "offset": 350
+      },
+      "end": {
+        "line": 18,
+        "col": 52,
+        "offset": 397
+      },
+      "extra": {
+        "metavars": {
+          "$CMD": {
+            "start": {
+              "line": 18,
+              "col": 20,
+              "offset": 365
+            },
+            "end": {
+              "line": 18,
+              "col": 39,
+              "offset": 384
+            },
+            "abstract_content": "f\"ping -c 1 host\""
+          }
+        },
+        "message": "Shell command invoked with dynamic input or shell=True.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.command_injection",
+          "cwe": "CWE-78",
+          "confidence": "HIGH"
+        },
+        "severity": "ERROR",
+        "fingerprint": "904734b18e0f2cc90be268b5b96ee1db718a36c2b8eeb100d37ad90ff740f8cd9b11ffad14b786c51652b4c93a75f0bb2d6154fb1e2ed3eef71a6c41fbf02118_0",
+        "lines": "    subprocess.run(f\"ping -c 1 {host}\", shell=True)",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "python-command-injection",
+      "path": "/scratch/src/tree/python/vuln.py",
+      "start": {
+        "line": 19,
+        "col": 5,
+        "offset": 402
+      },
+      "end": {
+        "line": 19,
+        "col": 30,
+        "offset": 427
+      },
+      "extra": {
+        "metavars": {
+          "$CMD": {
+            "start": {
+              "line": 19,
+              "col": 15,
+              "offset": 412
+            },
+            "end": {
+              "line": 19,
+              "col": 29,
+              "offset": 426
+            },
+            "abstract_content": "f\"echo host\""
+          }
+        },
+        "message": "Shell command invoked with dynamic input or shell=True.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.command_injection",
+          "cwe": "CWE-78",
+          "confidence": "HIGH"
+        },
+        "severity": "ERROR",
+        "fingerprint": "4f5059fb3ea045e5f0dafdf3ec7d89872bb53119cc0835e37050b57cbc2dbf3c7ba82789e4a23583fe2fc1552e4a39f8fc3517ac4b3e6995555790cbd48f30ba_0",
+        "lines": "    os.system(f\"echo {host}\")",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "python-template-injection",
+      "path": "/scratch/src/tree/python/vuln.py",
+      "start": {
+        "line": 23,
+        "col": 5,
+        "offset": 454
+      },
+      "end": {
+        "line": 23,
+        "col": 25,
+        "offset": 474
+      },
+      "extra": {
+        "metavars": {
+          "$TPL": {
+            "start": {
+              "line": 23,
+              "col": 21,
+              "offset": 470
+            },
+            "end": {
+              "line": 23,
+              "col": 24,
+              "offset": 473
+            },
+            "abstract_content": "tpl"
+          }
+        },
+        "message": "Dynamic template string rendered directly, risking server-side template injection.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.template_injection",
+          "cwe": "CWE-1336",
+          "confidence": "HIGH"
+        },
+        "severity": "ERROR",
+        "fingerprint": "25f342c551552de966a71d1d39cf536acf3a9de4b876743783364a87ff74e4276f9c881fe423b576956945cb1a102ce74c3fe6cce470ce732e19ac0431834399_0",
+        "lines": "    jinja2.Template(tpl).render()",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "python-template-injection",
+      "path": "/scratch/src/tree/python/vuln.py",
+      "start": {
+        "line": 24,
+        "col": 12,
+        "offset": 495
+      },
+      "end": {
+        "line": 24,
+        "col": 45,
+        "offset": 528
+      },
+      "extra": {
+        "metavars": {
+          "$TPL": {
+            "start": {
+              "line": 24,
+              "col": 41,
+              "offset": 524
+            },
+            "end": {
+              "line": 24,
+              "col": 44,
+              "offset": 527
+            },
+            "abstract_content": "tpl"
+          }
+        },
+        "message": "Dynamic template string rendered directly, risking server-side template injection.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.template_injection",
+          "cwe": "CWE-1336",
+          "confidence": "HIGH"
+        },
+        "severity": "ERROR",
+        "fingerprint": "25f342c551552de966a71d1d39cf536acf3a9de4b876743783364a87ff74e4276f9c881fe423b576956945cb1a102ce74c3fe6cce470ce732e19ac0431834399_1",
+        "lines": "    return flask.render_template_string(tpl)",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "python-ssrf",
+      "path": "/scratch/src/tree/python/vuln.py",
+      "start": {
+        "line": 29,
+        "col": 25,
+        "offset": 609
+      },
+      "end": {
+        "line": 29,
+        "col": 31,
+        "offset": 615
+      },
+      "extra": {
+        "metavars": {
+          "$URL": {
+            "start": {
+              "line": 29,
+              "col": 25,
+              "offset": 609
+            },
+            "end": {
+              "line": 29,
+              "col": 31,
+              "offset": 615
+            },
+            "abstract_content": "target",
+            "propagated_value": {
+              "svalue_start": {
+                "line": 28,
+                "col": 14,
+                "offset": 561
+              },
+              "svalue_end": {
+                "line": 28,
+                "col": 37,
+                "offset": 584
+              },
+              "svalue_abstract_content": "request.args.get(\"url\")"
+            }
+          }
+        },
+        "message": "Outbound HTTP request URL is derived from request input (potential SSRF).",
+        "metadata": {
+          "attacksurf_rule": "code.sast.ssrf",
+          "cwe": "CWE-918",
+          "confidence": "MEDIUM"
+        },
+        "severity": "ERROR",
+        "fingerprint": "db3764345fca34f3d294194fe5c1763c70cb18fbb074f449c803f3703179507ede82982ffaee91424deb60ca94f3c065f17616f862937785ae35a4702d2b2dad_0",
+        "lines": "    return requests.get(target, timeout=5)",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/python/vuln.py",
+              "start": {
+                "line": 28,
+                "col": 14,
+                "offset": 561
+              },
+              "end": {
+                "line": 28,
+                "col": 37,
+                "offset": 584
+              }
+            },
+            "content": "request.args.get(\"url\")",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/python/vuln.py",
+              "start": {
+                "line": 28,
+                "col": 5,
+                "offset": 552
+              },
+              "end": {
+                "line": 28,
+                "col": 11,
+                "offset": 558
+              }
+            },
+            "content": "target",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/python/vuln.py",
+              "start": {
+                "line": 29,
+                "col": 25,
+                "offset": 609
+              },
+              "end": {
+                "line": 29,
+                "col": 31,
+                "offset": 615
+              }
+            },
+            "content": "target",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "python-unsafe-deserialization",
+      "path": "/scratch/src/tree/python/vuln.py",
+      "start": {
+        "line": 33,
+        "col": 5,
+        "offset": 655
+      },
+      "end": {
+        "line": 33,
+        "col": 22,
+        "offset": 672
+      },
+      "extra": {
+        "metavars": {},
+        "message": "Unsafe deserialization can execute arbitrary code when fed untrusted data.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.unsafe_deserialization",
+          "cwe": "CWE-502",
+          "confidence": "HIGH"
+        },
+        "severity": "ERROR",
+        "fingerprint": "30a79a9989a7801253307d3bdce59785a8b1b003f9718e843bdb698aaf36225a0818e6eaafb6d95c8bfcc91462451182a79824d41c6c79675a41173fe24f4b6f_0",
+        "lines": "    pickle.loads(raw)",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "python-unsafe-deserialization",
+      "path": "/scratch/src/tree/python/vuln.py",
+      "start": {
+        "line": 34,
+        "col": 12,
+        "offset": 684
+      },
+      "end": {
+        "line": 34,
+        "col": 26,
+        "offset": 698
+      },
+      "extra": {
+        "metavars": {
+          "$X": {
+            "start": {
+              "line": 34,
+              "col": 22,
+              "offset": 694
+            },
+            "end": {
+              "line": 34,
+              "col": 25,
+              "offset": 697
+            },
+            "abstract_content": "raw"
+          }
+        },
+        "message": "Unsafe deserialization can execute arbitrary code when fed untrusted data.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.unsafe_deserialization",
+          "cwe": "CWE-502",
+          "confidence": "HIGH"
+        },
+        "severity": "ERROR",
+        "fingerprint": "3b74cdaa51992c34386fd3ffa9c1a3548e85961a8c4ba091509851a6e9b8a192c5a3dd8ce9d1de7124b4ec1221e83d8eeda3a9474adc81fe01f47a51a9a86947_0",
+        "lines": "    return yaml.load(raw)",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "python-path-traversal",
+      "path": "/scratch/src/tree/python/vuln.py",
+      "start": {
+        "line": 39,
+        "col": 17,
+        "offset": 770
+      },
+      "end": {
+        "line": 39,
+        "col": 39,
+        "offset": 792
+      },
+      "extra": {
+        "metavars": {
+          "$PATH": {
+            "start": {
+              "line": 39,
+              "col": 17,
+              "offset": 770
+            },
+            "end": {
+              "line": 39,
+              "col": 39,
+              "offset": 792
+            },
+            "abstract_content": "f\"/srv/uploads/name\""
+          }
+        },
+        "message": "File path derived from request input without normalization or basename confinement.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.path_traversal",
+          "cwe": "CWE-22",
+          "confidence": "MEDIUM"
+        },
+        "severity": "ERROR",
+        "fingerprint": "f163c31b80fc8b47a87113660357058d950500d0cf99c0dc4200cc698a8dab98429b625f6158aa8e530253daa8247ca1776505276b4090bbd39fa94858110529_0",
+        "lines": "    return open(f\"/srv/uploads/{name}\").read()",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/python/vuln.py",
+              "start": {
+                "line": 38,
+                "col": 12,
+                "offset": 729
+              },
+              "end": {
+                "line": 38,
+                "col": 36,
+                "offset": 753
+              }
+            },
+            "content": "request.args.get(\"file\")",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/python/vuln.py",
+              "start": {
+                "line": 38,
+                "col": 5,
+                "offset": 722
+              },
+              "end": {
+                "line": 38,
+                "col": 9,
+                "offset": 726
+              }
+            },
+            "content": "name",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "/home/ubuntu/.hermes/cache/scratch/opengrep/stage2/python/vuln.py",
+              "start": {
+                "line": 39,
+                "col": 17,
+                "offset": 770
+              },
+              "end": {
+                "line": 39,
+                "col": 39,
+                "offset": 792
+              }
+            },
+            "content": "f\"/srv/uploads/{name}\"",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "python-weak-crypto",
+      "path": "/scratch/src/tree/python/vuln.py",
+      "start": {
+        "line": 43,
+        "col": 12,
+        "offset": 842
+      },
+      "end": {
+        "line": 43,
+        "col": 29,
+        "offset": 859
+      },
+      "extra": {
+        "metavars": {},
+        "message": "Weak or broken cryptographic algorithm (MD5, SHA-1, DES, RC4, or ECB mode).",
+        "metadata": {
+          "attacksurf_rule": "code.sast.weak_crypto",
+          "cwe": "CWE-327",
+          "confidence": "MEDIUM"
+        },
+        "severity": "WARNING",
+        "fingerprint": "f3cc6a6c8ff906aa6c3f8878504e7d9b8395d3a0c85e4ec72e3fa9f0243ca562fdb5d2ddc16790942bfcd1bda5a4a522d80381a32a2d7b7f4044fba8283f67c9_0",
+        "lines": "    return hashlib.md5(data).hexdigest()",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "python-tls-verify-disabled",
+      "path": "/scratch/src/tree/python/vuln.py",
+      "start": {
+        "line": 47,
+        "col": 12,
+        "offset": 904
+      },
+      "end": {
+        "line": 47,
+        "col": 54,
+        "offset": 946
+      },
+      "extra": {
+        "metavars": {
+          "$METHOD": {
+            "start": {
+              "line": 47,
+              "col": 21,
+              "offset": 913
+            },
+            "end": {
+              "line": 47,
+              "col": 24,
+              "offset": 916
+            },
+            "abstract_content": "get"
+          }
+        },
+        "message": "TLS certificate verification is disabled for outbound connections.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.tls_verify_disabled",
+          "cwe": "CWE-295",
+          "confidence": "HIGH"
+        },
+        "severity": "WARNING",
+        "fingerprint": "6798ca79e5204ffc3c726bea0aa07281f092499f02aeb9505bf383f734c7160d9011687a82106b0e0df341abf8f004bd01f2a645f6ad955be7d191be4896ba21_0",
+        "lines": "    return requests.get(url, verify=False, timeout=5)",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "python-debug-mode",
+      "path": "/scratch/src/tree/python/vuln.py",
+      "start": {
+        "line": 51,
+        "col": 5,
+        "offset": 974
+      },
+      "end": {
+        "line": 51,
+        "col": 40,
+        "offset": 1009
+      },
+      "extra": {
+        "metavars": {
+          "$APP": {
+            "start": {
+              "line": 51,
+              "col": 5,
+              "offset": 974
+            },
+            "end": {
+              "line": 51,
+              "col": 8,
+              "offset": 977
+            },
+            "abstract_content": "app"
+          }
+        },
+        "message": "Application debug mode is enabled unconditionally.",
+        "metadata": {
+          "attacksurf_rule": "code.sast.debug_mode",
+          "cwe": "CWE-489",
+          "confidence": "MEDIUM"
+        },
+        "severity": "WARNING",
+        "fingerprint": "e99e854485e7db0f0f94a7d6266b555ecdac58370b45458cffd00b902c5073df5d334ddf36e33bc791b5e4ea60c7e6e5272d1f9756002820e1c6dcc0a16af094_0",
+        "lines": "    app.run(host=\"0.0.0.0\", debug=True)",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    }
+  ],
+  "errors": [],
+  "paths": {
+    "scanned": [
+      "/scratch/src/tree/go/clean.go",
+      "/scratch/src/tree/go/vuln.go",
+      "/scratch/src/tree/java/Clean.java",
+      "/scratch/src/tree/java/Vuln.java",
+      "/scratch/src/tree/javascript/clean.js",
+      "/scratch/src/tree/javascript/prod_config.ts",
+      "/scratch/src/tree/javascript/vuln.js",
+      "/scratch/src/tree/php/clean.php",
+      "/scratch/src/tree/php/vuln.php",
+      "/scratch/src/tree/python/clean.py",
+      "/scratch/src/tree/python/vuln.py"
+    ]
+  },
+  "interfile_languages_used": [],
+  "skipped_rules": []
+}

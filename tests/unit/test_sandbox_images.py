@@ -543,6 +543,25 @@ def test_trivy_image_matches_base_runs_as_sandbox_user_and_pins_release() -> Non
     assert "Apache-2.0" in notice
 
 
+def test_opengrep_image_matches_base_runs_as_sandbox_user_and_pins_release() -> None:
+    image_dir = IMAGES / "opengrep"
+    dockerfile = (image_dir / "Dockerfile").read_text()
+    app_base = FROM_LINE.findall((ROOT / "Dockerfile").read_text())[0]
+
+    assert FROM_LINE.findall(dockerfile) == [app_base]
+    assert re.findall(r"^USER\s+(\S+)", dockerfile, re.MULTILINE) == [SANDBOX_USER]
+    assert "TMPDIR=/scratch" in dockerfile
+    assert "ARG OPENGREP_VERSION=2.0.0" in dockerfile
+    assert "ARG OPENGREP_SHA256_AMD64=" in dockerfile
+    assert "ARG OPENGREP_SHA256_ARM64=" in dockerfile
+    assert (image_dir / "LICENSE-OPENGREP.txt").is_file()
+    rules = sorted((image_dir / "rules").glob("*.yaml"))
+    assert len(rules) == 5
+    notice = (ROOT / "NOTICE").read_text()
+    assert "Opengrep 2.0.0" in notice
+    assert "LGPL-2.1" in notice
+
+
 def test_binary_native_collect_rpaths_flags_unsafe_entries_past_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

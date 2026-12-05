@@ -5,6 +5,7 @@ from attacksurf.domain.scope import HttpPermission
 from attacksurf.scanners.binary import native as _binary_native  # noqa: F401
 from attacksurf.scanners.code import config as _code_config  # noqa: F401
 from attacksurf.scanners.code import deps as _code_deps  # noqa: F401
+from attacksurf.scanners.code import sast as _code_sast  # noqa: F401
 from attacksurf.scanners.code import secrets as _code_secrets  # noqa: F401
 from attacksurf.scanners.dns import axfr as _axfr  # noqa: F401
 from attacksurf.scanners.dns import caa as _caa  # noqa: F401
@@ -143,7 +144,7 @@ def test_code_profile_is_analysis_only_and_not_public() -> None:
     registry.validate(profile)
     assert CODE_PROFILE not in PROFILES
     assert not profile.discover
-    assert profile.checks == ("code.secrets", "code.config", "code.deps")
+    assert profile.checks == ("code.secrets", "code.config", "code.deps", "code.sast")
     secrets_scanner = registry.get("code.secrets")
     assert secrets_scanner.queue == "analysis"
     assert secrets_scanner.grant.http is HttpPermission.NONE
@@ -159,6 +160,11 @@ def test_code_profile_is_analysis_only_and_not_public() -> None:
     assert deps_scanner.grant.http is HttpPermission.NONE
     assert deps_scanner.grant.dns_lookups == 0
     assert deps_scanner.grant.sandbox_analyzers == frozenset({"osv-scanner"})
+    sast_scanner = registry.get("code.sast")
+    assert sast_scanner.queue == "analysis"
+    assert sast_scanner.grant.http is HttpPermission.NONE
+    assert sast_scanner.grant.dns_lookups == 0
+    assert sast_scanner.grant.sandbox_analyzers == frozenset({"opengrep"})
 
 
 def test_only_analysis_worker_profiles_select_analysis_scanners() -> None:

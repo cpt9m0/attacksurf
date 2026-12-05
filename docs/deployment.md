@@ -525,9 +525,9 @@ The launcher exits without `runsc`; neither fixtures nor `runc` are allowed in p
 CI checks that the built amd64/arm64 OCI indexes match the committed `sandbox-images.lock`. Only a
 push to `main` can run `publish-analyzers`, which publishes the exact digests to GHCR after the
 sandbox tests pass. GitHub makes new packages private by default; after the first publish, make
-`attacksurf-sandbox-gitleaks`, `attacksurf-sandbox-binary-native`, `attacksurf-sandbox-osv-scanner`,
-and `attacksurf-sandbox-trivy` public (or give root on the VPS read-only registry credentials if
-keeping packages private). The deploy timer leaves the old stack running and retries if a digest
+`attacksurf-sandbox-gitleaks`, `attacksurf-sandbox-binary-native`, `attacksurf-sandbox-opengrep`,
+`attacksurf-sandbox-osv-scanner`, and `attacksurf-sandbox-trivy` public (or give root on the VPS
+read-only registry credentials if keeping packages private). The deploy timer leaves the old stack running and retries if a digest
 cannot be pulled. It checks the staging root and runtime, pulls the locked references before
 migrating or replacing services, seeds the `attacksurf_osv` volume via `worker-passive`
 (`passive.osv_sync`) when no snapshot exists yet, and waits for all three sandbox services to be

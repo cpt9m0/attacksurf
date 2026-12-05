@@ -40,8 +40,11 @@ class AssetUpload:
 
 @dataclass(frozen=True)
 class AnalysisRequest:
-    """Which scan an upload asks for. Both code (#212, #93, #95) and binary (#102) uploads queue the
-    `analysis.* -> passive.diff -> passive.finalize` pipeline."""
+    """Which scan an upload asks for.
+
+    Code (#212, #93, #94, #95) and binary (#102) uploads queue the
+    `analysis.* -> passive.diff -> passive.finalize` pipeline.
+    """
 
     kind: ArtifactKind
     profile: str

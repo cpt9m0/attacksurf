@@ -27,6 +27,7 @@ from attacksurf.infra.scope_guard import ScopeGuard, UnverifiedOwnership
 from attacksurf.sandbox_tools import deps as deps_wrapper
 from attacksurf.scanners.code import config as _code_config  # noqa: F401
 from attacksurf.scanners.code import deps as _code_deps  # noqa: F401
+from attacksurf.scanners.code import sast as _code_sast  # noqa: F401
 from attacksurf.scanners.code import secrets as _code_secrets  # noqa: F401
 from attacksurf.scanners.registry import registry
 from attacksurf.services import (
@@ -244,11 +245,31 @@ def _run_code_pipeline(
             "capped_rules": [],
         }
     ).encode("utf-8")
+    clean_sast = json.dumps(
+        {
+            "version": 1,
+            "status": "ok",
+            "engine": "opengrep",
+            "engine_version": "2.0.0",
+            "extraction": {
+                "format": "zip",
+                "files": 4,
+                "total_bytes": len(repo_zip),
+                "skipped": 0,
+                "skipped_sample": [],
+            },
+            "skipped_files": {"vendored": 0, "minified": 0, "generated": 0, "large": 0},
+            "findings": [],
+            "findings_truncated": False,
+            "capped_rules": [],
+        }
+    ).encode("utf-8")
     sandbox = _DispatchSandbox(
         {
             "gitleaks": SandboxResult(0, clean_secrets),
             "trivy": SandboxResult(0, clean_config),
             "osv-scanner": SandboxResult(0, json.dumps(deps_payload).encode("utf-8")),
+            "opengrep": SandboxResult(0, clean_sast),
         }
     )
     gate = ScopeGuard(

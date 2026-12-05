@@ -1,0 +1,210 @@
+# Curated JavaScript and TypeScript SAST rules for attacksurf (AGPL-3.0-or-later, #94).
+rules:
+  - id: js-sql-injection
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: SQL query constructed with template interpolation or string concatenation.
+    metadata:
+      attacksurf_rule: code.sast.sql_injection
+      cwe: CWE-89
+      confidence: HIGH
+    pattern-either:
+      - pattern: |
+          $DB.query(`...${$X}...`, ...)
+      - pattern: $DB.query("..." + $X, ...)
+      - pattern: $DB.query($X + "...", ...)
+      - pattern: |
+          $DB.execute(`...${$X}...`, ...)
+      - pattern: $DB.execute("..." + $X, ...)
+      - pattern: |
+          $DB.raw(`...${$X}...`, ...)
+      - pattern: $DB.raw("..." + $X, ...)
+
+  - id: js-command-injection
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Child process executed through a shell with dynamic input.
+    metadata:
+      attacksurf_rule: code.sast.command_injection
+      cwe: CWE-78
+      confidence: HIGH
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: child_process.exec($CMD, ...)
+              - pattern: child_process.execSync($CMD, ...)
+              - pattern: exec($CMD, ...)
+              - pattern: execSync($CMD, ...)
+          - pattern-not: child_process.exec("...", ...)
+          - pattern-not: child_process.execSync("...", ...)
+          - pattern-not: exec("...", ...)
+          - pattern-not: execSync("...", ...)
+      - pattern: |
+          child_process.spawn($CMD, $ARGS, {..., shell: true, ...})
+      - pattern: |
+          child_process.spawnSync($CMD, $ARGS, {..., shell: true, ...})
+
+  - id: js-template-injection
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Dynamic template string compiled or rendered directly, risking template injection.
+    metadata:
+      attacksurf_rule: code.sast.template_injection
+      cwe: CWE-1336
+      confidence: HIGH
+    pattern-either:
+      - patterns:
+          - pattern: ejs.render($TPL, ...)
+          - pattern-not: ejs.render("...", ...)
+      - patterns:
+          - pattern: pug.render($TPL, ...)
+          - pattern-not: pug.render("...", ...)
+      - patterns:
+          - pattern: nunjucks.renderString($TPL, ...)
+          - pattern-not: nunjucks.renderString("...", ...)
+      - patterns:
+          - pattern: Handlebars.compile($TPL, ...)
+          - pattern-not: Handlebars.compile("...", ...)
+
+  - id: js-ssrf
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Outbound HTTP request URL is derived from request input (potential SSRF).
+    metadata:
+      attacksurf_rule: code.sast.ssrf
+      cwe: CWE-918
+      confidence: MEDIUM
+    mode: taint
+    pattern-sources:
+      - pattern: req.query
+      - pattern: req.body
+      - pattern: req.params
+      - pattern: req.headers
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: fetch($URL, ...)
+              - pattern: axios($URL, ...)
+              - pattern: axios.get($URL, ...)
+              - pattern: axios.post($URL, ...)
+              - pattern: axios.put($URL, ...)
+              - pattern: axios.delete($URL, ...)
+              - pattern: axios.request($URL, ...)
+              - pattern: http.get($URL, ...)
+              - pattern: https.get($URL, ...)
+              - pattern: got($URL, ...)
+          - focus-metavariable: $URL
+
+  - id: js-unsafe-deserialization
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Unsafe deserialization or dynamic code evaluation of untrusted data.
+    metadata:
+      attacksurf_rule: code.sast.unsafe_deserialization
+      cwe: CWE-502
+      confidence: HIGH
+    pattern-either:
+      - pattern: serialize.unserialize(...)
+      - pattern: $SER.unserialize(...)
+      - pattern: unserialize(...)
+      - patterns:
+          - pattern: |
+              yaml.load($DATA, {..., schema: $SCHEMA, ...})
+          - metavariable-regex:
+              metavariable: $SCHEMA
+              regex: (DEFAULT_FULL_SCHEMA|UNSAFE)
+      - pattern: eval(req.$FIELD)
+      - pattern: eval(req.$FIELD.$PROP)
+
+  - id: js-path-traversal
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Filesystem path derived from request input without basename confinement.
+    metadata:
+      attacksurf_rule: code.sast.path_traversal
+      cwe: CWE-22
+      confidence: MEDIUM
+    mode: taint
+    pattern-sources:
+      - pattern: req.query
+      - pattern: req.body
+      - pattern: req.params
+    pattern-sanitizers:
+      - pattern: path.basename(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: fs.readFile($P, ...)
+              - pattern: fs.readFileSync($P, ...)
+              - pattern: fs.writeFile($P, ...)
+              - pattern: fs.writeFileSync($P, ...)
+              - pattern: fs.createReadStream($P, ...)
+              - pattern: res.sendFile($P, ...)
+          - focus-metavariable: $P
+
+  - id: js-weak-crypto
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Weak or deprecated cryptographic hash or cipher algorithm.
+    metadata:
+      attacksurf_rule: code.sast.weak_crypto
+      cwe: CWE-327
+      confidence: MEDIUM
+    pattern-either:
+      - patterns:
+          - pattern: crypto.createHash($ALG, ...)
+          - metavariable-regex:
+              metavariable: $ALG
+              regex: (?i)^['"`](md5|sha1|sha-1)['"`]$
+      - pattern: crypto.createCipher(...)
+      - patterns:
+          - pattern: crypto.createCipheriv($ALG, ...)
+          - metavariable-regex:
+              metavariable: $ALG
+              regex: (?i)^['"`](des|des-ecb|des-cbc|des-ede|rc4|aes-128-ecb|aes-192-ecb|aes-256-ecb)['"`]$
+
+  - id: js-tls-verify-disabled
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: TLS certificate validation is disabled.
+    metadata:
+      attacksurf_rule: code.sast.tls_verify_disabled
+      cwe: CWE-295
+      confidence: HIGH
+    pattern-either:
+      - pattern: |
+          {..., rejectUnauthorized: false, ...}
+      - pattern: process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"
+      - pattern: process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
+
+  - id: js-debug-mode
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Debug mode or development error handler enabled unconditionally.
+    metadata:
+      attacksurf_rule: code.sast.debug_mode
+      cwe: CWE-489
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: $APP.use(errorhandler(...))
+      - pattern: $APP.set("debug", true)
+
+  - id: js-debug-mode-config
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Debug mode is enabled in production configuration.
+    metadata:
+      attacksurf_rule: code.sast.debug_mode
+      cwe: CWE-489
+      confidence: MEDIUM
+    paths:
+      include:
+        - "*config*"
+        - "*prod*"
+        - "*settings*"
+      exclude:
+        - "*dev*"
+        - "*local*"
+        - "*test*"
+    pattern: |
+      {..., debug: true, ...}

@@ -131,6 +131,8 @@ jobs:
           echo "SANDBOX_OSV_SCANNER_IMAGE=${built_osv#osv-scanner }" >> "$GITHUB_ENV"
           built_trivy=$(scripts/build-sandbox-images.sh trivy)
           echo "SANDBOX_TRIVY_IMAGE=${built_trivy#trivy }" >> "$GITHUB_ENV"
+          built_opengrep=$(scripts/build-sandbox-images.sh opengrep)
+          echo "SANDBOX_OPENGREP_IMAGE=${built_opengrep#opengrep }" >> "$GITHUB_ENV"
       # Only meaningful while runsc is missing, so it runs before the install.
       - name: Production refuses to start without runsc
         env:

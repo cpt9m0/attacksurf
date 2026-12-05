@@ -1,0 +1,237 @@
+# Curated Python SAST rules for attacksurf (AGPL-3.0-or-later, #94).
+rules:
+  - id: python-sql-injection
+    languages: [python]
+    severity: ERROR
+    message: SQL query constructed with string formatting or concatenation instead of parameters.
+    metadata:
+      attacksurf_rule: code.sast.sql_injection
+      cwe: CWE-89
+      confidence: HIGH
+    pattern-either:
+      - pattern: $CUR.execute(f"...", ...)
+      - pattern: $CUR.execute("..." % $X, ...)
+      - pattern: $CUR.execute("..." + $X, ...)
+      - pattern: $CUR.execute("...".format(...), ...)
+      - pattern: $CUR.executemany(f"...", ...)
+      - pattern: $CUR.executemany("..." % $X, ...)
+      - pattern: $CUR.executemany("..." + $X, ...)
+      - pattern: $CUR.executemany("...".format(...), ...)
+      - pattern: sqlalchemy.text(f"...")
+      - pattern: sqlalchemy.text("..." % $X)
+      - pattern: sqlalchemy.text("..." + $X)
+      - pattern: sqlalchemy.text("...".format(...))
+      - pattern: $QS.raw(f"...", ...)
+      - pattern: $QS.raw("..." % $X, ...)
+      - pattern: $QS.raw("..." + $X, ...)
+      - pattern: $QS.raw("...".format(...), ...)
+
+  - id: python-command-injection
+    languages: [python]
+    severity: ERROR
+    message: Shell command invoked with dynamic input or shell=True.
+    metadata:
+      attacksurf_rule: code.sast.command_injection
+      cwe: CWE-78
+      confidence: HIGH
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: subprocess.run($CMD, ..., shell=True, ...)
+              - pattern: subprocess.Popen($CMD, ..., shell=True, ...)
+              - pattern: subprocess.call($CMD, ..., shell=True, ...)
+              - pattern: subprocess.check_call($CMD, ..., shell=True, ...)
+              - pattern: subprocess.check_output($CMD, ..., shell=True, ...)
+          - pattern-not: subprocess.run("...", ..., shell=True, ...)
+          - pattern-not: subprocess.Popen("...", ..., shell=True, ...)
+          - pattern-not: subprocess.call("...", ..., shell=True, ...)
+          - pattern-not: subprocess.check_call("...", ..., shell=True, ...)
+          - pattern-not: subprocess.check_output("...", ..., shell=True, ...)
+      - patterns:
+          - pattern-either:
+              - pattern: os.system($CMD)
+              - pattern: os.popen($CMD, ...)
+          - pattern-not: os.system("...")
+          - pattern-not: os.popen("...", ...)
+
+  - id: python-template-injection
+    languages: [python]
+    severity: ERROR
+    message: Dynamic template string rendered directly, risking server-side template injection.
+    metadata:
+      attacksurf_rule: code.sast.template_injection
+      cwe: CWE-1336
+      confidence: HIGH
+    pattern-either:
+      - patterns:
+          - pattern: flask.render_template_string($TPL, ...)
+          - pattern-not: flask.render_template_string("...", ...)
+      - patterns:
+          - pattern: jinja2.Template($TPL, ...)
+          - pattern-not: jinja2.Template("...", ...)
+
+  - id: python-ssrf
+    languages: [python]
+    severity: ERROR
+    message: Outbound HTTP request URL is derived from request input (potential SSRF).
+    metadata:
+      attacksurf_rule: code.sast.ssrf
+      cwe: CWE-918
+      confidence: MEDIUM
+    mode: taint
+    pattern-sources:
+      - pattern: request.args.get(...)
+      - pattern: request.args[...]
+      - pattern: request.form.get(...)
+      - pattern: request.form[...]
+      - pattern: request.values.get(...)
+      - pattern: request.values[...]
+      - pattern: request.json.get(...)
+      - pattern: request.json[...]
+      - pattern: request.get_json(...)
+      - pattern: request.GET.get(...)
+      - pattern: request.GET[...]
+      - pattern: request.POST.get(...)
+      - pattern: request.POST[...]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: requests.get($URL, ...)
+              - pattern: requests.post($URL, ...)
+              - pattern: requests.put($URL, ...)
+              - pattern: requests.delete($URL, ...)
+              - pattern: requests.head($URL, ...)
+              - pattern: requests.patch($URL, ...)
+              - pattern: requests.request($M, $URL, ...)
+              - pattern: httpx.get($URL, ...)
+              - pattern: httpx.post($URL, ...)
+              - pattern: httpx.request($M, $URL, ...)
+              - pattern: urllib.request.urlopen($URL, ...)
+          - focus-metavariable: $URL
+
+  - id: python-unsafe-deserialization
+    languages: [python]
+    severity: ERROR
+    message: Unsafe deserialization can execute arbitrary code when fed untrusted data.
+    metadata:
+      attacksurf_rule: code.sast.unsafe_deserialization
+      cwe: CWE-502
+      confidence: HIGH
+    pattern-either:
+      - pattern: pickle.loads(...)
+      - pattern: pickle.load(...)
+      - pattern: _pickle.loads(...)
+      - pattern: _pickle.load(...)
+      - pattern: marshal.loads(...)
+      - pattern: marshal.load(...)
+      - pattern: yaml.unsafe_load(...)
+      - pattern: yaml.load($X)
+      - pattern: yaml.load($X, Loader=yaml.Loader)
+      - pattern: yaml.load($X, Loader=yaml.UnsafeLoader)
+      - pattern: yaml.load($X, Loader=yaml.FullLoader)
+
+  - id: python-path-traversal
+    languages: [python]
+    severity: ERROR
+    message: File path derived from request input without normalization or basename confinement.
+    metadata:
+      attacksurf_rule: code.sast.path_traversal
+      cwe: CWE-22
+      confidence: MEDIUM
+    mode: taint
+    pattern-sources:
+      - pattern: request.args.get(...)
+      - pattern: request.args[...]
+      - pattern: request.form.get(...)
+      - pattern: request.form[...]
+      - pattern: request.values.get(...)
+      - pattern: request.GET.get(...)
+      - pattern: request.GET[...]
+      - pattern: request.POST.get(...)
+      - pattern: request.POST[...]
+    pattern-sanitizers:
+      - pattern: os.path.basename(...)
+      - pattern: werkzeug.utils.secure_filename(...)
+      - pattern: flask.send_from_directory(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: open($PATH, ...)
+              - pattern: pathlib.Path($PATH).read_text(...)
+              - pattern: pathlib.Path($PATH).read_bytes(...)
+              - pattern: flask.send_file($PATH, ...)
+          - focus-metavariable: $PATH
+
+  - id: python-weak-crypto
+    languages: [python]
+    severity: WARNING
+    message: Weak or broken cryptographic algorithm (MD5, SHA-1, DES, RC4, or ECB mode).
+    metadata:
+      attacksurf_rule: code.sast.weak_crypto
+      cwe: CWE-327
+      confidence: MEDIUM
+    pattern-either:
+      - patterns:
+          - pattern: hashlib.md5(...)
+          - pattern-not: hashlib.md5(..., usedforsecurity=False, ...)
+      - patterns:
+          - pattern: hashlib.sha1(...)
+          - pattern-not: hashlib.sha1(..., usedforsecurity=False, ...)
+      - patterns:
+          - pattern: hashlib.new($ALG, ...)
+          - metavariable-regex:
+              metavariable: $ALG
+              regex: (?i)^['"](md5|sha1|sha-1)['"]$
+          - pattern-not: hashlib.new($ALG, ..., usedforsecurity=False, ...)
+      - pattern: Crypto.Cipher.DES.new(...)
+      - pattern: Crypto.Cipher.ARC4.new(...)
+      - pattern: Crypto.Cipher.AES.new($K, Crypto.Cipher.AES.MODE_ECB, ...)
+      - pattern: cryptography.hazmat.primitives.ciphers.modes.ECB()
+
+  - id: python-tls-verify-disabled
+    languages: [python]
+    severity: WARNING
+    message: TLS certificate verification is disabled for outbound connections.
+    metadata:
+      attacksurf_rule: code.sast.tls_verify_disabled
+      cwe: CWE-295
+      confidence: HIGH
+    pattern-either:
+      - pattern: requests.$METHOD(..., verify=False, ...)
+      - pattern: httpx.$METHOD(..., verify=False, ...)
+      - pattern: httpx.Client(..., verify=False, ...)
+      - pattern: httpx.AsyncClient(..., verify=False, ...)
+      - pattern: ssl._create_unverified_context(...)
+      - pattern: $CTX.verify_mode = ssl.CERT_NONE
+      - pattern: $CTX.check_hostname = False
+
+  - id: python-debug-mode
+    languages: [python]
+    severity: WARNING
+    message: Application debug mode is enabled unconditionally.
+    metadata:
+      attacksurf_rule: code.sast.debug_mode
+      cwe: CWE-489
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: $APP.run(..., debug=True, ...)
+      - pattern: $APP.debug = True
+
+  - id: python-debug-mode-config
+    languages: [python]
+    severity: WARNING
+    message: Debug mode is enabled in production settings or configuration.
+    metadata:
+      attacksurf_rule: code.sast.debug_mode
+      cwe: CWE-489
+      confidence: MEDIUM
+    paths:
+      include:
+        - "*settings*.py"
+        - "*config*.py"
+        - "*prod*.py"
+      exclude:
+        - "*dev*"
+        - "*local*"
+        - "*test*"
+    pattern: DEBUG = True

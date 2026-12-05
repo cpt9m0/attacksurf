@@ -1,4 +1,5 @@
-"""Codebase analysis rules: secrets (#212), dependencies (#93), and CI/CD, Docker & IaC (#95)."""
+"""Codebase analysis rules: secrets (#212, ADR 0035), dependencies (#93), CI/CD, Docker &
+IaC (#95), and SAST (#94)."""
 
 from attacksurf.domain.findings import Severity
 from attacksurf.domain.rules.catalog import Rule
@@ -355,6 +356,141 @@ IAC_PRIVILEGED_POD = Rule(
     references=("https://kubernetes.io/docs/concepts/security/pod-security-standards/#baseline",),
 )
 
+SAST_SQL_INJECTION = Rule(
+    id="code.sast.sql_injection",
+    title="Potential SQL injection via dynamic query construction",
+    description=(
+        "A SQL query is built with string formatting, interpolation, or concatenation rather than "
+        "parameterized placeholders, allowing untrusted input to alter query structure."
+    ),
+    default_severity=Severity.HIGH,
+    remediation=(
+        "Use parameterized queries or prepared statements with bound variables instead of "
+        "interpolating values into SQL strings in $target."
+    ),
+    references=("https://cwe.mitre.org/data/definitions/89.html",),
+)
+
+SAST_COMMAND_INJECTION = Rule(
+    id="code.sast.command_injection",
+    title="Potential OS command injection via shell execution",
+    description=(
+        "An external command is invoked through a shell or with a dynamically constructed command "
+        "string, allowing metacharacters in untrusted input to execute arbitrary commands."
+    ),
+    default_severity=Severity.HIGH,
+    remediation=(
+        "Invoke executables directly with an argument array without a shell, validate arguments "
+        "against a strict allowlist, and remove shell invocation in $target."
+    ),
+    references=("https://cwe.mitre.org/data/definitions/78.html",),
+)
+
+SAST_TEMPLATE_INJECTION = Rule(
+    id="code.sast.template_injection",
+    title="Potential server-side template or expression injection",
+    description=(
+        "A dynamically constructed string is compiled or rendered as a template or expression, "
+        "which can lead to arbitrary code execution when untrusted data reaches it."
+    ),
+    default_severity=Severity.HIGH,
+    remediation=(
+        "Render static template files with untrusted values passed only as context variables, "
+        "never compiled as template source or expressions in $target."
+    ),
+    references=("https://cwe.mitre.org/data/definitions/1336.html",),
+)
+
+SAST_SSRF = Rule(
+    id="code.sast.ssrf",
+    title="Potential server-side request forgery (SSRF)",
+    description=(
+        "An outbound HTTP request URL is derived from incoming request data without host or "
+        "destination validation, risking access to internal services or cloud metadata endpoints."
+    ),
+    default_severity=Severity.HIGH,
+    remediation=(
+        "Restrict outbound request URLs to a fixed host allowlist, resolve and block private, "
+        "loopback, and link-local IP ranges, and disable unsafe redirects in $target."
+    ),
+    references=("https://cwe.mitre.org/data/definitions/918.html",),
+)
+
+SAST_UNSAFE_DESERIALIZATION = Rule(
+    id="code.sast.unsafe_deserialization",
+    title="Unsafe deserialization of untrusted data",
+    description=(
+        "An unsafe deserializer or dynamic evaluator (such as pickle, unsafe YAML, Java "
+        "ObjectInputStream, PHP unserialize, or node-serialize) can execute arbitrary code."
+    ),
+    default_severity=Severity.HIGH,
+    remediation=(
+        "Replace unsafe deserializers with data-only formats such as JSON or safe loaders "
+        "(e.g. yaml.safe_load, allowed_classes=false) and validate parsed schemas in $target."
+    ),
+    references=("https://cwe.mitre.org/data/definitions/502.html",),
+)
+
+SAST_PATH_TRAVERSAL = Rule(
+    id="code.sast.path_traversal",
+    title="Potential path traversal in filesystem access",
+    description=(
+        "A filesystem path is constructed from incoming request data without basename stripping "
+        "or root confinement, risking reads or writes outside the intended directory."
+    ),
+    default_severity=Severity.HIGH,
+    remediation=(
+        "Strip directory components with basename or secure_filename, resolve the canonical path, "
+        "and verify it remains inside the expected base directory in $target."
+    ),
+    references=("https://cwe.mitre.org/data/definitions/22.html",),
+)
+
+SAST_WEAK_CRYPTO = Rule(
+    id="code.sast.weak_crypto",
+    title="Weak or deprecated cryptographic algorithm",
+    description=(
+        "Source code uses a broken or deprecated hash or cipher (MD5, SHA-1, DES, 3DES, RC4, or "
+        "ECB mode) that does not provide modern collision resistance or confidentiality."
+    ),
+    default_severity=Severity.MEDIUM,
+    remediation=(
+        "Migrate to SHA-256 or SHA-3 for hashing, Argon2id/scrypt for passwords, and AEAD ciphers "
+        "such as AES-GCM or ChaCha20-Poly1305 in $target."
+    ),
+    references=("https://cwe.mitre.org/data/definitions/327.html",),
+)
+
+SAST_TLS_VERIFY_DISABLED = Rule(
+    id="code.sast.tls_verify_disabled",
+    title="TLS certificate verification disabled in code",
+    description=(
+        "Outbound TLS verification or hostname checking is disabled, exposing connections to "
+        "man-in-the-middle interception and credential theft."
+    ),
+    default_severity=Severity.MEDIUM,
+    remediation=(
+        "Enable default TLS certificate and hostname verification and configure trusted CA "
+        "bundles explicitly rather than disabling checks in $target."
+    ),
+    references=("https://cwe.mitre.org/data/definitions/295.html",),
+)
+
+SAST_DEBUG_MODE = Rule(
+    id="code.sast.debug_mode",
+    title="Debug mode enabled in application or production configuration",
+    description=(
+        "Application debug mode, interactive error handlers, or verbose error display is enabled "
+        "unconditionally or in production configuration, risking stack trace and secret exposure."
+    ),
+    default_severity=Severity.MEDIUM,
+    remediation=(
+        "Disable debug flags and verbose error handlers by default and gate development debugging "
+        "strictly behind non-production environment configuration in $target."
+    ),
+    references=("https://cwe.mitre.org/data/definitions/489.html",),
+)
+
 INTERNAL_HOST = Rule(
     id="code.references.internal_host",
     title="Internal endpoint in repository configuration",
@@ -391,4 +527,13 @@ CODE_RULES: tuple[Rule, ...] = (
     IAC_PUBLIC_BUCKET,
     IAC_OPEN_INGRESS,
     IAC_PRIVILEGED_POD,
+    SAST_SQL_INJECTION,
+    SAST_COMMAND_INJECTION,
+    SAST_TEMPLATE_INJECTION,
+    SAST_SSRF,
+    SAST_UNSAFE_DESERIALIZATION,
+    SAST_PATH_TRAVERSAL,
+    SAST_WEAK_CRYPTO,
+    SAST_TLS_VERIFY_DISABLED,
+    SAST_DEBUG_MODE,
 )
