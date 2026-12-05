@@ -370,6 +370,10 @@ class VulnIntelLookup(Protocol):
         """Look up known vulnerabilities for `(vendor, product, version)`."""
         ...
 
+    def lookup_cves(self, cve_ids: Sequence[str]) -> "Mapping[str, ProductVulnerability]":
+        """Look up KEV/EPSS/CVSS metadata for a batch of CVE IDs."""
+        ...
+
 
 class UnconfiguredVulnIntel:
     """No local vulnerability store wired (unit tests / lightweight runners)."""
@@ -379,6 +383,10 @@ class UnconfiguredVulnIntel:
     ) -> "tuple[ProductVulnerability, ...]":
         del vendor, product, version
         return ()
+
+    def lookup_cves(self, cve_ids: Sequence[str]) -> "Mapping[str, ProductVulnerability]":
+        del cve_ids
+        return {}
 
 
 class ScannerRuntime:

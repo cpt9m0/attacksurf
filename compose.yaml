@@ -16,6 +16,7 @@ x-app: &app
     REDIS_URL: redis://redis:6379/0
     # Pinned like the URLs above: must match the artifact-store volume mount below.
     ARTIFACT_STORE_ROOT: /var/lib/attacksurf/artifact-store
+    OSV_DB_ROOT: /var/lib/attacksurf/osv
     DNS_RESOLVERS: ${DNS_RESOLVERS:-1.1.1.1,8.8.8.8}
     DNS_TIMEOUT_SECONDS: ${DNS_TIMEOUT_SECONDS:-3}
     DNS_LIFETIME_SECONDS: ${DNS_LIFETIME_SECONDS:-5}
@@ -73,7 +74,6 @@ x-sandbox: &sandbox
     target: dev
   image: attacksurf:dev
   profiles: [sandbox]
-  networks: [sandbox]
   environment: &sandbox-env
     ENV: dev
     # Dev hosts rarely have gVisor; a host with `runsc` still uses it. Refused when ENV=prod.
@@ -135,6 +135,12 @@ services:
     command:
       ["celery", "-A", "attacksurf.workers.app", "worker", "-Q", "passive", "-c", "4",
        "-n", "passive@%h", "--loglevel", "INFO"]
+    # Lists are replaced by a merge: repeat `x-app` volumes and add the OSV volume writable only
+    # by worker-passive (`passive.osv_sync`, #93, ADR 0018).
+    volumes:
+      - ./src:/app/src
+      - artifact-store:/var/lib/attacksurf/artifact-store
+      - osv:/var/lib/attacksurf/osv
     healthcheck: &worker-health
       test: ["CMD-SHELL", "celery -A attacksurf.workers.app inspect ping -d passive@$$HOSTNAME --timeout 5"]
       interval: 15s
@@ -143,15 +149,21 @@ services:
       retries: 5
   worker-ai:
     <<: *worker
+    volumes:
+      - ./src:/app/src
+      - artifact-store:/var/lib/attacksurf/artifact-store
     command:
       ["celery", "-A", "attacksurf.workers.app", "worker", "-Q", "ai", "-c", "2",
        "-n", "ai@%h", "--loglevel", "INFO"]
     healthcheck:
       <<: *worker-health
       test: ["CMD-SHELL", "celery -A attacksurf.workers.app inspect ping -d ai@$$HOSTNAME --timeout 5"]
-  # Verified active checks (#70, ADR 0033): isolated egress network, never on `sandbox`.
+  # Verified active checks (#70, ADR 0033): isolated egress, never on a sandbox network.
   worker-active:
     <<: *worker
+    volumes:
+      - ./src:/app/src
+      - artifact-store:/var/lib/attacksurf/artifact-store
     networks: [default, active-egress]
     command:
       ["celery", "-A", "attacksurf.workers.app", "worker", "-Q", "active", "-c", "2",
@@ -162,6 +174,11 @@ services:
   # Repository smart-HTTP fetches (#88, ADR 0017): internet egress, never on `sandbox`.
   worker-fetch:
     <<: *worker
+    # The `*worker` anchor carries the OSV snapshot for `worker-passive`; a fetch only needs the
+    # artifact store, so list volumes explicitly rather than inheriting it.
+    volumes:
+      - ./src:/app/src
+      - artifact-store:/var/lib/attacksurf/artifact-store
     command:
       ["celery", "-A", "attacksurf.workers.app", "worker", "-Q", "fetch", "-c", "2",
        "-n", "fetch@%h", "--loglevel", "INFO"]
@@ -179,8 +196,8 @@ services:
     healthcheck:
       <<: *worker-health
       test: ["CMD-SHELL", "celery -A attacksurf.workers.app inspect ping -d analysis@$$HOSTNAME --timeout 5"]
-    # `default` for Postgres and Redis, `sandbox` for the launcher (ADR 0016).
-    networks: [default, sandbox]
+    # `default` for Postgres and Redis, `sandbox-launcher` for the launcher (ADR 0016).
+    networks: [default, sandbox-launcher]
     environment:
       <<: *app-env
       SANDBOX_LAUNCHER_URL: http://sandbox-launcher:8791
@@ -216,6 +233,7 @@ services:
   # socket; the launcher fixes the analyzer command, this proxy only checks what Docker is asked.
   sandbox-proxy:
     <<: *sandbox
+    networks: [sandbox-proxy]
     command: ["python", "-m", "attacksurf.sandbox_proxy"]
     environment:
       <<: *sandbox-env
@@ -241,6 +259,7 @@ services:
   # as on the host, because Docker resolves the analyzer's bind source on the host.
   sandbox-launcher:
     <<: *sandbox
+    networks: [sandbox-launcher, sandbox-proxy]
     command: ["python", "-m", "attacksurf.sandbox_launcher"]
     environment:
       <<: *sandbox-env
@@ -263,11 +282,16 @@ services:
 networks:
   # Isolated egress network for verified active checks (#70).
   active-egress:
-  # No route to the internet or the host. Postgres and Redis are not on it.
-  sandbox:
+  # The unauthenticated proxy must not share a network with worker-analysis.
+  sandbox-launcher:
+    internal: true
+  sandbox-proxy:
     internal: true
 
 volumes:
   pgdata:
   artifact-store:
   sandbox-proxy-state:
+  # Exact Docker volume name matched by `sandbox_proxy/policy.py` (`attacksurf_osv:/data/osv:ro`).
+  osv:
+    name: attacksurf_osv

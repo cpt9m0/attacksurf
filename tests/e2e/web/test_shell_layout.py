@@ -2,23 +2,19 @@
 
 The real templates and stylesheets run in Chromium without a server or a database: the rendered
 page is written to a temporary directory next to a copy of `static/` and opened as a `file://`
-URL. That keeps the check hermetic (no Compose stack, no network, no login round-trip) while
-still measuring what a browser actually lays out, which a CSS rule test cannot.
+URL. The `browser` and `shell` fixtures live in `tests/e2e/web/conftest.py` so every browser test
+measures pages the same way.
 """
 
 import os
-import shutil
-from collections.abc import Iterator
-from pathlib import Path
-from typing import Protocol
 
 import pytest
-from flask.testing import FlaskClient
-from playwright.sync_api import Browser, Error, Page, expect, sync_playwright
+from playwright.sync_api import expect
 
-from tests.e2e.web.conftest import LONG_EMAIL
+from tests.e2e.web.conftest import LONG_EMAIL, PHONE_WIDTH, Shell
 from tests.e2e.web.ui_fixtures import (
     FINDING_1_ID,
+    REPO_ID,
     ROOT_ID,
     SCAN_DONE_ID,
     URL_ID,
@@ -33,60 +29,16 @@ pytestmark = [
     ),
 ]
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-STATIC = REPO_ROOT / "src/attacksurf/web/static"
-PHONE_WIDTH = 390
 WIDE_WIDTH = 1440
 NAV_PAGES = (
     ("/", "Dashboard"),
     ("/assets", "Assets"),
+    ("/repositories", "Repositories"),
     ("/scans", "Scans"),
     ("/findings", "Findings"),
     ("/settings", "Settings"),
 )
 THEMES = ("light", "dark")
-
-
-class Shell(Protocol):
-    """Open a rendered page at a viewport width (phone width unless `width` is given)."""
-
-    def __call__(self, path: str, theme: str, *, width: int = PHONE_WIDTH) -> Page: ...
-
-
-@pytest.fixture(scope="module")
-def browser() -> Iterator[Browser]:
-    with sync_playwright() as playwright:
-        try:
-            instance = playwright.chromium.launch()
-        except Error as exc:  # the browser binary is a separate download
-            pytest.skip(f"Playwright chromium is not installed ({exc})")
-        yield instance
-        instance.close()
-
-
-@pytest.fixture
-def shell(browser: Browser, phone_client: FlaskClient, tmp_path: Path) -> Iterator[Shell]:
-    """Render a page next to a copy of `static/` and open it at the requested width."""
-    shutil.copytree(STATIC, tmp_path / "static")
-    opened: list[Page] = []
-
-    def _open(path: str, theme: str, *, width: int = PHONE_WIDTH) -> Page:
-        html = phone_client.get(path).get_data(as_text=True)
-        # Same document, served from disk: `/static/...` resolves to the copy next to it.
-        html = html.replace('"/static/', '"static/').replace("'/static/", "'static/")
-        name = path.strip("/").replace("/", "-") or "dashboard"
-        document = tmp_path / f"shell-{name}.html"
-        document.write_text(html, encoding="utf-8")
-        page = browser.new_page(viewport={"width": width, "height": 844})
-        opened.append(page)
-        page.goto(document.as_uri())
-        # theme.js sets this from localStorage; the attribute is what the tokens key off.
-        page.evaluate("theme => document.documentElement.setAttribute('data-theme', theme)", theme)
-        return page
-
-    yield _open
-    for page in opened:
-        page.close()
 
 
 @pytest.mark.parametrize("theme", THEMES)
@@ -164,6 +116,8 @@ POPULATED_PATHS = (
     f"/assets/{ROOT_ID}",
     f"/assets/{ROOT_ID}?tab=findings",
     f"/assets/{URL_ID}",
+    "/repositories",
+    f"/repositories/{REPO_ID}",
     "/scans",
     f"/scans/{SCAN_DONE_ID}",
     "/findings",

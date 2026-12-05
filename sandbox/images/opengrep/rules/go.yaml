@@ -1,0 +1,204 @@
+# Curated Go SAST rules for attacksurf (AGPL-3.0-or-later, #94).
+rules:
+  - id: go-sql-injection
+    languages: [go]
+    severity: ERROR
+    message: SQL query constructed with fmt.Sprintf or string concatenation instead of placeholders.
+    metadata:
+      attacksurf_rule: code.sast.sql_injection
+      cwe: CWE-89
+      confidence: HIGH
+    pattern-either:
+      - pattern: $DB.Query(fmt.Sprintf(...), ...)
+      - pattern: $DB.QueryRow(fmt.Sprintf(...), ...)
+      - pattern: $DB.Exec(fmt.Sprintf(...), ...)
+      - pattern: $DB.QueryContext($CTX, fmt.Sprintf(...), ...)
+      - pattern: $DB.QueryRowContext($CTX, fmt.Sprintf(...), ...)
+      - pattern: $DB.ExecContext($CTX, fmt.Sprintf(...), ...)
+      - pattern: $DB.Query("..." + $X, ...)
+      - pattern: $DB.QueryRow("..." + $X, ...)
+      - pattern: $DB.Exec("..." + $X, ...)
+
+  - id: go-command-injection
+    languages: [go]
+    severity: ERROR
+    message: OS command executed via a shell with dynamic input or tainted arguments.
+    metadata:
+      attacksurf_rule: code.sast.command_injection
+      cwe: CWE-78
+      confidence: HIGH
+    pattern-either:
+      - patterns:
+          - pattern: exec.Command($SHELL, "-c", $CMD, ...)
+          - metavariable-regex:
+              metavariable: $SHELL
+              regex: ^"(sh|bash|/bin/sh|/bin/bash)"$
+          - pattern-not: exec.Command($SHELL, "-c", "...")
+      - patterns:
+          - pattern: exec.CommandContext($CTX, $SHELL, "-c", $CMD, ...)
+          - metavariable-regex:
+              metavariable: $SHELL
+              regex: ^"(sh|bash|/bin/sh|/bin/bash)"$
+          - pattern-not: exec.CommandContext($CTX, $SHELL, "-c", "...")
+
+  - id: go-template-injection
+    languages: [go]
+    severity: ERROR
+    message: Untrusted input parsed into a Go template, risking server-side template injection.
+    metadata:
+      attacksurf_rule: code.sast.template_injection
+      cwe: CWE-1336
+      confidence: MEDIUM
+    mode: taint
+    pattern-sources:
+      - pattern: $R.URL.Query().Get(...)
+      - pattern: $R.FormValue(...)
+      - pattern: $R.PostFormValue(...)
+      - pattern: $R.Header.Get(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: template.New(...).Parse($TPL)
+              - pattern: template.New(...).Funcs(...).Parse($TPL)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          $T := template.New(...)
+                          ...
+                      - pattern-inside: |
+                          $T = template.New(...)
+                          ...
+                      - pattern-inside: |
+                          $T := template.Must(template.New(...))
+                          ...
+                      - pattern-inside: |
+                          var $T *template.Template
+                          ...
+                  - pattern: $T.Parse($TPL)
+          - focus-metavariable: $TPL
+
+  - id: go-ssrf
+    languages: [go]
+    severity: ERROR
+    message: Outbound HTTP request URL is derived from incoming HTTP request input (potential SSRF).
+    metadata:
+      attacksurf_rule: code.sast.ssrf
+      cwe: CWE-918
+      confidence: MEDIUM
+    mode: taint
+    pattern-sources:
+      - pattern: $R.URL.Query().Get(...)
+      - pattern: $R.FormValue(...)
+      - pattern: $R.PostFormValue(...)
+      - pattern: $R.Header.Get(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: http.Get($URL)
+              - pattern: http.Head($URL)
+              - pattern: http.Post($URL, ...)
+              - pattern: http.NewRequest($M, $URL, ...)
+              - pattern: http.NewRequestWithContext($CTX, $M, $URL, ...)
+          - focus-metavariable: $URL
+
+  - id: go-unsafe-deserialization
+    languages: [go]
+    severity: ERROR
+    message: encoding/gob decoding directly from an HTTP request body is unsafe for untrusted input.
+    metadata:
+      attacksurf_rule: code.sast.unsafe_deserialization
+      cwe: CWE-502
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: gob.NewDecoder($R.Body).Decode(...)
+      - patterns:
+          - pattern: |
+              $DEC := gob.NewDecoder($R.Body)
+              ...
+              $DEC.Decode(...)
+
+  - id: go-path-traversal
+    languages: [go]
+    severity: ERROR
+    message: File path derived from HTTP request input without filepath.Base confinement.
+    metadata:
+      attacksurf_rule: code.sast.path_traversal
+      cwe: CWE-22
+      confidence: MEDIUM
+    mode: taint
+    pattern-sources:
+      - pattern: $R.URL.Query().Get(...)
+      - pattern: $R.FormValue(...)
+      - pattern: $R.PostFormValue(...)
+    pattern-sanitizers:
+      - pattern: filepath.Base(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: os.ReadFile($P)
+              - pattern: os.Open($P)
+              - pattern: os.OpenFile($P, ...)
+              - pattern: ioutil.ReadFile($P)
+              - pattern: http.ServeFile($W, $R, $P)
+          - focus-metavariable: $P
+
+  - id: go-weak-crypto
+    languages: [go]
+    severity: WARNING
+    message: Weak cryptographic hash or cipher (MD5, SHA-1, DES, or RC4).
+    metadata:
+      attacksurf_rule: code.sast.weak_crypto
+      cwe: CWE-327
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: md5.New()
+      - pattern: md5.Sum(...)
+      - pattern: sha1.New()
+      - pattern: sha1.Sum(...)
+      - pattern: des.NewCipher(...)
+      - pattern: des.NewTripleDESCipher(...)
+      - pattern: rc4.NewCipher(...)
+
+  - id: go-tls-verify-disabled
+    languages: [go]
+    severity: WARNING
+    message: TLS certificate verification is disabled via InsecureSkipVerify.
+    metadata:
+      attacksurf_rule: code.sast.tls_verify_disabled
+      cwe: CWE-295
+      confidence: HIGH
+    pattern-either:
+      - pattern: |
+          tls.Config{..., InsecureSkipVerify: true, ...}
+      - pattern: $CFG.InsecureSkipVerify = true
+
+  - id: go-debug-mode
+    languages: [go]
+    severity: WARNING
+    message: Debug mode is enabled explicitly in Go web framework.
+    metadata:
+      attacksurf_rule: code.sast.debug_mode
+      cwe: CWE-489
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: gin.SetMode(gin.DebugMode)
+      - pattern: $E.Debug = true
+
+  - id: go-debug-mode-config
+    languages: [go]
+    severity: WARNING
+    message: Debug mode is enabled in Go production configuration.
+    metadata:
+      attacksurf_rule: code.sast.debug_mode
+      cwe: CWE-489
+      confidence: MEDIUM
+    paths:
+      include:
+        - "*config*.go"
+        - "*prod*.go"
+      exclude:
+        - "*dev*"
+        - "*local*"
+        - "*_test.go"
+    pattern: |
+      $T{..., Debug: true, ...}

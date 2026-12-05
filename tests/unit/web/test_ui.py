@@ -7,7 +7,7 @@ from flask import Flask, Response, flash
 from flask.testing import FlaskClient
 
 import attacksurf.web
-from attacksurf.services import asset_views, scan_views
+from attacksurf.services import asset_views, repo_views, scan_views
 from attacksurf.services.scan_views import ScanFilter
 from attacksurf.web import ui as web_ui
 from attacksurf.web.rendering import render_page
@@ -17,6 +17,7 @@ STATIC = Path(attacksurf.web.__file__).parent / "static"
 PAGES = [
     ("/", "Dashboard"),
     ("/assets", "Assets"),
+    ("/repositories", "Repositories"),
     ("/scans", "Scans"),
     ("/findings", "Findings"),
     ("/settings", "Settings"),
@@ -30,6 +31,8 @@ def _no_assets(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(asset_views, "list_assets", lambda *_args, **_kw: empty)
     monkeypatch.setattr(asset_views, "list_root_domains", lambda *_args, **_kw: ())
     monkeypatch.setattr(asset_views, "list_technologies", lambda *_args, **_kw: ())
+    empty_repos = repo_views.RepoPage(items=(), page=1, pages=1, total=0)
+    monkeypatch.setattr(repo_views, "list_repositories", lambda *_args, **_kw: empty_repos)
 
 
 @pytest.mark.parametrize(("path", "title"), PAGES)
@@ -55,6 +58,7 @@ def test_nav_items_include_detail_subpages() -> None:
     by_endpoint = {item.endpoint: item.subpages for item in web_ui.NAV_ITEMS}
 
     assert by_endpoint["ui.assets"] == ("ui.asset_detail",)
+    assert by_endpoint["ui.repositories"] == ("ui.repository_detail",)
     assert by_endpoint["ui.scans"] == ("ui.scan_detail",)
     assert by_endpoint["ui.findings"] == ("ui.finding_detail",)
 

@@ -105,7 +105,7 @@ def run_analysis_scan(
     if not _commit_output(session, run, spec=spec, output=output, events=events, catalog=catalog):
         return
 
-    if policy.retention_hours == 0:
+    if policy.retention_hours == 0 and not _has_pending_analysis_jobs(session, org_id, run.scan_id):
         _delete_after_analysis(session, store, org_id, run.artifact_id, spec=spec)
 
 
@@ -310,18 +310,29 @@ def _commit_output(
         return False
 
     if spec.expected_asset_type is AssetType.REPO:
-        # Asset details follow the latest scan; keep this scan's counts with its own result.
+        # Asset details follow the latest scan; keep this scan's counts/truncation with its result.
         for observation in output.observations:
-            details = observation.details.get("secrets_scan")
-            if observation.asset == run.target and isinstance(details, dict):
+            if observation.asset != run.target:
+                continue
+            secret_details = observation.details.get("secrets_scan")
+            if isinstance(secret_details, dict):
                 counts = {
-                    key: details[key]
+                    key: secret_details[key]
                     for key in ("suppressed", "ignore_file_ignored")
-                    if key in details
+                    if key in secret_details
                 }
                 if counts:
                     scan.stats = {**(scan.stats or {}), "secrets_scan": counts}
-                break
+            sast_details = observation.details.get("sast_scan")
+            if isinstance(sast_details, dict):
+                coverage = {
+                    key: sast_details[key]
+                    for key in ("findings_truncated", "repo_capped", "capped_rules")
+                    if key in sast_details
+                }
+                if coverage:
+                    scan.stats = {**(scan.stats or {}), "sast_scan": coverage}
+            break
     job.status = JobStatus.COMPLETED
     job.error = None
     job.finished_at = func.now()
@@ -329,6 +340,20 @@ def _commit_output(
     for event in produced:
         events.publish(event)
     return True
+
+
+def _has_pending_analysis_jobs(session: Session, org_id: UUID, scan_id: UUID) -> bool:
+    """True while another `analysis` job on `scan_id` still needs the artifact."""
+    return (
+        session.scalars(
+            scoped(Job, org_id).where(
+                Job.scan_id == scan_id,
+                Job.stage == "analysis",
+                Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING)),
+            )
+        ).first()
+        is not None
+    )
 
 
 def _delete_after_analysis(

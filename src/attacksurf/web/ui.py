@@ -72,6 +72,7 @@ from attacksurf.services import (
     llm_usage,
     notifications,
     org_settings,
+    repo_views,
     repos,
     scan_schedules,
     scan_views,
@@ -100,7 +101,7 @@ from attacksurf.web.auth import get_settings, require_role
 from attacksurf.web.db import get_session
 from attacksurf.web.finding_params import filter_args as finding_filter_args
 from attacksurf.web.finding_params import parse_finding_filter
-from attacksurf.web.formatting import exact_time, humanize_delta
+from attacksurf.web.formatting import exact_time, humanize_bytes, humanize_delta
 from attacksurf.web.queue import get_task_queue
 from attacksurf.web.rendering import is_htmx_request, render_page
 from attacksurf.web.scan_params import parse_scan_filter
@@ -130,6 +131,7 @@ class NavItem:
 NAV_ITEMS = (
     NavItem("ui.dashboard", "Dashboard", "layout-dashboard"),
     NavItem("ui.assets", "Assets", "globe", subpages=("ui.asset_detail",)),
+    NavItem("ui.repositories", "Repositories", "folder-git-2", subpages=("ui.repository_detail",)),
     NavItem("ui.scans", "Scans", "radar", subpages=("ui.scan_detail",)),
     NavItem("ui.findings", "Findings", "bug", subpages=("ui.finding_detail",)),
     NavItem("ui.settings", "Settings", "settings", subpages=("ui.github_installation_repos",)),
@@ -172,6 +174,11 @@ def _timeago(value: datetime) -> str:
 @bp.app_template_filter("exact_time")
 def _exact_time(value: datetime) -> str:
     return exact_time(value)
+
+
+@bp.app_template_filter("filesize")
+def _filesize(value: int | None) -> str:
+    return humanize_bytes(value)
 
 
 @bp.get("/")
@@ -418,6 +425,54 @@ def ownership_card(asset_id: UUID) -> Response:
         return _ownership_card(asset_id)
     except AssetNotFound:
         abort(404)
+
+
+@bp.get("/repositories")
+def repositories() -> Response:
+    """The org's code repositories: source, last scan revision, languages, findings by category."""
+    return render_page(
+        "pages/repositories.html",
+        result=repo_views.list_repositories(get_session(), _org_id(), _page_arg()),
+    )
+
+
+@bp.get("/repositories/<uuid:repo_id>")
+def repository_detail(repo_id: UUID) -> Response:
+    """One repository: verification, manifest and its findings grouped by category (#97)."""
+    try:
+        detail = repo_views.get_repository(get_session(), _org_id(), repo_id)
+    except AssetNotFound:
+        abort(404)
+    return render_page("pages/repository_detail.html", detail=detail, repo=detail.repo)
+
+
+@bp.post("/repositories/<uuid:repo_id>/rescan")
+def rescan_repository(repo_id: UUID) -> BaseResponse:
+    """Queue a fresh analysis of the stored snapshot, then show its progress.
+
+    Refusals are user-facing: an active scan navigates to it, a missing snapshot or the hourly
+    quota is a flash back on the repository page, and a foreign id is a 404 like every other
+    tenant-owned row.
+    """
+    try:
+        scan = repos.start_repo_rescan(
+            get_session(),
+            get_task_queue(),
+            org_id=_org_id(),
+            asset_id=repo_id,
+            actor_id=current_user.session_user.user_id,
+            max_starts_per_hour=get_settings().scan_max_starts_per_hour,
+        )
+    except ScanAlreadyActive as exc:
+        flash("A scan of this repository is already running.", "info")
+        return _navigate(url_for("ui.scan_detail", scan_id=exc.scan_id))
+    except (ScanRateLimited, ScanError) as exc:
+        flash(str(exc), "error")
+        return _navigate(url_for("ui.repository_detail", repo_id=repo_id))
+    except AssetNotFound:
+        abort(404)
+    flash("Rescan queued for this repository.", "success")
+    return _navigate(url_for("ui.scan_detail", scan_id=scan.id))
 
 
 @bp.get("/scans")
@@ -967,6 +1022,14 @@ def get_dns_resolver() -> DnsResolver:
 
 def _org_id() -> UUID:
     return current_user.session_user.org_id
+
+
+def _page_arg() -> int:
+    """`?page=N` for a list without a filter form; a malformed value is page 1."""
+    try:
+        return max(1, int(request.args.get("page", "1")))
+    except ValueError:
+        return 1
 
 
 def _navigate(target: str) -> BaseResponse:

@@ -243,3 +243,19 @@ document.addEventListener("change", function (event) {
     all.checked = items.length > 0 && selected === items.length;
   }
 });
+
+// layouts/base.html: on phones the nav is one horizontally scrolling row (DESIGN.md §4). Six items
+// (#97 added Repositories) no longer fit in 390px, so the current page's tab can start out of
+// view; bring it to the start of the row on load, the way a tab bar reads. Only the nav's own
+// scrollLeft moves, never the page.
+document.addEventListener("DOMContentLoaded", function () {
+  "use strict";
+  var nav = document.querySelector(".sidenav");
+  if (!nav || nav.scrollWidth <= nav.clientWidth) return;
+  var current = nav.querySelector("a[aria-current]");
+  if (!current) return;
+  var navBox = nav.getBoundingClientRect();
+  var itemBox = current.getBoundingClientRect();
+  if (itemBox.left >= navBox.left && itemBox.right <= navBox.right) return;
+  nav.scrollLeft += itemBox.left - navBox.left - 8;
+});

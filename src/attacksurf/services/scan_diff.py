@@ -117,6 +117,20 @@ def _fix(session: Session, org_id: UUID, scan: Scan, seen: datetime) -> list[tup
         )
         .exists()
     )
+    # Truncated SAST results cannot prove omitted findings were fixed (#94): if the repo cap was
+    # reached, skip auto-fixing all `code.sast` findings; if only specific rules hit their per-rule
+    # cap, skip auto-fixing those rules.
+    incomplete_coverage: list[ColumnElement[bool]] = []
+    sast_stats = (scan.stats or {}).get("sast_scan")
+    if isinstance(sast_stats, dict) and sast_stats.get("findings_truncated"):
+        capped_rules = sast_stats.get("capped_rules")
+        if sast_stats.get("repo_capped") or not isinstance(capped_rules, list) or not capped_rules:
+            incomplete_coverage.append(Finding.scanner != "code.sast")
+        else:
+            incomplete_coverage.append(
+                ~((Finding.scanner == "code.sast") & Finding.rule_id.in_(capped_rules))
+            )
+
     rows = session.execute(
         update(Finding)
         .where(
@@ -127,6 +141,7 @@ def _fix(session: Session, org_id: UUID, scan: Scan, seen: datetime) -> list[tup
             ~_observed_here(scan.id),
             Finding.last_seen <= seen,
             covered,
+            *incomplete_coverage,
         )
         .values(status=FindingStatus.FIXED, fixed_at=seen, updated_at=func.now())
         .returning(Finding.id, Finding.severity),

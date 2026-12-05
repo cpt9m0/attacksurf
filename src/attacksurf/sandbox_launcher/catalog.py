@@ -101,6 +101,39 @@ CATALOG: tuple[AnalyzerSpec, ...] = (
         ),
         wall_time_seconds=180,
     ),
+    AnalyzerSpec(
+        name="osv-scanner",
+        command=(
+            "/usr/local/bin/python",
+            "-I",
+            "-m",
+            "attacksurf.sandbox_tools.deps",
+            "/input/artifact",
+        ),
+        wall_time_seconds=180,
+    ),
+    AnalyzerSpec(
+        name="trivy",
+        command=(
+            "/usr/local/bin/python",
+            "-I",
+            "-m",
+            "attacksurf.sandbox_tools.config",
+            "/input/artifact",
+        ),
+        wall_time_seconds=180,
+    ),
+    AnalyzerSpec(
+        name="opengrep",
+        command=(
+            "/usr/local/bin/python",
+            "-I",
+            "-m",
+            "attacksurf.sandbox_tools.sast",
+            "/input/artifact",
+        ),
+        wall_time_seconds=180,
+    ),
 )
 
 # Test-only analyzers for the sandbox runtime tests (ADR 0016): one harmless image, one fixed

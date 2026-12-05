@@ -1474,3 +1474,85 @@ table.data td {
         font-weight: var(--font-weight-semibold);
         overflow-wrap: anywhere;
       }
+
+      /* Repositories (#97): category chips on the list, finding blocks and file locations on detail */
+
+      .category-chips {
+        list-style: none;
+        margin: var(--space-1) 0 0;
+        padding: 0;
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-1);
+      }
+
+      .category-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1);
+        padding: 0 var(--space-2);
+        border: var(--border-width) solid var(--color-border);
+        border-radius: var(--radius-sm);
+        background: var(--color-surface-2);
+        font-size: var(--text-xs);
+        white-space: nowrap;
+      }
+
+      .category-chip-count {
+        font-variant-numeric: tabular-nums;
+        font-weight: var(--font-weight-semibold);
+      }
+
+      /* One block per finding under a category card; the first one sits under the description. */
+      .code-findings {
+        border-top: var(--border-width) solid var(--color-border);
+      }
+
+      .code-finding {
+        padding: var(--space-3) var(--space-5) var(--space-4);
+      }
+
+      .code-finding+.code-finding {
+        border-top: var(--border-width) solid var(--color-border);
+      }
+
+      .code-finding-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+      }
+
+      .code-finding-title {
+        font-weight: var(--font-weight-semibold);
+      }
+
+      .code-finding-rule,
+      .code-finding-meta {
+        font-size: var(--text-xs);
+      }
+
+      /* `path:line` occurrences: monospace, never truncated, wrapping inside the card. */
+      .file-list {
+        list-style: none;
+        margin: var(--space-2) 0 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-1);
+        font-family: var(--font-mono);
+        font-size: var(--text-sm);
+        overflow-wrap: anywhere;
+      }
+
+      .code-finding-extra {
+        margin: var(--space-2) 0 0;
+        font-size: var(--text-xs);
+      }
+
+      /* A category whose findings the display cap cut out: the note takes a finding block's padding
+         so it lines up with the cards above instead of hugging the card border. */
+      .code-findings>.code-finding-extra {
+        margin: 0;
+        padding: var(--space-3) var(--space-5) var(--space-4);
+      }

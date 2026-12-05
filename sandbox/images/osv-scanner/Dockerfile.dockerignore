@@ -1,0 +1,6 @@
+*
+!sandbox/images/osv-scanner/
+!sandbox/images/osv-scanner/**
+!src/attacksurf/sandbox_tools/
+!src/attacksurf/sandbox_tools/**
+**/__pycache__

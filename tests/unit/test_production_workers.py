@@ -173,9 +173,18 @@ def test_production_redis_bounds_memory(services: dict[str, Any]) -> None:
     assert "--maxmemory-policy noeviction" in redis_entrypoint
 
 
-def test_production_runs_no_sandbox_or_analysis_worker(services: dict[str, Any]) -> None:
-    assert "worker-analysis" not in services
-    assert not [name for name in services if name.startswith("sandbox-")]
+def test_production_analysis_worker_consumes_only_analysis(services: dict[str, Any]) -> None:
+    worker = services.get("worker-analysis")
+    assert worker is not None, "Production needs an analysis queue consumer"
+    command = worker["command"]
+    assert command[command.index("-Q") + 1] == "analysis"
+    assert command[command.index("-n") + 1] == "analysis@%h"
+    assert worker["image"] == services["web"]["image"]
+    assert worker["entrypoint"] == services["web"]["entrypoint"]
+    assert worker["secrets"] == services["web"]["secrets"]
+    assert worker["depends_on"]["sandbox-launcher"]["condition"] == "service_healthy"
+    assert "inspect ping -d analysis@$$HOSTNAME" in worker["healthcheck"]["test"][1]
+    assert "__REDIS_PASS__" in worker["healthcheck"]["test"][1]
 
 
 def test_production_fetch_worker_consumes_fetch_queue_without_sandbox(

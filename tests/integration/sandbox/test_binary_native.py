@@ -319,6 +319,10 @@ class _RecordedVulnIntel:
     ) -> tuple[ProductVulnerability, ...]:
         return self._catalog.get((vendor, product, version), ())
 
+    def lookup_cves(self, cve_ids: object) -> dict[str, ProductVulnerability]:
+        del cve_ids
+        return {}
+
 
 def test_openssl_fixture_extracts_components_and_flags_cves_in_sandbox(
     binary_runner: LauncherSandboxRunner,

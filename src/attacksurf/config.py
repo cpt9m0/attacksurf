@@ -212,6 +212,9 @@ class Settings(BaseSettings):
 
     # Vulnerability intelligence sync (#74): optional NVD API key for higher request quotas.
     nvd_api_key: SecretStr | None = None
+    # Offline OSV vulnerability database volume root (#93, ADR 0018): writable by worker-passive,
+    # mounted read-only at /data/osv inside the osv-scanner sandbox.
+    osv_db_root: str = "/var/lib/attacksurf/osv"
 
     # GitHub App integration (#90): optional private repository import and webhook verification.
     github_app_id: str | None = None
@@ -360,19 +363,23 @@ class Settings(BaseSettings):
     def _validate_artifacts(self) -> Self:
         if self.artifact_org_quota_bytes < self.artifact_max_bytes:
             raise ValueError("ARTIFACT_ORG_QUOTA_BYTES must be at least ARTIFACT_MAX_BYTES")
-        store, run = (
+        store, run, osv_root = (
             PurePosixPath(self.artifact_store_root),
             PurePosixPath(self.sandbox_artifact_root),
+            PurePosixPath(self.osv_db_root),
         )
-        for root in (store, run):
+        for root in (store, run, osv_root):
             if not root.is_absolute() or root == root.parent or ".." in root.parts:
                 raise ValueError(
-                    "ARTIFACT_STORE_ROOT and SANDBOX_ARTIFACT_ROOT must be absolute paths below /"
+                    "ARTIFACT_STORE_ROOT, SANDBOX_ARTIFACT_ROOT, and OSV_DB_ROOT "
+                    "must be absolute paths below /"
                 )
-        if store == run or store in run.parents or run in store.parents:
-            raise ValueError(
-                "ARTIFACT_STORE_ROOT and SANDBOX_ARTIFACT_ROOT must not contain each other"
-            )
+        for left, right in ((store, run), (store, osv_root), (run, osv_root)):
+            if left == right or left in right.parents or right in left.parents:
+                raise ValueError(
+                    "ARTIFACT_STORE_ROOT, SANDBOX_ARTIFACT_ROOT, and OSV_DB_ROOT "
+                    "must not contain each other"
+                )
         return self
 
     @field_validator("sandbox_launcher_url")

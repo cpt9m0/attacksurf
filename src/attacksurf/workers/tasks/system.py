@@ -1,12 +1,13 @@
 """Housekeeping tasks."""
 
 from datetime import UTC, datetime
+from pathlib import Path
 
 import structlog
 
 from attacksurf.infra.queue import CeleryTaskQueue
 from attacksurf.scanners.registry import registry
-from attacksurf.services import artifacts, scan_schedules, vulnintel
+from attacksurf.services import artifacts, osv, scan_schedules, vulnintel
 from attacksurf.workers import runtime
 from attacksurf.workers.app import app
 from attacksurf.workers.base import TrackedTask
@@ -79,4 +80,26 @@ def vulnintel_sync() -> None:
         ranges=summary.nvd_ranges_upserted,
         kev=summary.kev_updated,
         epss=summary.epss_updated,
+    )
+
+
+@app.task(name="passive.osv_sync")
+def osv_sync() -> None:
+    """Daily beat entry point: sync offline OSV snapshots to the shared volume (#93, ADR 0018)."""
+    root = Path(runtime.settings().osv_db_root)
+    client = runtime.osv_http_client()
+    try:
+        with runtime.session_factory()() as session:
+            summary = osv.sync_osv_database(session, client, root=root)
+    except Exception as exc:
+        log.error("osv sync failed", error=type(exc).__name__)
+        raise RuntimeError("OSV database sync failed.") from None
+    finally:
+        client.close()
+    log.info(
+        "osv sync finished",
+        snapshot_id=summary.snapshot_id,
+        sha256=summary.sha256,
+        total_bytes=summary.total_bytes,
+        ecosystems=len(summary.ecosystems),
     )

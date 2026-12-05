@@ -2,31 +2,30 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-01 · **Branch:** `98-adr-code-llm` · **Epic:** #67 (codebase module)
+**Updated:** 2026-12-04 · **Branch:** `90-github-app` · **Issue:** #90 (PR #234)
 
 ## Status
-Working through the Epic 67 execution plan (`docs/plans/67-epic/67-epic-execution-plan.md`, posted
-on issue #67) in phase order: #214, #98, #93, #94, #95, #96, #217, then #88 / #215 and the rest.
-
-- **#214** (safe sandbox staging root): implemented and PR **#224** open (`Closes #214`).
-- **#98** (ADR 0037, code/binary content to LLMs): this branch — ADR written, `docs/security.md`
-  and `docs/architecture.md` updated; PR next.
+Merge conflicts with `origin/main` (`03e7f7f`) are resolved on `90-github-app`, Alembic stays at
+single head `0019`, and all local checks (`ruff`, `pyright`, `lint-imports`, full `pytest` +
+coverage) pass. Ready for CI verification and review/merge on PR #234.
 
 ## Last task
-- Squash-merged #213 (PR #223).
+- Merged `origin/main` (`03e7f7f`) into `90-github-app` and resolved the 3 merge conflicts in
+  `src/attacksurf/web/api/v1.py`, `tests/integration/web/test_route_security.py`, and
+  `tests/unit/test_config.py`.
+- Updated `CHANGELOG.md` (`[Unreleased]`) with the `#90` GitHub App entry and verified Alembic has
+  a single head (`0019`).
+- Verified `uv run ruff format --check .`, `uv run ruff check .`, `uv run lint-imports`,
+  `uv run pyright`, and full `pytest` against PostgreSQL.
 
 ## Next step
-Open the #98 PR (`Closes #98`), run the codex review loop, squash-merge, then start #217
-(`.gitleaksignore`) and #96 (`RelationKind.REFERENCES` + migration).
+1. Monitor CI on PR #234 (`90-github-app`).
+2. Address any review feedback and merge PR #234 to `main`.
 
 ## Open threads
-- Epic #67: #88–#100 and #214–#217 open; #97 (UI) is handled by a sibling worker.
-- `sandbox-images.lock` stays `{}` and `compose.prod.yaml` runs no sandbox services until #215.
-- A sibling agent works in `/home/ubuntu/data/workspace/attacksurf`; this lane works in the
-  `attacksurf-nonui` git worktree to avoid collisions.
+- Pack-aware analysis remains #216; fetched Git packs cannot be rescanned by the archive analyzer.
 
 ## Notes for the next agent
-- `gh issue view` fails on this repo (Projects classic GraphQL deprecation); use
-  `gh api repos/cpt9m0/attacksurf/issues/<n>`.
-- DB tests: `TEST_DATABASE_URL=postgresql+psycopg://attacksurf:test@127.0.0.1:5433/attacksurf_test`
-  (container `attacksurf-test-db`).
+- Use `SCALE_BUDGET_SECONDS=180` for the full suite on a 2-core dev machine. For DB tests outside
+  `make test`, point `TEST_DATABASE_URL` at a `*_test` database (`docs/development.md`).
+- Chromium runs with `PLAYWRIGHT_CHROMIUM_ARGS="--no-sandbox --disable-dev-shm-usage"`.

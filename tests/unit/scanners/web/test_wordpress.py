@@ -76,6 +76,10 @@ class _StubVulnIntel:
         self.queries.append((vendor, product, version))
         return self._catalog.get((vendor, product, version), ())
 
+    def lookup_cves(self, cve_ids: object) -> dict[str, ProductVulnerability]:
+        del cve_ids
+        return {}
+
 
 def _vuln(cve_id: str, *, cvss: float = 7.5, in_kev: bool = False) -> ProductVulnerability:
     return ProductVulnerability(

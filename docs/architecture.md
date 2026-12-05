@@ -67,9 +67,10 @@ DB, Redis or Docker credentials. Each part refuses rather than guesses:
   plain `http://` with a host; wall time is at most 840 s, below the proxy's 900 s, so
   the launcher's own kill fires first; `runc` is refused in prod.
 - `catalog.py`: each analyzer's command, wall-time cap, and limits are code (`binary-native`,
-  `gitleaks`), and its image digest comes from `SANDBOX_IMAGES_LOCK` (default `sandbox-images.lock`);
-  `load_catalog` keeps only analyzers present in both. The committed `sandbox-images.lock` stays
-  `{}` until #215; in dev, `make sandbox-images` writes `.sandbox/images.lock`.
+  `gitleaks`, `osv-scanner`, `trivy`, `opengrep`), and its image digest comes from `SANDBOX_IMAGES_LOCK`
+  (default `sandbox-images.lock`); `load_catalog` keeps only analyzers present in both. The
+  committed lock pins the multi-arch GHCR images; in dev, `make sandbox-images` writes a local
+  `.sandbox/images.lock`.
 - `artifacts.py`: `resolve_artifact` returns `{root}/{uuid}` only if it is a real directory
   directly inside the root, never a symlink; `ArtifactNotFound` never names the path.
 - `container.py`: `build_create_body` is the one place the ADR 0016 create body is spelled out;
@@ -580,7 +581,7 @@ flowchart LR
 | `ai` | LLM calls: connection tests, triage runs, exposure summaries (one call per job) | monthly token budget per org; never fails a scan |
 | `fetch` *(later)* | git smart-HTTP fetches | egress to allowlisted forges through ScopeGuard; no access to `sandbox-launcher`; never parses repository content (ADR 0017) |
 | `active` | verified active checks (`dns.takeover.http`, `dns.axfr`, upcoming website checks) | dedicated `worker-active` on isolated `active-egress` network, per-`(org, host)` Redis rate/concurrency limits, identifying `User-Agent`, gated by `ACTIVE_SCANS_ENABLED` (`false` default; #70, ADR 0033) |
-| `analysis` *(dev only until #215)* | code/binary analysis (`sandbox_proxy/`, `sandbox_launcher/`, `sandbox_tools/`, `infra/sandbox.py`, `binary-native`, `gitleaks`, `analysis.binary_static` / `binary.native`, and `analysis.code_scan` / `code.secrets` are implemented; `sandbox-images.lock` stays empty and prod runs none of it until #215) | worker never parses artifacts; `sandbox-launcher` runs each job in a fresh gVisor container: no network, no credentials, read-only input, CPU/memory/pids/time/disk limits (ADR 0016, ADR 0035, ADR 0036) |
+| `analysis` | code/binary analysis (`analysis.code_scan` / `code.secrets`, `code.config`, `code.deps`, and `code.sast` for archive uploads and rescans; `analysis.binary_static` / `binary.native`) | `worker-analysis` never parses artifacts; the launcher runs each job in a fresh gVisor container with no network, no credentials, read-only input and CPU/memory/PID/time/disk caps (ADRs 0016, 0035, 0036). Production pins analyzer images by digest; dev uses the opt-in `sandbox` profile. |
 
 - `infra/queue.py`: `create_celery(settings)` (Redis broker + result backend from `REDIS_URL`,
   JSON only, `acks_late` + `reject_on_worker_lost`, prefetch 1, results ignored unless a
@@ -643,8 +644,16 @@ Server-rendered Jinja templates + HTMX for partial updates (polling for job prog
   ownership, stages the plaintext briefly for the networkless `gitleaks` sandbox (`sandbox_tools.secrets`
   + `gitleaks dir`), computes per-org keyed secret hashes (`HmacSecretHasher`) while leaving raw
   secrets inside the sandbox, persists `Asset.details["secrets_scan"]` and `code.secrets.*`
-  findings atomically, unstages in `finally`, and deletes the artifact on success when
-  `ARTIFACT_RETENTION_HOURS=0` (#212, ADR 0035). The wrapper labels `.gitleaksignore` matches
+  findings atomically, runs `code.config` in the networkless `trivy` sandbox, runs `code.deps`
+  in the networkless `osv-scanner` sandbox (`sandbox_tools.deps` + `osv-scanner --offline` against
+  the daily read-only `/data/osv` snapshot synced by `passive.osv_sync` via
+  `services.osv.sync_osv_database`), enriches CVE aliases with KEV/EPSS from `vuln_cves`, persists
+  `Asset.details["deps_scan"]` and `code.deps.vulnerable` findings (manifest-only matches get `low`
+  confidence), runs `code.sast` in the networkless `opengrep` sandbox (`sandbox_tools.sast` +
+  Opengrep 2.0.0 with curated first-party rules, vendored/minified/generated/large skips,
+  per-rule/per-repo caps, and redacted ≤ 10-line snippets), unstages in `finally`, and deletes the
+  artifact once the scan's final analysis job succeeds when `ARTIFACT_RETENTION_HOURS=0` (#212,
+  #93, #94, #95, ADR 0018, ADR 0035). The wrapper labels `.gitleaksignore` matches
   without dropping them; the worker stores their count in `Scan.stats["secrets_scan"]` and keeps
   repository suppression separate from `FindingStatus` (#217, ADR 0038). Code findings and scans
   stay excluded from AI triage/summaries until #98/#99/#100. Three commits (asset, artifact,

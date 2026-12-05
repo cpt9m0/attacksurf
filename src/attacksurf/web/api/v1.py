@@ -36,13 +36,20 @@ from attacksurf.domain.github_app import (
     GitHubInstallationNotFound,
     GitHubInstallationRevoked,
 )
-from attacksurf.domain.scans import ScanAlreadyActive, ScanError, ScanNotFound, ScanRateLimited
+from attacksurf.domain.scans import (
+    ScanAlreadyActive,
+    ScanError,
+    ScanNotFound,
+    ScanNotQueued,
+    ScanRateLimited,
+)
 from attacksurf.scanners.profiles import PROFILES
 from attacksurf.scanners.registry import registry
-from attacksurf.services import asset_views, finding_views, scan_views
+from attacksurf.services import asset_views, finding_views, repo_views, scan_views
 from attacksurf.services import assets as assets_service
 from attacksurf.services import findings as findings_service
 from attacksurf.services import github_app as github_app_service
+from attacksurf.services import repos as repos_service
 from attacksurf.services import scans as scans_service
 from attacksurf.web import github as github_web
 from attacksurf.web.asset_params import parse_asset_filter
@@ -275,6 +282,68 @@ def get_scan(scan_id: UUID) -> Response:
     except ScanNotFound:
         return _error(404, "Scan not found.")
     return jsonify(_json(detail))
+
+
+@bp.get("/repositories")
+def list_repositories() -> Response:
+    """The org's code repositories: source, last scan revision and open findings by category."""
+    result = repo_views.list_repositories(
+        get_session(), _org_id(), _page_arg(request.args.get("page"))
+    )
+    return jsonify(
+        items=[_json(row) for row in result.items],
+        page=result.page,
+        pages=result.pages,
+        total=result.total,
+    )
+
+
+@bp.get("/repositories/<uuid:repo_id>")
+def get_repository(repo_id: UUID) -> Response:
+    """One repository with its manifest, scans and findings grouped by category (#97)."""
+    try:
+        detail = repo_views.get_repository(get_session(), _org_id(), repo_id)
+    except AssetNotFound as exc:
+        return _asset_error(exc)
+    return jsonify(_json(detail))
+
+
+@bp.post("/repositories/<uuid:repo_id>/rescan")
+def rescan_repository(repo_id: UUID) -> Response:
+    """Queue a fresh analysis of the stored snapshot (needs `X-CSRFToken`), `201` with its scan."""
+    session = get_session()
+    try:
+        scan = repos_service.start_repo_rescan(
+            session,
+            get_task_queue(),
+            org_id=_org_id(),
+            asset_id=repo_id,
+            actor_id=current_user.session_user.user_id,
+            max_starts_per_hour=get_settings().scan_max_starts_per_hour,
+        )
+    except HTTPException:
+        raise
+    except ScanNotQueued as exc:
+        return _error(503, str(exc))
+    except Exception as exc:
+        error = _scan_start_error(exc)
+        if error is not None:
+            return error
+        log.warning("repository rescan not queued", error=type(exc).__name__)
+        return _error(503, "The scan could not be queued. Try again in a moment.")
+    detail = scan_views.get_scan_detail(session, _org_id(), scan.id)
+    response = jsonify(_json(detail))
+    response.status_code = 201
+    response.headers["Location"] = url_for("api_v1.get_scan", scan_id=scan.id)
+    return response
+
+
+def _page_arg(raw: str | None) -> int:
+    """`?page=N`, defaulting to page 1 for a missing or malformed value."""
+    try:
+        return max(1, int(raw or "1"))
+    except ValueError:
+        return 1
 
 
 def _parse_scan_body(body: Any) -> tuple[UUID, str] | None:

@@ -57,8 +57,14 @@ def write_lock(tmp_path: Path, content: str) -> Path:
     return path
 
 
-def test_catalog_contains_binary_native_and_gitleaks_with_bounded_wall_times() -> None:
-    assert [spec.name for spec in CATALOG] == ["binary-native", "gitleaks"]
+def test_catalog_contains_all_production_analyzers_with_bounded_wall_times() -> None:
+    assert [spec.name for spec in CATALOG] == [
+        "binary-native",
+        "gitleaks",
+        "osv-scanner",
+        "trivy",
+        "opengrep",
+    ]
     native = CATALOG[0]
     assert native.command == (
         "/usr/local/bin/python",
@@ -79,6 +85,39 @@ def test_catalog_contains_binary_native_and_gitleaks_with_bounded_wall_times() -
     assert gitleaks.wall_time_seconds == 180
     assert gitleaks.limits == SandboxLimits()
 
+    osv = CATALOG[2]
+    assert osv.command == (
+        "/usr/local/bin/python",
+        "-I",
+        "-m",
+        "attacksurf.sandbox_tools.deps",
+        "/input/artifact",
+    )
+    assert osv.wall_time_seconds == 180
+    assert osv.limits == SandboxLimits()
+
+    trivy = CATALOG[3]
+    assert trivy.command == (
+        "/usr/local/bin/python",
+        "-I",
+        "-m",
+        "attacksurf.sandbox_tools.config",
+        "/input/artifact",
+    )
+    assert trivy.wall_time_seconds == 180
+    assert trivy.limits == SandboxLimits()
+
+    opengrep = CATALOG[4]
+    assert opengrep.command == (
+        "/usr/local/bin/python",
+        "-I",
+        "-m",
+        "attacksurf.sandbox_tools.sast",
+        "/input/artifact",
+    )
+    assert opengrep.wall_time_seconds == 180
+    assert opengrep.limits == SandboxLimits()
+
 
 def test_every_catalog_wall_time_plus_grace_fits_scanner_ceiling() -> None:
     for spec in CATALOG:
@@ -86,8 +125,11 @@ def test_every_catalog_wall_time_plus_grace_fits_scanner_ceiling() -> None:
         assert spec.wall_time_seconds + KILL_GRACE_SECONDS <= MAX_TIMEOUT_SECONDS
 
 
-def test_the_committed_images_lock_runs_no_analyzer() -> None:
-    assert load_catalog(ROOT / "sandbox-images.lock") == {}
+def test_the_committed_images_lock_resolves_every_production_analyzer() -> None:
+    path = ROOT / "sandbox-images.lock"
+    pins = json.loads(path.read_text())
+    assert set(pins) == {spec.name for spec in CATALOG}
+    assert {name: analyzer.image for name, analyzer in load_catalog(path).items()} == pins
 
 
 def test_catalog_has_no_fixture_analyzer() -> None:
