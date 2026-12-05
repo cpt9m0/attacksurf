@@ -1,10 +1,12 @@
 """Codebase sources (#87, #88): uploaded archives and public git repository URLs."""
 
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import IO
 from uuid import UUID
 
 import structlog
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from attacksurf.domain.artifacts import (
@@ -16,9 +18,11 @@ from attacksurf.domain.artifacts import (
     sniff_archive,
 )
 from attacksurf.domain.assets import (
+    AssetNotFound,
     AssetSource,
     AssetType,
     InvalidAssetValue,
+    is_fetched_repository,
     upload_repo_value,
 )
 from attacksurf.domain.git_fetch import (
@@ -28,10 +32,18 @@ from attacksurf.domain.git_fetch import (
 )
 from attacksurf.domain.ids import uuid7
 from attacksurf.domain.jobs import TaskQueue, WorkflowQueue
-from attacksurf.domain.scans import ScanNotQueued, ScanStatus, ScanTrigger
+from attacksurf.domain.scans import (
+    ScanAlreadyActive,
+    ScanError,
+    ScanNotQueued,
+    ScanRateLimited,
+    ScanStatus,
+    ScanTrigger,
+)
 from attacksurf.domain.scope import ScopeError, check_public_hostname
 from attacksurf.infra import public_suffix
-from attacksurf.infra.db.models import Scan
+from attacksurf.infra.db.models import Artifact, Asset, Org, Scan
+from attacksurf.infra.db.tenancy import scoped
 from attacksurf.scanners.profiles import CODE_PROFILE
 from attacksurf.services import jobs
 from attacksurf.services.assets import record_asset
@@ -41,24 +53,24 @@ from attacksurf.services.uploads import (
     AnalysisRequest,
     AssetUpload,
     display_name,
+    enqueue_analysis_workflow,
     store_and_queue_analysis,
 )
 
 log = structlog.get_logger(__name__)
 
 CODE_SCAN_TASK = "analysis.code_scan"
-CODE_SCANNER = "code.secrets"
-CODE_SCANNERS = ("code.secrets", "code.sast")
+CODE_SCANNERS = ("code.secrets", "code.config", "code.deps", "code.sast")
 REPO_FETCH_TASK = "fetch.repository"
 _CODE_SCAN = AnalysisRequest(
     ArtifactKind.REPO,
     CODE_PROFILE,
     CODE_SCAN_TASK,
     "repo.archive_uploaded",
-    scanner=CODE_SCANNER,
     scanners=CODE_SCANNERS,
     pipeline=True,
 )
+_ACTIVE = (ScanStatus.QUEUED, ScanStatus.RUNNING)
 
 
 @dataclass(frozen=True)
@@ -206,3 +218,104 @@ def add_repo_url(
         scan_id=scan_id,
         job_id=job.id,
     )
+
+
+def start_repo_rescan(
+    session: Session,
+    queue: TaskQueue | WorkflowQueue,
+    *,
+    org_id: UUID,
+    asset_id: UUID,
+    actor_id: UUID | None,
+    max_starts_per_hour: int | None = None,
+) -> Scan:
+    """Queue a fresh `code` scan of the repository's latest stored snapshot and commit.
+
+    Only a live artifact can be re-analyzed: the archive is never re-fetched here (ADR 0017), so
+    a snapshot removed by retention means the org must upload it again. The repo row is locked
+    first, the scan-then-job order of ADR 0021 is untouched, and the hourly quota is the same
+    setting scans use so a stuck button cannot flood the sandbox queue.
+    Raises `AssetNotFound` (missing or foreign repo), `ScanAlreadyActive` (one is queued or
+    running), `ScanRateLimited`, `ScanError` (archived, a fetched Git pack, or no snapshot) and
+    `ScanNotQueued` (the broker refused; the scan is already marked failed).
+    """
+    # Same lock order as `services.artifacts.store_artifact` (org, then the asset row): taking the
+    # asset lock first here deadlocks with an upload of another snapshot for the same repo.
+    session.execute(select(Org.id).where(Org.id == org_id).with_for_update())
+    asset = session.scalars(
+        scoped(Asset, org_id).where(Asset.id == asset_id).with_for_update(),
+        execution_options={"populate_existing": True},  # a committed archive must not be missed
+    ).one_or_none()
+    if asset is None or asset.type is not AssetType.REPO or asset.parent_id is not None:
+        raise AssetNotFound("Repository not found.")
+    if not asset.is_active:
+        raise ScanError("Archived repositories are not scanned.")
+    if is_fetched_repository(asset.details):
+        # The stored snapshot is an opaque Git pack and the archive extractor accepts ZIP/TAR
+        # only, so a queued `analysis.code_scan` could only fail (git-pack analysis is #216).
+        raise ScanError(
+            "Fetched repositories can't be rescanned yet; upload an archive to analyze a copy."
+        )
+    # Two uploads of the same filename legitimately leave two active scans, so pick one rather
+    # than demanding uniqueness (`one_or_none` would raise `MultipleResultsFound`).
+    active = session.scalars(
+        scoped(Scan, org_id)
+        .where(
+            Scan.root_asset_id == asset.id,
+            Scan.status.in_(_ACTIVE),
+        )
+        .order_by(Scan.created_at, Scan.id)
+    ).first()
+    if active is not None:
+        raise ScanAlreadyActive(active.id)
+    artifact = session.scalars(
+        scoped(Artifact, org_id)
+        .where(Artifact.asset_id == asset.id, Artifact.deleted_at.is_(None))
+        .order_by(Artifact.created_at.desc(), Artifact.id.desc())
+    ).first()
+    if artifact is None:
+        raise ScanError("No stored snapshot to rescan; upload the archive again.")
+    if max_starts_per_hour is not None:
+        recent = (
+            session.scalar(
+                scoped(Scan, org_id)
+                .where(
+                    Scan.profile == CODE_PROFILE,
+                    Scan.created_at > func.now() - timedelta(hours=1),
+                )
+                .with_only_columns(func.count())
+            )
+            or 0
+        )
+        if recent >= max_starts_per_hour:
+            raise ScanRateLimited("Too many scans started recently. Try again later.")
+
+    scan = Scan(
+        org_id=org_id,
+        root_asset_id=asset.id,
+        profile=CODE_PROFILE,
+        status=ScanStatus.QUEUED,
+        triggered_by=ScanTrigger.USER,
+        stats={"revision": artifact.sha256, "artifact_id": str(artifact.id)},
+    )
+    session.add(scan)
+    session.flush()
+    scan_id = scan.id
+    audit(
+        session,
+        org_id,
+        "repo.rescan_requested",
+        actor_id=actor_id,
+        target_type="scan",
+        target_id=str(scan_id),
+        details={"asset_id": str(asset.id), "artifact_id": str(artifact.id)},
+    )
+    try:
+        enqueue_analysis_workflow(
+            session, queue, _CODE_SCAN, org_id=org_id, scan_id=scan_id, asset_id=asset.id
+        )
+    except Exception as exc:
+        session.rollback()
+        fail_scan(session, org_id, scan_id)  # a no-op if the batch never committed
+        raise ScanNotQueued("The scan could not be queued. Try again in a moment.") from exc
+    return scan

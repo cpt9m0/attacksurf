@@ -23,3 +23,19 @@ def humanize_delta(then: datetime, now: datetime) -> str:
 def exact_time(value: datetime) -> str:
     """Unambiguous UTC timestamp for tooltips, e.g. `2026-10-31 14:05 UTC`."""
     return value.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+
+
+_BYTE_UNITS = ("B", "KiB", "MiB", "GiB", "TiB")
+_BYTES_PER_UNIT = 1024
+
+
+def humanize_bytes(value: int | None) -> str:
+    """1024-based size for display, e.g. `3.0 MiB`; a missing value is an em dash."""
+    if value is None:
+        return "—"
+    size = float(value)
+    for unit in _BYTE_UNITS:
+        if size < _BYTES_PER_UNIT or unit == _BYTE_UNITS[-1]:
+            return f"{int(size)} B" if unit == "B" else f"{size:.1f} {unit}"
+        size /= _BYTES_PER_UNIT
+    return f"{size:.1f} TiB"  # unreachable: the loop returns at the last unit

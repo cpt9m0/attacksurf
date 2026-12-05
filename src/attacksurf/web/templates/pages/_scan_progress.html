@@ -27,7 +27,9 @@
          aria-busy="{{ 'true' if detail.can_cancel else 'false' }}">
   <div class="card-header">
     <h2 class="card-title">Progress</h2>
-    {%- if detail.can_cancel %} <span class="pill pill-active" role="status">Running…</span>{% endif %}
+    {%- if detail.can_cancel %}
+    <span class="pill pill-active" role="status">{{ "Queued…" if scan.status == "queued" else "Running…" }}</span>
+    {%- endif %}
   </div>
   <div class="card-body">
     <p role="status">
@@ -50,7 +52,9 @@
           <tr>
             <td><code>{{ job.stage }}</code></td>
             <td>{% if job.scanner %}<code>{{ job.scanner }}</code>{% else %}<span class="muted">—</span>{% endif %}</td>
-            <td>{%- if job.asset_id and job.asset_value %}<a class="mono" href="{{ url_for('ui.asset_detail', asset_id=job.asset_id) }}">{{ job.asset_value }}</a>{% else %}<span class="muted">—</span>{% endif %}</td>
+            {#- HTMX restores focus by ID when the job table is replaced. A single asset can have many jobs. -#}
+            <td>{%- if job.asset_id and job.asset_value %}<a class="mono" id="scan-job-{{ job.id }}-asset"
+              href="{{ url_for('ui.asset_detail', asset_id=job.asset_id) }}">{{ job.asset_value }}</a>{% else %}<span class="muted">—</span>{% endif %}</td>
             <td>{{ status_pill(job.status) }}</td>
             <td>{%- if job.error %}<code>{{ job.error }}</code>{% else %}<span class="muted">—</span>{% endif %}</td>
             <td>{{ relative_time(job.finished_at) }}</td>

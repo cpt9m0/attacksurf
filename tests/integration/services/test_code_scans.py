@@ -32,6 +32,8 @@ from attacksurf.infra.db.models import (
 )
 from attacksurf.infra.db.tenancy import scoped
 from attacksurf.infra.scope_guard import ScopeGuard, UnverifiedOwnership
+from attacksurf.scanners.code import config as _code_config  # noqa: F401
+from attacksurf.scanners.code import deps as _code_deps  # noqa: F401
 from attacksurf.scanners.code import sast as _code_sast  # noqa: F401
 from attacksurf.scanners.code import secrets as _code_secrets  # noqa: F401
 from attacksurf.scanners.registry import registry
@@ -60,24 +62,17 @@ POLICY_KEEP = ArtifactPolicy(
 
 
 class _FakeSandbox:
-    def __init__(
-        self,
-        outcome: SandboxResult | Exception,
-        *,
-        sast_outcome: SandboxResult | Exception | None = None,
-    ) -> None:
+    def __init__(self, outcome: SandboxResult | Exception | dict[str, SandboxResult]) -> None:
         self.outcome = outcome
-        self.sast_outcome = (
-            sast_outcome if sast_outcome is not None else SandboxResult(0, _clean_sast_payload())
-        )
         self.calls: list[tuple[str, UUID]] = []
 
     def run(self, analyzer: str, artifact_id: UUID) -> SandboxResult:
         self.calls.append((analyzer, artifact_id))
-        chosen = self.sast_outcome if analyzer == "opengrep" else self.outcome
-        if isinstance(chosen, Exception):
-            raise chosen
-        return chosen
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        if isinstance(self.outcome, dict):
+            return self.outcome[analyzer]
+        return self.outcome
 
 
 class _RecordingEvents:
@@ -105,6 +100,29 @@ def _org(session: Session, slug: str = "acme") -> UUID:
     return org.id
 
 
+def _clean_deps_payload() -> bytes:
+    return json.dumps(
+        {
+            "version": 1,
+            "status": "ok",
+            "osv_snapshot": {
+                "snapshot_id": "20261201T034500Z-fixture1",
+                "synced_at": datetime.now(UTC).isoformat(),
+                "sha256": "a" * 64,
+            },
+            "extraction": {
+                "format": "zip",
+                "files": 1,
+                "total_bytes": 42,
+                "skipped": 0,
+                "skipped_sample": [],
+            },
+            "sources": [],
+            "packages": [],
+        }
+    ).encode("utf-8")
+
+
 def _upload_sample(
     session: Session, store: FakeArtifactStore, org_id: UUID, policy: ArtifactPolicy = POLICY_ZERO
 ) -> tuple[repos.AssetUpload, dict[str, Job]]:
@@ -118,7 +136,9 @@ def _upload_sample(
         source=io.BytesIO(ZIP),
         actor_id=None,
     )
-    all_jobs = session.scalars(select(Job).where(Job.scan_id == upload.scan_id)).all()
+    all_jobs = list(
+        session.scalars(select(Job).where(Job.scan_id == upload.scan_id).order_by(Job.id)).all()
+    )
     jobs_by_key: dict[str, Job] = {}
     for row in all_jobs:
         if row.stage == "analysis":
@@ -129,6 +149,26 @@ def _upload_sample(
         else:
             jobs_by_key[row.stage] = row
     return upload, jobs_by_key
+
+
+def _clean_config_payload() -> bytes:
+    return json.dumps(
+        {
+            "version": 1,
+            "status": "ok",
+            "extraction": {
+                "format": "zip",
+                "files": 1,
+                "total_bytes": 42,
+                "skipped": 0,
+                "skipped_sample": [],
+            },
+            "findings": [],
+            "skipped_files": {"vendored": 0, "generated": 0, "minified": 0, "large": 0},
+            "findings_truncated": False,
+            "capped_rules": [],
+        }
+    ).encode("utf-8")
 
 
 def _ok_payload(
@@ -241,9 +281,39 @@ def test_run_code_scan_persists_findings_unstages_and_deletes_at_zero_retention(
     org_id, store = _org(db_session), FakeArtifactStore()
     upload, jobs_by_stage = _upload_sample(db_session, store, org_id, POLICY_ZERO)
     raw_sha = hashlib.sha256(b"secret-material").hexdigest()
+    config_payload = json.dumps(
+        {
+            "version": 1,
+            "status": "ok",
+            "extraction": {
+                "format": "zip",
+                "files": 2,
+                "total_bytes": 120,
+                "skipped": 0,
+                "skipped_sample": [],
+            },
+            "findings": [
+                {
+                    "rule": "code.docker.root_user",
+                    "family": "docker",
+                    "path": "Dockerfile",
+                    "line": 1,
+                    "detail": "Final Dockerfile stage omits a non-root USER instruction.",
+                    "meta": {"instruction": "USER", "user": "root"},
+                }
+            ],
+            "skipped_files": {"vendored": 0, "generated": 0, "minified": 0, "large": 0},
+            "findings_truncated": False,
+            "capped_rules": [],
+        }
+    ).encode("utf-8")
     sandbox = _FakeSandbox(
-        SandboxResult(0, _ok_payload(sha256_hex=raw_sha)),
-        sast_outcome=SandboxResult(0, _sast_finding_payload()),
+        {
+            "gitleaks": SandboxResult(0, _ok_payload(sha256_hex=raw_sha)),
+            "trivy": SandboxResult(0, config_payload),
+            "osv-scanner": SandboxResult(0, _clean_deps_payload()),
+            "opengrep": SandboxResult(0, _sast_finding_payload()),
+        }
     )
     events = _RecordingEvents()
 
@@ -259,7 +329,35 @@ def test_run_code_scan_persists_findings_unstages_and_deletes_at_zero_retention(
         retry_allowed=True,
     )
 
-    # Another analysis job (`code.sast`) is still queued: artifact must stay until it finishes.
+    # Other analysis jobs are still queued: artifact must stay until the last one finishes.
+    assert upload.artifact_id not in store.staged
+    assert store.deleted == []
+
+    code_scans.run_code_scan(
+        db_session,
+        org_id,
+        jobs_by_stage["code.config"].id,
+        store=store,
+        policy=POLICY_ZERO,
+        registry=registry,
+        gate=_gate(sandbox),
+        events=events,
+        retry_allowed=True,
+    )
+    assert upload.artifact_id not in store.staged
+    assert store.deleted == []
+
+    code_scans.run_code_scan(
+        db_session,
+        org_id,
+        jobs_by_stage["code.deps"].id,
+        store=store,
+        policy=POLICY_ZERO,
+        registry=registry,
+        gate=_gate(sandbox),
+        events=events,
+        retry_allowed=True,
+    )
     assert upload.artifact_id not in store.staged
     assert store.deleted == []
 
@@ -277,20 +375,26 @@ def test_run_code_scan_persists_findings_unstages_and_deletes_at_zero_retention(
 
     assert sandbox.calls == [
         ("gitleaks", upload.artifact_id),
+        ("trivy", upload.artifact_id),
+        ("osv-scanner", upload.artifact_id),
         ("opengrep", upload.artifact_id),
     ]
     assert upload.artifact_id not in store.staged
     assert (org_id, upload.artifact_id) in store.deleted
     asset = db_session.get_one(Asset, upload.asset_id)
     assert asset.details["secrets_scan"]["format"] == "zip"
+    assert asset.details["config_scan"]["format"] == "zip"
     assert asset.details["sast_scan"]["engine"] == "opengrep"
     assert asset.details["sast_scan"]["skipped_files"]["vendored"] == 1
     findings = db_session.scalars(select(Finding).where(Finding.asset_id == asset.id)).all()
-    assert {f.rule_id for f in findings} == {
-        "code.secrets.aws_access_key",
+    assert sorted(f.rule_id for f in findings) == [
+        "code.docker.root_user",
         "code.sast.sql_injection",
-    }
+        "code.secrets.aws_access_key",
+    ]
     assert db_session.get_one(Job, jobs_by_stage["code.secrets"].id).status == JobStatus.COMPLETED
+    assert db_session.get_one(Job, jobs_by_stage["code.config"].id).status == JobStatus.COMPLETED
+    assert db_session.get_one(Job, jobs_by_stage["code.deps"].id).status == JobStatus.COMPLETED
     assert db_session.get_one(Job, jobs_by_stage["code.sast"].id).status == JobStatus.COMPLETED
 
     scan_diff.diff_scan(db_session, org_id, jobs_by_stage["diff"].id, events)
@@ -401,7 +505,15 @@ def test_rescanning_clean_repo_marks_previous_secret_fixed(db_session: Session) 
     org_id, store = _org(db_session), FakeArtifactStore()
     first_upload, first_jobs = _upload_sample(db_session, store, org_id, POLICY_KEEP)
     raw_sha = hashlib.sha256(b"secret-material").hexdigest()
-    for scanner_name in ("code.secrets", "code.sast"):
+    first_sandbox = _FakeSandbox(
+        {
+            "gitleaks": SandboxResult(0, _ok_payload(sha256_hex=raw_sha)),
+            "trivy": SandboxResult(0, _clean_config_payload()),
+            "osv-scanner": SandboxResult(0, _clean_deps_payload()),
+            "opengrep": SandboxResult(0, _clean_sast_payload()),
+        }
+    )
+    for scanner_name in repos.CODE_SCANNERS:
         code_scans.run_code_scan(
             db_session,
             org_id,
@@ -409,7 +521,7 @@ def test_rescanning_clean_repo_marks_previous_secret_fixed(db_session: Session) 
             store=store,
             policy=POLICY_KEEP,
             registry=registry,
-            gate=_gate(_FakeSandbox(SandboxResult(0, _ok_payload(sha256_hex=raw_sha)))),
+            gate=_gate(first_sandbox),
             events=_RecordingEvents(),
             retry_allowed=True,
         )
@@ -421,7 +533,15 @@ def test_rescanning_clean_repo_marks_previous_secret_fixed(db_session: Session) 
 
     second_upload, second_jobs = _upload_sample(db_session, store, org_id, POLICY_KEEP)
     assert second_upload.asset_id == first_upload.asset_id
-    for scanner_name in ("code.secrets", "code.sast"):
+    second_sandbox = _FakeSandbox(
+        {
+            "gitleaks": SandboxResult(0, _clean_payload()),
+            "trivy": SandboxResult(0, _clean_config_payload()),
+            "osv-scanner": SandboxResult(0, _clean_deps_payload()),
+            "opengrep": SandboxResult(0, _clean_sast_payload()),
+        }
+    )
+    for scanner_name in repos.CODE_SCANNERS:
         code_scans.run_code_scan(
             db_session,
             org_id,
@@ -429,7 +549,7 @@ def test_rescanning_clean_repo_marks_previous_secret_fixed(db_session: Session) 
             store=store,
             policy=POLICY_KEEP,
             registry=registry,
-            gate=_gate(_FakeSandbox(SandboxResult(0, _clean_payload()))),
+            gate=_gate(second_sandbox),
             events=_RecordingEvents(),
             retry_allowed=True,
         )
@@ -456,7 +576,15 @@ def test_rescanning_repo_updates_source_suppression_on_same_finding(db_session: 
         (_ok_payload(sha256_hex=raw_sha), False, 0),
     ):
         upload, stages = _upload_sample(db_session, store, org_id, POLICY_KEEP)
-        for scanner_name in ("code.secrets", "code.sast"):
+        sandbox = _FakeSandbox(
+            {
+                "gitleaks": SandboxResult(0, payload),
+                "trivy": SandboxResult(0, _clean_config_payload()),
+                "osv-scanner": SandboxResult(0, _clean_deps_payload()),
+                "opengrep": SandboxResult(0, _clean_sast_payload()),
+            }
+        )
+        for scanner_name in repos.CODE_SCANNERS:
             code_scans.run_code_scan(
                 db_session,
                 org_id,
@@ -464,7 +592,7 @@ def test_rescanning_repo_updates_source_suppression_on_same_finding(db_session: 
                 store=store,
                 policy=POLICY_KEEP,
                 registry=registry,
-                gate=_gate(_FakeSandbox(SandboxResult(0, payload))),
+                gate=_gate(sandbox),
                 events=events,
                 retry_allowed=True,
             )
@@ -637,6 +765,8 @@ def test_finalize_scan_never_completes_when_analysis_job_is_not_completed(
     org_id, store = _org(db_session), FakeArtifactStore()
     upload, jobs_by_stage = _upload_sample(db_session, store, org_id, POLICY_KEEP)
     db_session.get_one(Job, jobs_by_stage["code.secrets"].id).status = JobStatus.SKIPPED
+    db_session.get_one(Job, jobs_by_stage["code.config"].id).status = JobStatus.COMPLETED
+    db_session.get_one(Job, jobs_by_stage["code.deps"].id).status = JobStatus.COMPLETED
     db_session.get_one(Job, jobs_by_stage["code.sast"].id).status = JobStatus.COMPLETED
     db_session.get_one(Job, jobs_by_stage["diff"].id).status = JobStatus.COMPLETED
     db_session.commit()
@@ -686,7 +816,15 @@ def test_repo_findings_and_scans_are_excluded_from_ai_triage_and_summary(
     org_id, store = _org(db_session), FakeArtifactStore()
     upload, jobs_by_stage = _upload_sample(db_session, store, org_id, POLICY_KEEP)
     raw_sha = hashlib.sha256(b"secret-material").hexdigest()
-    for scanner_name in ("code.secrets", "code.sast"):
+    sandbox = _FakeSandbox(
+        {
+            "gitleaks": SandboxResult(0, _ok_payload(sha256_hex=raw_sha)),
+            "trivy": SandboxResult(0, _clean_config_payload()),
+            "osv-scanner": SandboxResult(0, _clean_deps_payload()),
+            "opengrep": SandboxResult(0, _sast_finding_payload()),
+        }
+    )
+    for scanner_name in repos.CODE_SCANNERS:
         code_scans.run_code_scan(
             db_session,
             org_id,
@@ -694,12 +832,7 @@ def test_repo_findings_and_scans_are_excluded_from_ai_triage_and_summary(
             store=store,
             policy=POLICY_KEEP,
             registry=registry,
-            gate=_gate(
-                _FakeSandbox(
-                    SandboxResult(0, _ok_payload(sha256_hex=raw_sha)),
-                    sast_outcome=SandboxResult(0, _sast_finding_payload()),
-                )
-            ),
+            gate=_gate(sandbox),
             events=_RecordingEvents(),
             retry_allowed=True,
         )
@@ -808,10 +941,14 @@ def test_truncated_sast_scan_does_not_auto_fix_omitted_findings(db_session: Sess
     def _run_both(sast_bytes: bytes) -> repos.AssetUpload:
         upload, stages = _upload_sample(db_session, store, org_id, POLICY_KEEP)
         sb = _FakeSandbox(
-            SandboxResult(0, _clean_payload()),
-            sast_outcome=SandboxResult(0, sast_bytes),
+            {
+                "gitleaks": SandboxResult(0, _clean_payload()),
+                "trivy": SandboxResult(0, _clean_config_payload()),
+                "osv-scanner": SandboxResult(0, _clean_deps_payload()),
+                "opengrep": SandboxResult(0, sast_bytes),
+            }
         )
-        for scanner_name in ("code.secrets", "code.sast"):
+        for scanner_name in repos.CODE_SCANNERS:
             code_scans.run_code_scan(
                 db_session,
                 org_id,

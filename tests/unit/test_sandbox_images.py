@@ -467,6 +467,8 @@ def test_binary_native_image_matches_base_runs_as_sandbox_user_and_pins_lief() -
     assert re.findall(r"^USER\s+(\S+)", dockerfile, re.MULTILINE) == [SANDBOX_USER]
     assert "--require-hashes" in dockerfile
     assert "--only-binary=:all:" in dockerfile
+    assert "COPY --chmod=0644 sandbox/images/binary-native/requirements.txt" in dockerfile
+    assert "--no-compile" in dockerfile
     copy_sig = (
         "COPY --chmod=0644 sandbox/images/binary-native/signatures.py "
         "/opt/binary-native/signatures.py"
@@ -491,7 +493,12 @@ def test_gitleaks_image_matches_base_runs_as_sandbox_user_and_pins_release() -> 
     assert re.findall(r"^USER\s+(\S+)", dockerfile, re.MULTILINE) == [SANDBOX_USER]
     assert "TMPDIR=/scratch" in dockerfile
     assert "ARG GITLEAKS_VERSION=8.30.1" in dockerfile
-    assert "ARG GITLEAKS_SHA256=" in dockerfile
+    pins = re.findall(r"'(amd64|arm64)': \('(\w+)', '([0-9a-f]{64})'\)", dockerfile)
+    assert [(target, archive) for target, archive, _ in pins] == [
+        ("amd64", "x64"),
+        ("arm64", "arm64"),
+    ]
+    assert len({digest for _, _, digest in pins}) == 2
     assert (image_dir / "gitleaks.toml").is_file()
     assert (image_dir / "gitleaksignore").is_file()
     assert (image_dir / "gitleaksignore").read_text() == ""
@@ -499,6 +506,41 @@ def test_gitleaks_image_matches_base_runs_as_sandbox_user_and_pins_release() -> 
     notice = (ROOT / "NOTICE").read_text()
     assert "gitleaks 8.30.1" in notice
     assert "MIT" in notice
+
+
+def test_osv_scanner_image_matches_base_runs_as_sandbox_user_and_pins_release() -> None:
+    image_dir = IMAGES / "osv-scanner"
+    dockerfile = (image_dir / "Dockerfile").read_text()
+    app_base = FROM_LINE.findall((ROOT / "Dockerfile").read_text())[0]
+
+    assert FROM_LINE.findall(dockerfile) == [app_base]
+    assert re.findall(r"^USER\s+(\S+)", dockerfile, re.MULTILINE) == [SANDBOX_USER]
+    assert "TMPDIR=/scratch" in dockerfile
+    assert "ARG OSV_SCANNER_VERSION=2.7.1" in dockerfile
+    assert "ARG OSV_SCANNER_SHA256_AMD64=" in dockerfile
+    assert "ARG OSV_SCANNER_SHA256_ARM64=" in dockerfile
+    assert (image_dir / "LICENSE-OSV-SCANNER.txt").is_file()
+    notice = (ROOT / "NOTICE").read_text()
+    assert "osv-scanner 2.7.1" in notice
+    assert "Apache-2.0" in notice
+    assert "osv.dev" in notice
+
+
+def test_trivy_image_matches_base_runs_as_sandbox_user_and_pins_release() -> None:
+    image_dir = IMAGES / "trivy"
+    dockerfile = (image_dir / "Dockerfile").read_text()
+    app_base = FROM_LINE.findall((ROOT / "Dockerfile").read_text())[0]
+
+    assert FROM_LINE.findall(dockerfile) == [app_base]
+    assert re.findall(r"^USER\s+(\S+)", dockerfile, re.MULTILINE) == [SANDBOX_USER]
+    assert "TMPDIR=/scratch" in dockerfile
+    assert "ARG TRIVY_VERSION=0.76.2" in dockerfile
+    assert "ARG TRIVY_SHA256_AMD64=" in dockerfile
+    assert "ARG TRIVY_SHA256_ARM64=" in dockerfile
+    assert (image_dir / "LICENSE-TRIVY.txt").is_file()
+    notice = (ROOT / "NOTICE").read_text()
+    assert "Trivy 0.76.2" in notice
+    assert "Apache-2.0" in notice
 
 
 def test_opengrep_image_matches_base_runs_as_sandbox_user_and_pins_release() -> None:

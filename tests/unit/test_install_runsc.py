@@ -77,8 +77,12 @@ def test_install_script_pins_a_release_at_least_two_weeks_old() -> None:
     assert datetime.now(UTC).date() - date.fromisoformat(published[1]) >= timedelta(days=14)
 
 
-def test_install_script_pins_the_checksum() -> None:
-    assert re.search(r"^GVISOR_SHA512=[0-9a-f]{128}$", script_text(), re.MULTILINE)
+def test_install_script_pins_a_distinct_checksum_per_supported_architecture() -> None:
+    pins = dict(
+        re.findall(r"^\s+(\w+)\) GVISOR_SHA512=([0-9a-f]{128}) ;;$", script_text(), re.MULTILINE)
+    )
+    assert set(pins) == {"x86_64", "aarch64"}
+    assert len(set(pins.values())) == 2
 
 
 def test_install_script_runs_nothing_it_pipes_from_the_network() -> None:
@@ -93,18 +97,19 @@ def test_install_script_stops_runsc_from_downloading_by_itself() -> None:
     assert "--require-sidecars=ALWAYS" in install
 
 
-def test_install_refuses_a_download_with_the_wrong_checksum(tmp_path: Path) -> None:
-    result, calls = run_with_stubs(tmp_path, arch="x86_64")
+@pytest.mark.parametrize("arch", ["x86_64", "aarch64"])
+def test_install_refuses_a_download_with_the_wrong_checksum(tmp_path: Path, arch: str) -> None:
+    result, calls = run_with_stubs(tmp_path, arch=arch)
 
     assert result.returncode != 0
     assert "checksum mismatch" in result.stderr
-    assert re.search(r"^curl .*/release/\d{8}/x86_64/gvisor\.tar\.zstd$", calls, re.MULTILINE)
+    assert re.search(rf"^curl .*/release/\d{{8}}/{arch}/gvisor\.tar\.zstd$", calls, re.MULTILINE)
     assert not re.search(r"^(sudo|docker|systemctl) ", calls, re.MULTILINE), calls
 
 
 def test_install_refuses_an_architecture_without_a_pinned_checksum(tmp_path: Path) -> None:
-    result, calls = run_with_stubs(tmp_path, arch="aarch64")
+    result, calls = run_with_stubs(tmp_path, arch="riscv64")
 
     assert result.returncode != 0
-    assert "only x86_64" in result.stderr
+    assert "no pinned build" in result.stderr
     assert calls == ""

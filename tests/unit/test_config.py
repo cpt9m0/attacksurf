@@ -926,6 +926,24 @@ def test_nvd_api_key_defaults_none_and_reads_secret_from_env(
     assert sample not in repr(settings)
 
 
+def test_osv_db_root_default_and_validation(clean_env: pytest.MonkeyPatch) -> None:
+    assert make_settings().osv_db_root == "/var/lib/attacksurf/osv"
+
+    clean_env.setenv("OSV_DB_ROOT", "/srv/osv")
+    assert settings_from_env().osv_db_root == "/srv/osv"
+
+    for bad in ("relative/osv", "/", "/srv/../osv"):
+        with pytest.raises(ValidationError, match="OSV_DB_ROOT"):
+            make_settings(osv_db_root=bad)
+
+    with pytest.raises(ValidationError, match="must not contain each other"):
+        make_settings(
+            artifact_store_root="/srv/data",
+            sandbox_artifact_root="/srv/run",
+            osv_db_root="/srv/data/osv",
+        )
+
+
 def test_repo_fetch_settings_defaults_and_env(clean_env: pytest.MonkeyPatch) -> None:
     defaults = make_settings()
     assert defaults.repo_history_depth == 50

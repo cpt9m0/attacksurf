@@ -14,6 +14,20 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   mounted it read-only into the proxy so its check sees the real host path.
 
 ### Fixed
+- Workflow scanning consumes multiline YAML flow `steps: [` collections, JSON-style flow mappings
+  with adjacent colons after quoted keys (e.g. `{"uses":"..."}`), and top-level JSON workflows,
+  and still consumes multiline quoted `run` scalars (`#95`, `#230`).
+- Dockerfile scanning keeps real quote-delimited heredocs (`COPY <<'EOF'`) while still ignoring
+  quoted shell text like `echo "<<EOF"`, detects JSON-form `ADD` remote URLs after leading
+  options such as `--chmod`, and skips `code.docker.add_remote_url` when `--checksum=` is present
+  (`#95`, `#230`).
+- Config scanning rejects archives that skip non-vendored Dockerfile/workflow/IaC candidates
+  (large/generated/minified) as `incomplete_coverage`—while excluding known non-IaC lockfiles
+  and non-Kubernetes JSON files—so finding lifecycle cannot treat a partial tree as full coverage
+  (`#95`, `#230`).
+- Archive upload validation returns keyboard focus to the file picker. Scan progress distinguishes
+  queued from running work and keeps keyboard focus on job links during polling. Repository status
+  copy now describes queued rescans accurately and tells users to upload updated code as a new archive.
 - Stray sandbox container cleanup after proxy restarts or launcher crashes (`#213`): persisted
   proxy-created container IDs and `attacksurf-<32-hex>` pending names to
   `SANDBOX_PROXY_STATE_PATH` (`sandbox_proxy/state.py`, `sandbox-proxy-state` Compose volume
@@ -23,6 +37,27 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   verified with unit and real-container `sandbox_runtime` tests.
 
 ### Added
+- Codebase static analysis (`#94`): added the sandboxed `opengrep` analyzer image (v2.0.0,
+  LGPL-2.1, documented in `NOTICE`) with curated first-party AGPL rules for Python, JS/TS, Go,
+  Java, and PHP, stdlib-only `sandbox_tools/sast.py` wrapper with vendored/minified/generated/large
+  skip rules, per-rule/per-repo caps, and secret-redacted ≤ 10-line snippets, `code.sast` scanner
+  plugin and 9 `code.sast.*` rules wired into `CODE_PROFILE` / `CODE_SCANNERS`, and truncation-safe
+  diff lifecycle handling so capped or partial SAST runs never auto-fix omitted findings.
+- Codebase dependency vulnerability scanning (`#93`): added the sandboxed `osv-scanner` analyzer
+  image (v2.7.1, Apache-2.0, documented in `NOTICE`), stdlib-only `sandbox_tools/deps.py` wrapper
+  with trusted empty OSV config override, daily `passive.osv_sync` offline snapshot sync to the
+  `attacksurf_osv` volume (with cross-process lock and initial production deploy seeding in
+  `scripts/deploy.sh`), `code.deps` scanner plugin and `code.deps.vulnerable` rule enriched with
+  KEV/EPSS metadata, multi-scanner `code` upload/rescan pipelines (`code.secrets` + `code.config` +
+  `code.deps`), and path-only dependency manifest locations in the Repositories UI.
+- Repository configuration scanning (`#95`): archive uploads and rescans now check supported
+  GitHub Actions, Dockerfile, Terraform and Kubernetes configurations after secret scanning.
+  Findings appear in the repository's CI/CD and infrastructure category. The production sandbox
+  pins the Trivy image by digest, and a result over the finding cap fails the scan instead of
+  treating unseen findings as fixed.
+- Production archive and binary analysis (`#215`): added isolated launcher and Docker proxy
+  services, gVisor-only execution, and digest-pinned analyzer images verified in CI. Production
+  artifact retention also sweeps stale staged plaintext left by interrupted analysis runs.
 - ADR 0037 (`#98`): decided how code- and binary-derived content may reach LLM providers — a
   per-org `ai_code_snippets` opt-in (default off, admin-only, audited), snippet caps (≤10 lines /
   2,000 chars each, ≤5 per finding, ≤40,000 chars per call), a mandatory `ai/redaction.py` pass
@@ -31,6 +66,20 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   contract, and the `llm_usage` counters + `ai.code_snippets_sent` audit row that record what was
   sent without storing content. Updated "Data sent to LLM providers" in `docs/security.md` and the
   AI layer in `docs/architecture.md`.
+- Repositories UI (`#97`): a `Repositories` nav page listing every `repo` asset with its source
+  (upload / GitHub / cloned URL), last scanned snapshot or commit, languages and open findings by
+  category, plus a repo detail page that shows ownership state, the last analysis manifest, the
+  findings grouped as secrets / vulnerable dependencies / code patterns / CI/CD & infrastructure
+  with `path:line` occurrences linked to the forge blob at the scanned commit (`github.com`,
+  `gitlab.com`), and a `Rescan` action that re-queues `analysis.code_scan` for the stored snapshot
+  (`services.repo_views`, `services.repos.start_repo_rescan`, `/api/v1/repositories*`). A repository
+  fetched as an opaque Git pack is refused with a reason instead of queueing a scan the archive
+  analyzer cannot read, until pack-aware analysis lands (`#216`); finding cards keep their
+  source-suppression marker (`.gitleaksignore`), so an ignored match is never shown as a live
+  secret, and say when the scanner's own occurrence cap hid further locations. Tenant
+  isolation, route-security matrix, Playwright layout and screenshot coverage included. The
+  clean-scan empty state refers only to completed checks. On phones the nav row starts at the
+  current page's item, so the new sixth tab is never hidden.
 - Codebase hardcoded secret scanning (`#212`): added repo-root sandbox image builds with allow-list
   `Dockerfile.dockerignore` files and local `.sandbox/images.lock` support, the stdlib-only
   `sandbox_tools/secrets.py` wrapper, the digest/SHA-256-pinned `gitleaks` analyzer image (v8.30.1,
