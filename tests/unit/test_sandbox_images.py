@@ -18,6 +18,7 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
+import yaml
 
 from attacksurf.sandbox_launcher.container import SANDBOX_USER
 from attacksurf.sandbox_launcher.stream import MAX_STDOUT_BYTES
@@ -440,6 +441,27 @@ def test_dependabot_watches_the_sandbox_images() -> None:
     entries = config.split("- package-ecosystem:")
     docker = next(entry for entry in entries if entry.split("\n", 1)[0].strip() == "docker")
     assert '"/sandbox/images/*"' in docker
+
+
+def test_dependabot_groups_docker_updates() -> None:
+    config = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text())
+    docker = next(
+        entry for entry in config["updates"] if entry.get("package-ecosystem") == "docker"
+    )
+
+    assert docker["groups"] == {"docker-images": {"patterns": ["*"]}}
+
+
+def test_dependabot_ignores_postgres_major_upgrades() -> None:
+    config = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text())
+    compose = next(
+        entry for entry in config["updates"] if entry.get("package-ecosystem") == "docker-compose"
+    )
+
+    assert {
+        "dependency-name": "postgres",
+        "update-types": ["version-update:semver-major"],
+    } in compose["ignore"]
 
 
 def _load_binary_native_analyze(monkeypatch: pytest.MonkeyPatch) -> ModuleType:

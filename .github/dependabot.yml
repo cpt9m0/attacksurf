@@ -27,6 +27,9 @@ updates:
     commit-message:
       prefix: build
       include: scope
+    groups:
+      docker-images:
+        patterns: ["*"]
   - package-ecosystem: docker-compose
     directory: /
     schedule:
@@ -34,3 +37,8 @@ updates:
     commit-message:
       prefix: build
       include: scope
+    ignore:
+      # Major Postgres upgrades change PGDATA (/var/lib/postgresql/<major>/docker) and require a
+      # planned dump/restore or pg_upgrade maintenance window rather than unattended CD.
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
