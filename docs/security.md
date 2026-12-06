@@ -182,10 +182,18 @@ or its registrable domain; trimmed registration data (never findings, evidence o
 is cached for 24 hours (ADR 0026). Only the DS -> DNSKEY linkage is checked for DNSSEC, not
 RRSIG signatures.
 
-Repository fetches (ADR 0017, not built yet) pass the same gate through `check_fetch` and are
+Repository fetches (ADR 0017) pass the same gate through `check_fetch` and are
 not scanners: `worker-fetch` reaches only allowlisted forges, using a streaming transport
 limited to the two smart-HTTP requests. Scanners keep the GET-only client with its 1 MiB cap.
 The fetcher stores packs unparsed, so hostile objects are first parsed inside the sandbox.
+For public-URL repositories (#89), `fetch.repository` chains `analysis.verify_repo` in the
+networkless `repo-verify` sandbox (`sandbox_tools.verify_repo` + `sandbox_tools.git_pack`) to
+read `.attacksurf-verify` from the default branch root without exposing the expected token to the
+sandbox. Unverified or non-default-branch fetches delete the pack immediately, mark analysis jobs
+`skipped`, and revoke a previously verified proof immediately if the file was removed.
+`ScopeGuard.check` refuses `analysis` scanners on remote `repo` assets without verified
+ownership (`repo_file` proof or an active GitHub App installation; uploaded archives remain
+implicitly owned).
 
 Plugins receive immutable context/value objects, never sessions or ORM rows. Threads cannot
 write results: services validate normalized `ScanOutput` again, select tenant-scoped assets,

@@ -1,8 +1,9 @@
-"""Ownership proof by DNS TXT record: the token the org publishes, and how it is matched.
+"""Ownership proof by DNS TXT record or repository file: the token the org publishes, and how it
+is matched.
 
-A TXT proof is only as private as the zone it lives in, so nothing here is a secret: the
-record name and value are shown to the user and copied into their DNS provider. What proves
-control is that only the zone's owners can publish it.
+A proof is only as private as the place it lives in, so nothing here is a secret: the record (or
+file) is shown to the user and copied into their DNS provider (or repository). What proves control
+is that only the zone's (or repository's) owners can publish it.
 """
 
 import secrets
@@ -13,6 +14,8 @@ from enum import StrEnum
 # apex doesn't hide the proof. The token is matched from the value, so the callout is precise.
 TXT_RECORD_NAME = "_attacksurf-verify"
 TXT_RECORD_PREFIX = "attacksurf-verification="
+# The same line proves a repository: `.attacksurf-verify` in the default branch root (#89).
+REPO_VERIFY_FILENAME = ".attacksurf-verify"
 # 32 random bytes, URL-safe base64 without padding: 43 characters, well past any real spoofing.
 TOKEN_MIN_BYTES = 32
 MAX_TOKEN_LENGTH = 128
@@ -54,6 +57,8 @@ class OwnershipState(StrEnum):
 
 class VerificationMethod(StrEnum):
     DNS_TXT = "dns_txt"
+    # A file in the root of a public repository's default branch (#89, ADR 0017).
+    REPO_FILE = "repo_file"
 
 
 def ownership_state(

@@ -219,13 +219,16 @@ class DulwichGitFetcher:
             return write_pack(chunk)
 
         try:
+            prefixes = (
+                [target_ref_bytes] if ref is None or ref == "HEAD" else [b"HEAD", target_ref_bytes]
+            )
             result = client.fetch_pack(
                 "",
                 determine_wants=cast(Any, determine_wants),
                 graph_walker=cast(Any, _EmptyGraphWalker()),
                 pack_data=on_pack_data,
                 depth=depth,
-                ref_prefix=[target_ref_bytes],
+                ref_prefix=prefixes,
             )
         except (GitFetchError, GitFetchTransientError, ScopeError, ScopePolicyError):
             raise
@@ -248,7 +251,14 @@ class DulwichGitFetcher:
             raise GitFetchError("The repository host returned an empty pack.")
 
         resolved_ref = _resolve_ref_name(ref, result.symrefs)
-        return GitFetchResult(commit_sha=selected_sha, resolved_ref=resolved_ref)
+        is_default_branch = (ref is None or ref == "HEAD") or (
+            result.symrefs.get(b"HEAD") == target_ref_bytes
+        )
+        return GitFetchResult(
+            commit_sha=selected_sha,
+            resolved_ref=resolved_ref,
+            is_default_branch=is_default_branch,
+        )
 
 
 def _collect_request_body(data: bytes | Iterator[bytes]) -> bytes:

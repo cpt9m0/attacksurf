@@ -2,31 +2,37 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-04 · **Branch:** `main` · **Issue:** Dependabot PRs #238–#242
+**Updated:** 2026-12-05 · **Branch:** `89-repo-ownership-verification` · **Issue:** #89 (PR 1 of #92 completion)
 
 ## Status
-All 5 open Dependabot PRs (#238–#242) are resolved: `python:3.15-slim` is bumped to digest
-`08a4c22` across the root and all 6 sandbox Dockerfiles, `sandbox-images.lock` is regenerated with
-the CI-pinned BuildKit builder, and `.github/dependabot.yml` now groups Docker image updates and
-ignores major PostgreSQL bumps.
+PR 1 (#89: repository ownership verification via `.attacksurf-verify`) is implemented on branch
+`89-repo-ownership-verification` and verified locally (lint, pyright, import-linter, unit +
+PostgreSQL integration + Chromium E2E + real-container `sandbox-test`, and multi-arch
+`sandbox-images.lock` rebuild).
 
 ## Last task
-- Bumped `python:3.15-slim` from `65a65fc` to `08a4c22` in `Dockerfile` and all 6
-  `sandbox/images/*/Dockerfile` files, superseding Dependabot PRs #239–#242.
-- Regenerated and verified `sandbox-images.lock` across all 5 production analyzers using
-  `moby/buildkit:v0.35.0@sha256:aa632b921ef07411d2cb77292cd34213d4f7b384001d6fceef1e1f25bf9752bb`.
-- Updated `.github/dependabot.yml` to group `docker` updates (`docker-images`) and ignore
-  `version-update:semver-major` for `postgres` in `docker-compose`, with unit tests in
-  `tests/unit/test_sandbox_images.py`.
-- Closed PR #238 (`postgres` 18 -> 19) because unattended CD cannot perform a major `PGDATA`
-  upgrade safely without a planned backup/restore or `pg_upgrade` maintenance window.
+- Added stdlib-only Git v2 packfile reader (`src/attacksurf/sandbox_tools/git_pack.py`) and
+  `.attacksurf-verify` sandbox entrypoint (`src/attacksurf/sandbox_tools/verify_repo.py`).
+- Added minimal `sandbox/images/repo-verify/` image, `CATALOG` entry, CI/smoke/production build
+  wiring, and regenerated `sandbox-images.lock` for all affected sandbox images.
+- Added `VerificationMethod.REPO_FILE` and migration `0020_add_repo_file_verification.py`.
+- Extended `services.verifications`, `services.ownership`, `infra.scope_guard`, `services.repos`,
+  `services.repo_fetches`, new `services.repo_verification`, and worker tasks
+  `fetch.repository` / `analysis.verify_repo` to gate public-URL repo scans on default-branch
+  `.attacksurf-verify`, revoke immediately when removed, delete unverified artifacts, and keep
+  DNS TXT hourly re-verification isolated to `DNS_TXT`.
+- Updated `repository_detail.html`, `components/verification.html`, `services/repo_views.py`, and
+  `web/ui.py` with the interactive repository ownership card and GitHub App verification status.
+- Added unit, PostgreSQL integration, web UI, and real-container `repo-verify` sandbox tests, and
+  updated `docs/architecture.md`, `docs/security.md`, `docs/development.md`, and `CHANGELOG.md`.
 
 ## Next step
-Pick up the next unblocked issue in epic #31 (e.g., #91 Fetch GitHub repositories and rescan on
-push, or #99 Extend AI triage to code findings).
+Open/merge PR 1 (#89), then start PR 2 (#216: git-pack tree extraction across all 4 code
+analyzers, reproducible `git` in `gitleaks`, history secret scanning with commit SHA and preserved
+high severity, tree+history dedupe, known gaps UI, and closing #92).
 
 ## Open threads
-- Pack-aware analysis remains #216; fetched Git packs cannot be rescanned by the archive analyzer.
+- Pack-aware analysis and git history secret scanning remain #216 (PR 2).
 
 ## Notes for the next agent
 - Use `SCALE_BUDGET_SECONDS=180` for the full suite on a 2-core dev machine. For DB tests outside

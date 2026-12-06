@@ -5,6 +5,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
 
 ## [Unreleased]
 
+### Added
+- Ownership proof for public git repositories (`#89`, ADR 0017): added
+  `VerificationMethod.REPO_FILE` (`.attacksurf-verify` in the default branch root) with Alembic
+  migration `0020`, a stdlib-only Git v2 pack reader (`sandbox_tools/git_pack.py`), the
+  networkless `repo-verify` sandbox image and `analysis.verify_repo` task, immediate revocation
+  when `.attacksurf-verify` is removed on a subsequent fetch, immediate artifact deletion +
+  `skipped` analysis jobs with instructions on unverified fetches, `DbOwnershipChecker` /
+  `ScopeGuard` enforcement for remote `repo` assets, and an interactive ownership card on the
+  repository detail page.
+
 ### Security
 - Sandbox staging root hardening (`#214`): added `attacksurf/sandbox_staging.py` with
   `ensure_staging_root()`, called at start-up by `worker-analysis`, `sandbox-launcher` and

@@ -13,7 +13,7 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 registry=ghcr.io/cpt9m0/attacksurf-sandbox
-analyzers=(binary-native gitleaks opengrep osv-scanner trivy)
+analyzers=(binary-native gitleaks opengrep osv-scanner repo-verify trivy)
 
 build() {
   local analyzer=$1 ref=$2 push=$3

@@ -87,6 +87,7 @@ class GitFetchResult:
 
     commit_sha: str
     resolved_ref: str
+    is_default_branch: bool = True
 
 
 class GitResponseStream(Protocol):

@@ -50,7 +50,7 @@ def test_repository_detail_shows_the_manifest_and_scan_history(shell: Shell) -> 
     assert "5.0 MiB" in main
     assert "vendor/native/blob.bin" in main
     assert "Recent scans" in main
-    assert "Rescan" in page.locator(".page-actions").inner_text()
+    assert "Rescan" in page.locator(".page-header .page-actions").inner_text()
 
 
 def test_fetched_repository_explains_why_it_cannot_be_rescanned(shell: Shell) -> None:

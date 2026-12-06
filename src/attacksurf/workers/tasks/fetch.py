@@ -2,6 +2,7 @@
 
 from uuid import UUID
 
+from attacksurf.infra.queue import CeleryTaskQueue
 from attacksurf.services.repo_fetches import run_repo_fetch
 from attacksurf.workers import runtime
 from attacksurf.workers.app import app
@@ -24,4 +25,5 @@ def repository(self: TrackedTask, *, org_id: str, job_id: str) -> None:
             depth=current.repo_history_depth,
             timeout_seconds=float(current.repo_fetch_timeout),
             retry_allowed=self.request.retries < (self.max_retries or 0),
+            queue=CeleryTaskQueue(app),
         )
