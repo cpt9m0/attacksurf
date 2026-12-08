@@ -401,6 +401,110 @@ def test_non_default_branch_proof_is_refused(db_session: Session, tmp_path: Path
     )
 
 
+def test_non_default_branch_preserves_existing_proof(db_session: Session, tmp_path: Path) -> None:
+    org, user = _org_and_user(db_session)
+    queue = FakeQueue(db_session)
+    store, _store_root, staging_root = _store(tmp_path)
+    added = repos.add_repo_url(
+        db_session,
+        queue,
+        org_id=org.id,
+        raw_url="https://github.com/acme/branch-app",
+        ref="refs/tags/v1",
+        actor_id=user.id,
+    )
+    proof = db_session.scalars(
+        select(Verification).where(Verification.asset_id == added.asset_id)
+    ).one()
+    checked_at = datetime.now(UTC) - timedelta(hours=1)
+    verifications.record_repo_check(
+        db_session, proof, (f"attacksurf-verification={proof.token}",), now=checked_at
+    )
+    expires_at = proof.expires_at
+    db_session.commit()
+    pack, sha = single_commit_pack_and_head({"README.md": b"a tag without a proof file\n"})
+    record = repo_fetches.run_repo_fetch(
+        db_session,
+        org.id,
+        added.job_id,
+        gate=_FakeGate(),
+        store=store,
+        policy=_policy(),
+        fetcher=_PackFetcher(pack, sha, resolved_ref="refs/tags/v1", is_default_branch=False),
+        depth=50,
+        timeout_seconds=180.0,
+        retry_allowed=False,
+        queue=queue,
+    )
+    assert record is not None
+
+    repo_verification.run_repo_verification(
+        db_session,
+        org.id,
+        queue.sent[-1][2],
+        store=store,
+        sandbox=_StagingSandboxRunner(staging_root),
+        retry_allowed=False,
+    )
+
+    db_session.refresh(proof)
+    assert proof.status is VerificationStatus.VERIFIED
+    assert proof.last_checked_at == checked_at
+    assert proof.expires_at == expires_at
+    assert db_session.get_one(Scan, added.scan_id).stats["ownership_skipped"] is True
+    assert db_session.get_one(Artifact, record.artifact_id).deleted_at is not None
+
+
+@pytest.mark.parametrize("pack_rejected", [True, False], ids=["rejected-pack", "sha-mismatch"])
+def test_failed_scan_verification_deletes_artifact(
+    db_session: Session, tmp_path: Path, pack_rejected: bool
+) -> None:
+    org, user = _org_and_user(db_session)
+    queue = FakeQueue(db_session)
+    store, store_root, staging_root = _store(tmp_path)
+    added = repos.add_repo_url(
+        db_session,
+        queue,
+        org_id=org.id,
+        raw_url="https://github.com/acme/failure",
+        actor_id=user.id,
+    )
+    pack, _sha = single_commit_pack_and_head({"README.md": b"hello\n"})
+    fetcher = _PackFetcher(b"invalid pack" if pack_rejected else pack, "1" * 40)
+    record = repo_fetches.run_repo_fetch(
+        db_session,
+        org.id,
+        added.job_id,
+        gate=_FakeGate(),
+        store=store,
+        policy=_policy(),
+        fetcher=fetcher,
+        depth=50,
+        timeout_seconds=180.0,
+        retry_allowed=False,
+        queue=queue,
+    )
+    assert record is not None
+    verify_job_id = queue.sent[-1][2]
+
+    result = repo_verification.run_repo_verification(
+        db_session,
+        org.id,
+        verify_job_id,
+        store=store,
+        sandbox=_StagingSandboxRunner(staging_root),
+        retry_allowed=False,
+    )
+
+    assert result is None
+    assert db_session.get_one(Job, verify_job_id).status is JobStatus.FAILED
+    assert db_session.get_one(Scan, added.scan_id).status is ScanStatus.FAILED
+    artifact = db_session.get_one(Artifact, record.artifact_id)
+    assert artifact.deleted_at is not None
+    assert artifact.key_envelope is None
+    assert not (store_root / artifact.storage_key).exists()
+
+
 def test_standalone_verify_now_fetches_depth_1_and_cleans_temporary_artifact(
     db_session: Session, tmp_path: Path
 ) -> None:
@@ -451,6 +555,59 @@ def test_standalone_verify_now_fetches_depth_1_and_cleans_temporary_artifact(
     artifact = db_session.get_one(Artifact, record.artifact_id)
     assert artifact.deleted_at is not None
     assert not (store_root / artifact.storage_key).exists()
+
+
+def test_overlapping_standalone_checks_use_their_own_fetched_artifacts(
+    db_session: Session, tmp_path: Path
+) -> None:
+    org, user = _org_and_user(db_session)
+    queue = FakeQueue(db_session)
+    store, _store_root, staging_root = _store(tmp_path)
+    asset = record_asset(
+        db_session, org.id, AssetType.REPO, "github.com/acme/overlapping", source=AssetSource.USER
+    )
+    proof = verifications.start_verification(
+        db_session, queue, org_id=org.id, asset_id=asset.id, actor_id=user.id
+    )
+    first_fetch = queue.sent[-1][2]
+    verifications.queue_check(db_session, queue, org_id=org.id, asset_id=asset.id)
+    second_fetch = queue.sent[-1][2]
+    checks: list[tuple[UUID, UUID]] = []
+    for fetch_job_id, readme in ((first_fetch, b"first\n"), (second_fetch, b"second\n")):
+        pack, sha = single_commit_pack_and_head(
+            {
+                REPO_VERIFY_FILENAME: f"attacksurf-verification={proof.token}\n".encode(),
+                "README.md": readme,
+            }
+        )
+        record = repo_fetches.run_repo_fetch(
+            db_session,
+            org.id,
+            fetch_job_id,
+            gate=_FakeGate(),
+            store=store,
+            policy=_policy(),
+            fetcher=_PackFetcher(pack, sha),
+            depth=50,
+            timeout_seconds=180.0,
+            retry_allowed=False,
+            queue=queue,
+        )
+        assert record is not None
+        checks.append((queue.sent[-1][2], record.artifact_id))
+
+    sandbox = _StagingSandboxRunner(staging_root)
+    for verify_job_id, _artifact_id in checks:
+        assert (
+            repo_verification.run_repo_verification(
+                db_session, org.id, verify_job_id, store=store, sandbox=sandbox, retry_allowed=False
+            )
+            is VerificationStatus.VERIFIED
+        )
+
+    assert sandbox.calls == [("repo-verify", artifact_id) for _, artifact_id in checks]
+    for _, artifact_id in checks:
+        assert db_session.get_one(Artifact, artifact_id).deleted_at is not None
 
 
 def test_due_verifications_ignores_repo_file_method(db_session: Session) -> None:

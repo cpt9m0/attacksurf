@@ -60,6 +60,7 @@ _UNVERIFIED_INSTRUCTIONS = (
     "Repository ownership is not verified. Add .attacksurf-verify to the default branch root "
     "using the token on the repository page, then click Verify now."
 )
+_NON_DEFAULT_REF_INSTRUCTIONS = "Start a scan on the default branch to verify repository ownership."
 
 
 class _StrictModel(BaseModel):
@@ -229,9 +230,7 @@ def _prepare_verify(session: Session, org_id: UUID, job_id: UUID) -> _PreparedVe
         jobs.mark_job_skipped(session, org_id, job_id, "Asset no longer exists.")
         return None
 
-    source_meta = (
-        (scan.stats or {}) if scan is not None else ((asset.details or {}).get("repo_verify") or {})
-    )
+    source_meta = scan.stats if scan is not None else job.parameters
     if not isinstance(source_meta, dict):
         source_meta = {}
     artifact_id = _valid_artifact_id(session, org_id, asset.id, source_meta)
@@ -367,16 +366,11 @@ def _commit_verify(
         .with_for_update(),
         execution_options={"populate_existing": True},
     ).one_or_none()
-    effective_lines: tuple[str, ...] = (
-        payload.lines
-        if (payload.present and not payload.oversized and prepared.is_default_branch)
-        else ()
-    )
     previous = verification.status if verification is not None else None
-    if verification is not None:
+    new_status = VerificationStatus.PENDING
+    if verification is not None and prepared.is_default_branch:
+        effective_lines = payload.lines if payload.present and not payload.oversized else ()
         new_status = verifications.record_repo_check(session, verification, effective_lines)
-    else:
-        new_status = VerificationStatus.PENDING
 
     if new_status is not previous and new_status in (
         VerificationStatus.VERIFIED,
@@ -411,7 +405,11 @@ def _commit_verify(
                     asset_id=prepared.asset_id,
                 )
                 skipped.status = JobStatus.SKIPPED
-                skipped.error = _UNVERIFIED_INSTRUCTIONS
+                skipped.error = (
+                    _UNVERIFIED_INSTRUCTIONS
+                    if prepared.is_default_branch
+                    else _NON_DEFAULT_REF_INSTRUCTIONS
+                )
                 skipped.finished_at = func.now()
             scan.stats = {**(scan.stats or {}), "ownership_skipped": True}
             scan.status = ScanStatus.COMPLETED
@@ -479,8 +477,12 @@ def _fail_verify(
     jobs.mark_job_failed(session, prepared.org_id, prepared.job_id, exc)
     if prepared.scan_id is not None:
         scans.fail_scan(session, prepared.org_id, prepared.scan_id)
-    if prepared.scan_id is None:
-        _quiet_delete(session, store, prepared.org_id, prepared.artifact_id, "verification_failed")
+        scan = get_scoped(session, Scan, prepared.scan_id, prepared.org_id)
+        if scan is not None and scan.status is ScanStatus.COMPLETED:
+            # A duplicate delivery may fail after the original finished and kept the pack.
+            session.rollback()
+            return
+    _quiet_delete(session, store, prepared.org_id, prepared.artifact_id, "verification_failed")
     log.warning(
         "repository verification failed",
         org_id=str(prepared.org_id),

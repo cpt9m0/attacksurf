@@ -2,39 +2,28 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-05 · **Branch:** `89-repo-ownership-verification` · **Issue:** #89 (PR 1 of #92 completion)
+**Updated:** 2026-12-08 · **Branch:** `89-repo-ownership-verification` · **Issue:** #89
 
 ## Status
-PR 1 (#89: repository ownership verification via `.attacksurf-verify`) is implemented on branch
-`89-repo-ownership-verification` and verified locally (lint, pyright, import-linter, unit +
-PostgreSQL integration + Chromium E2E + real-container `sandbox-test`, and multi-arch
-`sandbox-images.lock` rebuild).
+PR [#246](https://github.com/cpt9m0/attacksurf/pull/246) contains repository ownership
+verification, the audit fix, and all three review fixes. Local checks pass with 4,981
+pytest passes, 91.31% coverage, 86 Chromium passes, and a PostgreSQL migration round trip.
 
 ## Last task
-- Added stdlib-only Git v2 packfile reader (`src/attacksurf/sandbox_tools/git_pack.py`) and
-  `.attacksurf-verify` sandbox entrypoint (`src/attacksurf/sandbox_tools/verify_repo.py`).
-- Added minimal `sandbox/images/repo-verify/` image, `CATALOG` entry, CI/smoke/production build
-  wiring, and regenerated `sandbox-images.lock` for all affected sandbox images.
-- Added `VerificationMethod.REPO_FILE` and migration `0020_add_repo_file_verification.py`.
-- Extended `services.verifications`, `services.ownership`, `infra.scope_guard`, `services.repos`,
-  `services.repo_fetches`, new `services.repo_verification`, and worker tasks
-  `fetch.repository` / `analysis.verify_repo` to gate public-URL repo scans on default-branch
-  `.attacksurf-verify`, revoke immediately when removed, delete unverified artifacts, and keep
-  DNS TXT hourly re-verification isolated to `DNS_TXT`.
-- Updated `repository_detail.html`, `components/verification.html`, `services/repo_views.py`, and
-  `web/ui.py` with the interactive repository ownership card and GitHub App verification status.
-- Added unit, PostgreSQL integration, web UI, and real-container `repo-verify` sandbox tests, and
-  updated `docs/architecture.md`, `docs/security.md`, `docs/development.md`, and `CHANGELOG.md`.
+- Updated `filelock` to 4.3.0 after CI reported 30 advisories. `make audit` passes.
+- Standalone verification jobs bind to their own artifact and SHA using migration `0021`.
+- Terminal verification failures delete the scan pack. Non-default refs skip analysis
+  and preserve the stored default-branch proof.
+- Added PostgreSQL regressions for overlapping checks, discarded failed packs, and preserved
+  ownership. Updated the architecture and security docs and the changelog.
 
 ## Next step
-Open/merge PR 1 (#89), then start PR 2 (#216: git-pack tree extraction across all 4 code
-analyzers, reproducible `git` in `gitleaks`, history secret scanning with commit SHA and preserved
-high severity, tree+history dedupe, known gaps UI, and closing #92).
+Confirm PR #246 checks and merge through the normal review process, then start #216 by
+adding Git pack tree extraction to the code analyzers.
 
 ## Open threads
-- Pack-aware analysis and git history secret scanning remain #216 (PR 2).
+- Pack-aware analysis and Git history secret scanning remain #216.
 
 ## Notes for the next agent
-- Use `SCALE_BUDGET_SECONDS=180` for the full suite on a 2-core dev machine. For DB tests outside
-  `make test`, point `TEST_DATABASE_URL` at a `*_test` database (`docs/development.md`).
-- Chromium runs with `PLAYWRIGHT_CHROMIUM_ARGS="--no-sandbox --disable-dev-shm-usage"`.
+- Use `SCALE_BUDGET_SECONDS=180` for the full suite on a 2-core dev machine. Set
+  `TEST_DATABASE_URL` to a disposable PostgreSQL `*_test` database outside `make test`.

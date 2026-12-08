@@ -16,6 +16,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   repository detail page.
 
 ### Security
+- Updated the transitive `filelock` dependency to 4.3.0 to address advisories reported by CI.
 - Sandbox staging root hardening (`#214`): added `attacksurf/sandbox_staging.py` with
   `ensure_staging_root()`, called at start-up by `worker-analysis`, `sandbox-launcher` and
   `sandbox-proxy`. Each refuses a root that is a symlink, is owned by another account, or is
@@ -24,6 +25,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   mounted it read-only into the proxy so its check sees the real host path.
 
 ### Fixed
+- Standalone repository verification jobs use their own fetched packs. Terminal verifier failures
+  discard the scan's pack, and non-default refs preserve the stored default-branch proof.
 - Workflow scanning consumes multiline YAML flow `steps: [` collections, JSON-style flow mappings
   with adjacent colons after quoted keys (e.g. `{"uses":"..."}`), and top-level JSON workflows,
   and still consumes multiline quoted `run` scalars (`#95`, `#230`).

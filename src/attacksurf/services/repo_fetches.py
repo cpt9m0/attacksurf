@@ -494,17 +494,7 @@ def _commit_fetch(
     needs_verify = prepared.is_verify_only or not is_repo_verified_by_installation(
         session, prepared.org_id, prepared.asset_id
     )
-    if prepared.is_verify_only or scan is None:
-        asset.details = {
-            **(asset.details or {}),
-            "repo_verify": {
-                "artifact_id": str(artifact_id),
-                "commit_sha": fetched.commit_sha,
-                "ref": fetched.resolved_ref,
-                "is_default_branch": True,
-            },
-        }
-    else:
+    if scan is not None:
         _record_fetched_scan_metadata(
             asset, scan, artifact_id=artifact_id, fetched=fetched, depth=depth
         )
@@ -521,6 +511,12 @@ def _commit_fetch(
             stage="verify",
             asset_id=prepared.asset_id,
         )
+        if prepared.is_verify_only:
+            verify_job.parameters = {
+                "artifact_id": str(artifact_id),
+                "commit_sha": fetched.commit_sha,
+                "is_default_branch": fetched.is_default_branch,
+            }
         verify_job_id = verify_job.id
     elif scan is not None:
         # Without verification chaining (GitHub App repos in PR 1, or callers without a queue),

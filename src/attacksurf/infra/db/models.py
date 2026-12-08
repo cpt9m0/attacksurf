@@ -326,6 +326,7 @@ class Job(TenantScoped, Timestamps, Base):
     asset_id: Mapped[UUID | None] = mapped_column(index=True)
     stage: Mapped[str] = mapped_column(String(50))
     scanner: Mapped[str | None] = mapped_column(String(100))
+    parameters: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     status: Mapped[JobStatus] = mapped_column(_str_enum(JobStatus, "job_status"))
     attempts: Mapped[int] = mapped_column(default=0, server_default=text("0"))
     error: Mapped[str | None] = mapped_column(String(2000))  # short and sanitized, no evidence

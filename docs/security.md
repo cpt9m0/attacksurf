@@ -189,8 +189,9 @@ The fetcher stores packs unparsed, so hostile objects are first parsed inside th
 For public-URL repositories (#89), `fetch.repository` chains `analysis.verify_repo` in the
 networkless `repo-verify` sandbox (`sandbox_tools.verify_repo` + `sandbox_tools.git_pack`) to
 read `.attacksurf-verify` from the default branch root without exposing the expected token to the
-sandbox. Unverified or non-default-branch fetches delete the pack immediately, mark analysis jobs
-`skipped`, and revoke a previously verified proof immediately if the file was removed.
+sandbox. Unverified and non-default-ref fetches delete the pack and mark analysis jobs `skipped`.
+Only a check of the default branch can renew or revoke the stored proof. A terminal verifier
+failure fails the scan and deletes the pack.
 `ScopeGuard.check` refuses `analysis` scanners on remote `repo` assets without verified
 ownership (`repo_file` proof or an active GitHub App installation; uploaded archives remain
 implicitly owned).
