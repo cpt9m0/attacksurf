@@ -129,6 +129,8 @@ jobs:
           echo "SANDBOX_GITLEAKS_IMAGE=${built_gitleaks#gitleaks }" >> "$GITHUB_ENV"
           built_osv=$(scripts/build-sandbox-images.sh osv-scanner)
           echo "SANDBOX_OSV_SCANNER_IMAGE=${built_osv#osv-scanner }" >> "$GITHUB_ENV"
+          built_repo_verify=$(scripts/build-sandbox-images.sh repo-verify)
+          echo "SANDBOX_REPO_VERIFY_IMAGE=${built_repo_verify#repo-verify }" >> "$GITHUB_ENV"
           built_trivy=$(scripts/build-sandbox-images.sh trivy)
           echo "SANDBOX_TRIVY_IMAGE=${built_trivy#trivy }" >> "$GITHUB_ENV"
           built_opengrep=$(scripts/build-sandbox-images.sh opengrep)

@@ -13,12 +13,13 @@ import idna
 import structlog
 from sqlalchemy.orm import Session, sessionmaker
 
-from attacksurf.domain.assets import AssetType
+from attacksurf.domain.assets import UPLOAD_PREFIX, AssetType
 from attacksurf.domain.jobs import TransientJobError
 from attacksurf.domain.net import TxtError, TxtLookup
 from attacksurf.domain.scanners import AssetRef
 from attacksurf.domain.verification import (
     OwnershipState,
+    VerificationMethod,
     VerificationStatus,
     ownership_state,
     record_name,
@@ -27,6 +28,7 @@ from attacksurf.infra.db.models import Asset, Verification
 from attacksurf.infra.db.tenancy import scoped
 from attacksurf.services import verifications
 from attacksurf.services.audit import audit
+from attacksurf.services.github_app import is_repo_verified_by_installation
 
 log = structlog.get_logger(__name__)
 
@@ -56,8 +58,10 @@ class DbOwnershipChecker:
     def _is_verified(self, session: Session, org_id: UUID, asset: AssetRef) -> bool:
         if asset.type is AssetType.URL:
             return self._is_url_verified(session, org_id, asset.value)
+        if asset.type is AssetType.REPO:
+            return self._is_repo_verified(session, org_id, asset.value)
         if asset.type not in INHERITING_TYPES:
-            # A DNS TXT proof says nothing about owning an address or repository: those
+            # A DNS TXT proof says nothing about owning an address or binary: those
             # need their own method. Without it, active checks on them stay denied.
             return False
         asset_id, root_id, is_active = session.execute(
@@ -71,7 +75,26 @@ class DbOwnershipChecker:
         # `parent_id` is provenance (what a scan found it under), not ownership: it is only
         # trusted for `subdomain`, where the root does control the name in its zone.
         proof_of = root_id if asset.type is AssetType.SUBDOMAIN and root_id else asset_id
-        return self._has_valid_proof(session, org_id, proof_of)
+        return self._has_valid_proof(session, org_id, proof_of, method=VerificationMethod.DNS_TXT)
+
+    def _is_repo_verified(self, session: Session, org_id: UUID, value: str) -> bool:
+        row = session.execute(
+            scoped(Asset, org_id)
+            .where(
+                Asset.type == AssetType.REPO,
+                Asset.value == value,
+                Asset.parent_id.is_(None),
+            )
+            .with_only_columns(Asset.id, Asset.is_active)
+        ).one_or_none()
+        if row is None or not row[1]:
+            return False
+        asset_id = row[0]
+        if value.startswith(UPLOAD_PREFIX):
+            return True
+        if is_repo_verified_by_installation(session, org_id, asset_id):
+            return True
+        return self._has_valid_proof(session, org_id, asset_id, method=VerificationMethod.REPO_FILE)
 
     def _is_url_verified(self, session: Session, org_id: UUID, url: str) -> bool:
         host = _verified_url_host(url)
@@ -94,13 +117,21 @@ class DbOwnershipChecker:
         root_id, root_host = parent
         if host != root_host and not host.endswith(f".{root_host}"):
             return False
-        return self._has_valid_proof(session, org_id, root_id)
+        return self._has_valid_proof(session, org_id, root_id, method=VerificationMethod.DNS_TXT)
 
-    def _has_valid_proof(self, session: Session, org_id: UUID, root_id: UUID) -> bool:
+    def _has_valid_proof(
+        self,
+        session: Session,
+        org_id: UUID,
+        root_id: UUID,
+        *,
+        method: VerificationMethod | None = None,
+    ) -> bool:
+        query = scoped(Verification, org_id).where(Verification.asset_id == root_id)
+        if method is not None:
+            query = query.where(Verification.method == method)
         row = session.execute(
-            scoped(Verification, org_id)
-            .where(Verification.asset_id == root_id)
-            .with_only_columns(Verification.status, Verification.expires_at)
+            query.with_only_columns(Verification.status, Verification.expires_at)
         ).one_or_none()
         if row is None:
             return False

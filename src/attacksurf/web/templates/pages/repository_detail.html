@@ -5,7 +5,7 @@
 {% from "components/form.html" import csrf_field %}
 {% from "components/table.html" import data_table %}
 {% from "components/time.html" import relative_time %}
-{% from "components/verification.html" import ownership_badge %}
+{% from "components/verification.html" import ownership_badge, ownership_card %}
 {% block title %}{{ repo.value }}{% endblock %}
 {% block content %}
 {% set verification_labels = {"none": "Not verified", "pending": "Pending", "verified": "Verified", "expired":
@@ -18,7 +18,8 @@
 <div class="page-header">
   <h1 class="mono">{{ repo.value }}</h1>
   {%- if not repo.is_active %} {{ status_pill("archived") }}{% endif %}
-  {%- if not is_upload and repo.verification != "none" %} {{ ownership_badge(repo.verification) }}{% endif %}
+  {%- if not is_upload and detail.verified_by_installation %} {{ ownership_badge("verified") }}
+  {%- elif not is_upload and repo.verification != "none" %} {{ ownership_badge(repo.verification) }}{% endif %}
   {%- if detail.running_scan_id or not detail.rescan_blocked_reason %}
   <div class="page-actions">
     {%- if detail.running_scan_id %}
@@ -68,7 +69,7 @@
   </div>
   <div>
     <dt>Verification</dt>
-    <dd>{% if is_upload %}<span class="muted">Not required for an uploaded archive</span>{% else %}{{
+    <dd>{% if is_upload %}<span class="muted">Not required for an uploaded archive</span>{% elif detail.verified_by_installation %}Verified via GitHub App{% else %}{{
       verification_labels.get(repo.verification, repo.verification) }}{% endif %}</dd>
   </div>
   <div>
@@ -84,16 +85,8 @@
   </div>
 </dl>
 
-{%- if not is_upload and repo.verification != "verified" %}
-<section class="card" aria-labelledby="repo-ownership-title">
-  <h2 class="card-title" id="repo-ownership-title">Ownership not verified</h2>
-  <div class="card-body">
-    <p class="muted">Scans of a fetched repository run only after its owner proves control of the source.
-      {%- if repo.verification == "none" %} No verification has been started for this repository yet.{% endif %}
-    </p>
-    <p class="muted">If you don't control the remote repository, upload an archive of the code instead.</p>
-  </div>
-</section>
+{%- if not is_upload and not detail.verified_by_installation %}
+{{ ownership_card(repo.id, repo.value, ownership, can_manage_ownership, checking | default(false), stalled_since | default(none), "repo") }}
 {%- endif %}
 
 <section class="card" aria-labelledby="repo-manifest-title">
@@ -158,6 +151,8 @@
 <section class="card">
   {%- if not repo.last_scan_id %}
   {{ empty_state("This repository hasn't been scanned yet", "Findings appear here after its first analysis.") }}
+  {%- elif not is_upload and not detail.verified_by_installation and repo.verification != "verified" %}
+  {{ empty_state("Verification required before scanning", "Add .attacksurf-verify to the default branch root and click Verify now to unlock code scans.") }}
   {%- elif detail.awaiting_pack_analysis %}
   {{ empty_state("Waiting for Git-pack analysis", "The fetch completed, but this Git pack cannot be
   analyzed yet. Upload an archive to get code findings today.") }}

@@ -584,6 +584,17 @@ def test_opengrep_image_matches_base_runs_as_sandbox_user_and_pins_release() -> 
     assert "LGPL-2.1" in notice
 
 
+def test_repo_verify_image_matches_base_and_runs_as_sandbox_user() -> None:
+    image_dir = IMAGES / "repo-verify"
+    dockerfile = (image_dir / "Dockerfile").read_text()
+    app_base = FROM_LINE.findall((ROOT / "Dockerfile").read_text())[0]
+
+    assert FROM_LINE.findall(dockerfile) == [app_base]
+    assert re.findall(r"^USER\s+(\S+)", dockerfile, re.MULTILINE) == [SANDBOX_USER]
+    assert "TMPDIR=/scratch" in dockerfile
+    assert "COPY --chmod=0755 src/attacksurf/sandbox_tools/" in dockerfile
+
+
 def test_binary_native_collect_rpaths_flags_unsafe_entries_past_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

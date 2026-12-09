@@ -15,9 +15,22 @@ from sqlalchemy.orm import Session
 from attacksurf.domain.artifacts import ArtifactKind
 from attacksurf.domain.assets import AssetSource, AssetType
 from attacksurf.domain.findings import EvidenceKind, Severity
+from attacksurf.domain.github_app import InstallationStatus
 from attacksurf.domain.scans import ScanStatus, ScanTrigger
-from attacksurf.infra.db.models import Artifact, Asset, Membership, Org, Scan, User
+from attacksurf.domain.verification import VerificationMethod, VerificationStatus
+from attacksurf.infra.db.models import (
+    Artifact,
+    Asset,
+    GitHubInstallation,
+    Job,
+    Membership,
+    Org,
+    Scan,
+    User,
+    Verification,
+)
 from attacksurf.services.assets import record_asset
+from attacksurf.services.verifications import ensure_repo_verification
 from tests.fakes import FakeQueue
 from tests.integration.factories import make_finding
 from tests.integration.web.conftest import CSRF, HTMX, signup
@@ -295,7 +308,8 @@ def test_detail_page_links_a_github_location_at_the_scanned_commit(
     assert f'href="https://github.com/acme/checkout/blob/{COMMIT}/src/main.py#L7"' in html
     assert 'rel="noreferrer noopener"' in html
     assert "src/main.py:7" in html
-    assert "Ownership not verified" in html
+    assert 'id="ownership"' in html
+    assert "Start verification" in html
     assert "GitHub" in html
 
 
@@ -364,6 +378,19 @@ def test_detail_page_hides_rescan_for_a_fetched_git_pack(
         "github.com/acme/checkout",
         details={"repo": {"source": "url", "commit_sha": COMMIT}},
     )
+    now = datetime.now(UTC)
+    db_session.add(
+        Verification(
+            org_id=org.id,
+            asset_id=repo.id,
+            method=VerificationMethod.REPO_FILE,
+            token="verified-pack-token",
+            status=VerificationStatus.VERIFIED,
+            verified_at=now - timedelta(hours=1),
+            expires_at=now + timedelta(hours=23),
+        )
+    )
+    db_session.commit()
     _artifact(db_session, org, repo)
     _scan(db_session, org, repo, revision=COMMIT)
     repo_id = repo.id
@@ -711,3 +738,113 @@ def test_detail_page_says_when_the_finding_list_is_truncated(
     # The cap cut this category out of the list; its heading and count must still be on the page.
     assert 'id="code-category-dependencies"' in html
     assert "None of these findings are in the list shown on this page." in html
+
+
+def test_public_repo_detail_shows_interactive_ownership_card_and_verify_route(
+    db_app: Flask, db_session: Session
+) -> None:
+    queue = FakeQueue(db_session)
+    db_app.extensions["task_queue"] = queue
+    client = signup(db_app, "alice@example.com")
+    org = _org_of(db_session, "alice@example.com")
+    repo = _repo(
+        db_session,
+        org,
+        "github.com/acme/public-repo",
+        details={"repo": {"source": "url", "commit_sha": COMMIT}},
+    )
+    verification = ensure_repo_verification(db_session, org.id, repo.id)
+    db_session.commit()
+    _scan(db_session, org, repo, revision=COMMIT)
+
+    html = client.get(f"/repositories/{repo.id}").get_data(as_text=True)
+
+    assert 'id="ownership"' in html
+    assert ".attacksurf-verify" in html
+    assert f"attacksurf-verification={verification.token}" in html
+    assert "Verify now" in html
+    assert "Verification required before scanning" in html
+    for pattern in INLINE_CODE:
+        assert not pattern.search(html)
+    assert "<style" not in html
+
+    # Verify now queues `fetch.repository` with stage="verify" and redirects back to repo detail.
+    resp = client.post(
+        f"/assets/{repo.id}/verify",
+        data={"csrf_token": _csrf(client, f"/repositories/{repo.id}"), "action": "check"},
+    )
+    assert resp.status_code == 303
+    assert resp.headers["Location"].endswith(f"/repositories/{repo.id}")
+    assert queue.sent[-1][0] == "fetch.repository"
+    verify_job = db_session.get_one(Job, queue.sent[-1][2])
+    assert verify_job.stage == "verify"
+    assert verify_job.scan_id is None
+    assert verify_job.asset_id == repo.id
+
+    # HTMX POST rotates token and returns the updated ownership card fragment.
+    htmx_resp = client.post(
+        f"/assets/{repo.id}/verify",
+        data={"csrf_token": _csrf(client, f"/repositories/{repo.id}"), "action": "rotate"},
+        headers=HTMX,
+    )
+    assert htmx_resp.status_code == 200
+    htmx_html = htmx_resp.get_data(as_text=True)
+    assert 'id="ownership"' in htmx_html
+    assert ".attacksurf-verify" in htmx_html
+
+
+def test_github_app_repo_detail_shows_verified_via_app_without_file_card(
+    db_app: Flask, db_session: Session
+) -> None:
+    client = signup(db_app, "alice@example.com")
+    org = _org_of(db_session, "alice@example.com")
+    db_session.add(
+        GitHubInstallation(
+            org_id=org.id,
+            installation_id=4242,
+            account="acme",
+            account_type="Organization",
+            status=InstallationStatus.ACTIVE,
+        )
+    )
+    db_session.flush()
+    repo = _repo(
+        db_session,
+        org,
+        "github.com/acme/app-repo",
+        details={
+            "github": {
+                "installation_id": 4242,
+                "verified_by_installation": True,
+            }
+        },
+    )
+
+    html = client.get(f"/repositories/{repo.id}").get_data(as_text=True)
+
+    assert "Verified via GitHub App" in html
+    assert 'id="ownership"' not in html
+    assert ".attacksurf-verify" not in html
+
+
+def test_repo_verify_route_enforces_csrf_and_tenant_isolation(
+    db_app: Flask, db_session: Session
+) -> None:
+    alice = signup(db_app, "alice@example.com")
+    alice_org = _org_of(db_session, "alice@example.com")
+    repo = _repo(db_session, alice_org, "github.com/acme/isolated")
+    ensure_repo_verification(db_session, alice_org.id, repo.id)
+    db_session.commit()
+
+    # Missing CSRF token is rejected.
+    bad_csrf = alice.post(f"/assets/{repo.id}/verify", data={"action": "check"})
+    assert bad_csrf.status_code == 400
+
+    # Another org's admin gets 404.
+    bob = signup(db_app, "bob@example.com")
+    bob_csrf = _csrf(bob, "/repositories")
+    cross_org = bob.post(
+        f"/assets/{repo.id}/verify",
+        data={"csrf_token": bob_csrf, "action": "check"},
+    )
+    assert cross_org.status_code == 404

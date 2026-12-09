@@ -287,7 +287,8 @@ make down                                        # stops everything, profile ser
   others, and create it `0755` when it is missing so the sandbox uid (65532) can still traverse it
   (#214). The proxy mounts it read-only: it checks the path but never reads the plaintext.
 - **Analyzer catalog and local images lock:** `CATALOG` ships `binary-native` (#102),
-  `gitleaks` (#212), `osv-scanner` (#93), `trivy` (#95), and `opengrep` (#94). For local builds, run
+  `gitleaks` (#212), `osv-scanner` (#93), `trivy` (#95), `opengrep` (#94), and `repo-verify`
+  (#89). For local builds, run
   `make sandbox-images` (which writes `.sandbox/images.lock`) and set
   `SANDBOX_IMAGES_LOCK=.sandbox/images.lock` in `.env` before starting the `sandbox` profile. The
   committed lock instead names the production GHCR images. The `osv-scanner` analyzer also requires
@@ -299,8 +300,9 @@ make down                                        # stops everything, profile ser
   committed `sandbox-images.lock`.
 - **Launcher URL:** Compose sets `SANDBOX_LAUNCHER_URL` on `worker-analysis` only. The other
   workers keep it unset and refuse every sandbox request.
-- **Analysis tasks:** `worker-analysis` consumes `analysis.binary_static` (#102) and
-  `analysis.code_scan` (#212), in the dev `sandbox` profile and in production (#215).
+- **Analysis tasks:** `worker-analysis` consumes `analysis.binary_static` (#102),
+  `analysis.code_scan` (#212), and `analysis.verify_repo` (#89), in the dev `sandbox` profile
+  and in production (#215).
 - **Proxy stray cleanup:** `sandbox-proxy` persists its tracked container IDs in
   `SANDBOX_PROXY_STATE_PATH` (backed by the `sandbox-proxy-state` volume in `compose.yaml`) so a
   proxy restart removes leftover sandbox containers without touching app containers (#213).
