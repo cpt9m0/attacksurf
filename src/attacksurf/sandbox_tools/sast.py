@@ -21,7 +21,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from attacksurf.sandbox_tools.extract import ArchiveRejected, Manifest, extract_archive
+from attacksurf.sandbox_tools.extract import ArchiveRejected, Manifest
+from attacksurf.sandbox_tools.git_pack import extract_repository
 from attacksurf.sandbox_tools.secrets import redact_preview
 
 CONTRACT_VERSION = 1
@@ -725,7 +726,7 @@ def scan_archive(
     try:
         src_dir.mkdir(parents=True, exist_ok=True)
         try:
-            manifest = extract_archive(artifact, tree_dir)
+            manifest, _ = extract_repository(artifact, tree_dir)
         except ArchiveRejected as rejected:
             raise _WrapperOutcome(EXIT_REJECTED, "rejected", rejected.reason) from rejected
         except OSError as exc:

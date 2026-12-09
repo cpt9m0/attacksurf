@@ -34,4 +34,5 @@ class CodeSecrets:
             org_id=ctx.org_id,
             target=asset,
             secret_hasher=ctx.runtime.secret_hasher,
+            expected_commit=ctx.repo_commit_sha,
         )

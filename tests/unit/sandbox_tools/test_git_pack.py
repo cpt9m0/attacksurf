@@ -13,6 +13,7 @@ import pytest
 from attacksurf.sandbox_tools import git_pack, verify_repo
 from attacksurf.sandbox_tools.extract import ArchiveRejected, Caps
 from attacksurf.sandbox_tools.git_pack import open_pack
+from tests.archive_fixtures import make_tar, member
 from tests.git_pack_fixtures import (
     BLOB,
     COMMIT,
@@ -349,3 +350,44 @@ def test_modules_import_only_the_stdlib_and_sandbox_tools(module: object) -> Non
             imported.add((node.module or "").split(".")[0])
 
     assert imported <= sys.stdlib_module_names | {"attacksurf"}
+
+
+@pytest.mark.parametrize("unsafe", [".git", ".GIT", ".", "..", "../outside", "a\\b"])
+def test_pack_extraction_rejects_invalid_paths(tmp_path: Path, unsafe: str) -> None:
+    path = _write(tmp_path, single_commit_pack({unsafe: b"data"}))
+    dest = tmp_path / "tree"
+    with pytest.raises(ArchiveRejected, match=r"unsafe_path|invalid_name"):
+        git_pack.extract_repository(path, dest)
+    assert not dest.exists()
+
+
+def test_pack_extraction_uses_tree_limits_and_skips_links(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        single_commit_pack(
+            {"regular": b"text", "link": b"/tmp", "submodule": b"unused"},
+            modes={"link": "120000", "submodule": "160000"},
+        ),
+    )
+    dest = tmp_path / "tree"
+    with pytest.raises(ArchiveRejected, match="entry_count_cap"):
+        git_pack.extract_repository(path, dest, Caps(entries=2))
+    assert not dest.exists()
+
+    manifest, info = git_pack.extract_repository(path, dest)
+    assert manifest.format == "git_pack"
+    assert info is not None
+    assert {(item.path, item.reason) for item in manifest.skipped} == {
+        ("link", "symlink"),
+        ("submodule", "gitlink"),
+    }
+    assert tuple(dest.iterdir()) == (dest / "regular",)
+    assert (dest / "regular").read_bytes() == b"text"
+
+
+def test_tar_named_with_pack_prefix_follows_archive_path(tmp_path: Path) -> None:
+    path = _write(tmp_path, make_tar([member("PACK-file.txt", b"archive content")]))
+    assert path.read_bytes().startswith(b"PACK")
+    manifest, pack = git_pack.extract_repository(path, tmp_path / "tree")
+    assert manifest.format == "tar"
+    assert pack is None

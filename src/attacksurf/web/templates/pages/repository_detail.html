@@ -96,8 +96,8 @@
     <dl class="meta">
       {%- if detail.manifest.format %}
       <div>
-        <dt>Archive format</dt>
-        <dd class="mono">{{ detail.manifest.format }}</dd>
+        <dt>Snapshot format</dt>
+        <dd class="mono">{{ "Git pack" if detail.manifest.format == "git_pack" else detail.manifest.format }}</dd>
       </div>
       {%- endif %}
       <div>
@@ -133,8 +133,7 @@
       {%- endfor %}
     </ul>
     {%- endif %}
-    <p class="muted">Read from the last analysis. The archive stays encrypted and is never opened outside the
-      sandbox.</p>
+    <p class="muted">Read from the last analysis. Snapshot contents are encrypted at rest and opened inside the sandbox.</p>
     {%- else %}
     <p class="muted">No manifest yet. It appears after the first completed analysis.</p>
     {%- endif %}
@@ -154,8 +153,7 @@
   {%- elif not is_upload and not detail.verified_by_installation and repo.verification != "verified" %}
   {{ empty_state("Verification required before scanning", "Add .attacksurf-verify to the default branch root and click Verify now to unlock code scans.") }}
   {%- elif detail.awaiting_pack_analysis %}
-  {{ empty_state("Waiting for Git-pack analysis", "The fetch completed, but this Git pack cannot be
-  analyzed yet. Upload an archive to get code findings today.") }}
+  {{ empty_state("No code analysis for this fetch", "Start a new fetch to analyze a verified revision.") }}
   {%- elif repo.last_scan_status in ("queued", "running") %}
   {{ empty_state("The analysis hasn't finished yet", "Findings appear here when the scan completes.") }}
   {%- elif repo.last_scan_status == "completed" %}

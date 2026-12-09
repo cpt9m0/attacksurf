@@ -20,7 +20,7 @@ from attacksurf.domain.git_fetch import (
     GitFetchTransientError,
     GitRepoTarget,
 )
-from attacksurf.domain.jobs import TransientJobError
+from attacksurf.domain.jobs import JobTask, TransientJobError
 from attacksurf.domain.scanners import AssetRef
 from attacksurf.domain.scans import JobStatus, ScanNotQueued, ScanStatus
 from attacksurf.infra.crypto import EnvelopeCipher
@@ -503,9 +503,11 @@ def test_fetch_repository_celery_task_runs_end_to_end(
         def __init__(self, _celery_app: object) -> None:
             pass
 
-        def enqueue(self, task_name: str, *, org_id: UUID, job_id: UUID) -> str:
-            queued.append((task_name, org_id, job_id))
-            return "stub-task-id"
+        def enqueue_workflow(
+            self, header: tuple[JobTask, ...], tail: tuple[JobTask, ...], error: JobTask
+        ) -> None:
+            assert not header
+            queued.extend((task.task_name, task.org_id, task.job_id) for task in tail)
 
     monkeypatch.setattr(fetch_task, "CeleryTaskQueue", _StubQueue)
 
@@ -520,8 +522,12 @@ def test_fetch_repository_celery_task_runs_end_to_end(
     assert scan.status == ScanStatus.RUNNING
     assert scan.stats is not None
     assert scan.stats["commit_sha"] == GITHUB_SHA
-    assert len(queued) == 1
-    assert queued[0][0] == "analysis.verify_repo"
+    assert [name for name, _, _ in queued] == [
+        "analysis.verify_repo",
+        *["analysis.code_scan"] * 4,
+        "passive.diff",
+        "passive.finalize",
+    ]
     verify_job = db_session.get(Job, queued[0][2])
     assert verify_job is not None
     assert verify_job.stage == "verify"

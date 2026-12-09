@@ -10,7 +10,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
 
-from attacksurf.domain.findings import Confidence, EvidenceKind
+from attacksurf.domain.findings import Confidence, EvidenceKind, Severity
 from attacksurf.domain.references import MAX_STATIC_REFERENCES, StaticReference
 from attacksurf.domain.rules.code import INTERNAL_HOST
 from attacksurf.domain.sandbox import SandboxResult
@@ -124,11 +124,11 @@ class _StrictModel(BaseModel):
 
 class SkippedSampleEntry(_StrictModel):
     path: str = Field(min_length=1, max_length=256)
-    reason: Literal["symlink", "hardlink", "device", "fifo", "unsupported_type"]
+    reason: Literal["symlink", "hardlink", "device", "fifo", "unsupported_type", "gitlink"]
 
 
 class ExtractionPayload(_StrictModel):
-    format: Literal["zip", "tar", "tar.gz", "tar.bz2", "tar.xz"]
+    format: Literal["zip", "tar", "tar.gz", "tar.bz2", "tar.xz", "git_pack"]
     files: int = Field(ge=0)
     total_bytes: int = Field(ge=0)
     skipped: int = Field(ge=0)
@@ -141,26 +141,40 @@ class WrapperFinding(_StrictModel):
     line: int = Field(ge=1)
     preview: str = Field(pattern=PREVIEW_RE.pattern)
     sha256: str = Field(pattern=SHA256_RE.pattern)
-    # Contract v2 (#217): the repository's own `.gitleaksignore` names this result.
+    commit_sha: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
+    # The repository's own `.gitleaksignore` names this result.
     suppressed: bool = False
     suppression_reason: Literal["gitleaksignore"] | None = None
 
 
+HISTORY_CONTRACT_VERSION = 3
+
+
 class SecretsOkPayload(_StrictModel):
-    version: Literal[1, 2]
+    version: Literal[1, 2, 3]
     status: Literal["ok"]
     extraction: ExtractionPayload
+    head_commit: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
     findings: tuple[WrapperFinding, ...] = Field(max_length=MAX_FINDINGS)
     references: tuple[StaticReference, ...] | None = Field(
         default=None, max_length=MAX_STATIC_REFERENCES
     )
-    # v2 only: how many results the repository's own ignore file suppressed, and an oversized
+    # Added in v2: how many results the repository's own ignore file suppressed, and an oversized
     # file was ignored rather than applied.
     suppressed: int = Field(default=0, ge=0)
     ignore_file_ignored: bool = False
 
     @model_validator(mode="after")
     def check_suppression(self) -> Self:
+        if self.version == HISTORY_CONTRACT_VERSION:
+            if self.extraction.format != "git_pack" or self.head_commit is None:
+                raise ValueError("contract v3 requires a fetched pack revision")
+        elif (
+            self.extraction.format == "git_pack"
+            or "head_commit" in self.model_fields_set
+            or any("commit_sha" in item.model_fields_set for item in self.findings)
+        ):
+            raise ValueError("archive contracts have no git history")
         count_fields = {"suppressed", "ignore_file_ignored"}
         finding_fields = {"suppressed", "suppression_reason"}
         if self.version == 1:
@@ -182,7 +196,7 @@ class SecretsOkPayload(_StrictModel):
 
 
 class SecretsFailurePayload(_StrictModel):
-    version: Literal[1, 2]
+    version: Literal[1, 2, 3]
     status: Literal["rejected", "error"]
     reason: str = Field(min_length=1, max_length=64)
 
@@ -252,7 +266,7 @@ class _FindingGroup:
     preview: str
     gitleaks_rules: set[str] = field(default_factory=set)
     # `(path, line) -> (test_path, suppressed_by_the_repository)`
-    occurrences: dict[tuple[str, int], tuple[bool, bool]] = field(default_factory=dict)
+    occurrences: dict[tuple[str, int, str], tuple[bool, bool]] = field(default_factory=dict)
 
 
 def _bounded_extraction_details(
@@ -300,9 +314,12 @@ def parse_secrets_output(
     org_id: UUID,
     target: AssetRef,
     secret_hasher: SecretHasher,
+    expected_commit: str | None = None,
 ) -> ScanOutput:
     """Validate wrapper output, key-hash secrets per org, group occurrences, and cap details."""
     ok = _parse_contract(result)
+    if ok.head_commit != expected_commit:
+        raise ScannerError("Secret analyzer did not scan the authorized revision.")
 
     groups: dict[tuple[str, str], _FindingGroup] = {}
     for item in ok.findings:
@@ -317,7 +334,7 @@ def parse_secrets_output(
             group = _FindingGroup(preview=item.preview)
             groups[key] = group
         group.gitleaks_rules.add(item.rule)
-        occurrence = (item.path, item.line)
+        occurrence = (item.path, item.line, item.commit_sha or "")
         # Several rules or redacted paths can map to the same displayed occurrence. Never let
         # a duplicate that was ignored overwrite a live match at that location.
         _, prior_suppressed = group.occurrences.get(occurrence, (False, True))
@@ -329,14 +346,19 @@ def parse_secrets_output(
     findings: list[RawFinding] = []
     for (catalog_rule, keyed_hash), group in sorted(groups.items()):
         sorted_occ = sorted(group.occurrences.items(), key=lambda pair: pair[0])
+        first_history = next((pair for pair in sorted_occ if pair[0][2]), None)
+        shown = sorted_occ[:MAX_OCCURRENCES]
+        if first_history is not None and not any(key[2] for key, _ in shown):
+            shown[-1] = first_history
         shown_occ: list[JsonValue] = [
             {
                 "path": path,
                 "line": line,
                 "test_path": test_flag,
                 "suppressed": suppressed_flag,
+                **({"commit_sha": commit} if commit else {}),
             }
-            for (path, line), (test_flag, suppressed_flag) in sorted_occ[:MAX_OCCURRENCES]
+            for (path, line, commit), (test_flag, suppressed_flag) in shown
         ]
         gitleaks_rule = sorted(group.gitleaks_rules)[0]
         test_only = all(test_flag for _, (test_flag, _suppressed) in sorted_occ)
@@ -354,6 +376,7 @@ def parse_secrets_output(
                 "occurrences": shown_occ,
                 "occurrences_truncated": len(sorted_occ) > MAX_OCCURRENCES,
                 "test_only": test_only,
+                **({"history_observed": True} if first_history is not None else {}),
                 "source_suppressed": source_suppressed,
                 "suppressed_occurrences": suppressed_occurrences,
             },
@@ -364,6 +387,9 @@ def parse_secrets_output(
                 rule_id=catalog_rule,
                 location=f"secret:{keyed_hash}",
                 confidence=Confidence.HIGH,
+                severity=Severity.HIGH
+                if first_history and all(key[2] for key, _ in sorted_occ)
+                else None,
                 remediation_context=remediation_ctx,
                 evidence=(evidence,),
                 suppressed=source_suppressed,
@@ -378,11 +404,14 @@ def parse_secrets_output(
     observation = AssetObservation(
         asset=target,
         details={
-            "secrets_scan": _bounded_extraction_details(
-                ok.extraction,
-                suppressed=None if ok.version == 1 else ok.suppressed,
-                ignore_file_ignored=ok.ignore_file_ignored,
-            )
+            "secrets_scan": {
+                **_bounded_extraction_details(
+                    ok.extraction,
+                    suppressed=None if ok.version == 1 else ok.suppressed,
+                    ignore_file_ignored=ok.ignore_file_ignored,
+                ),
+                **({"history_scanned": True} if ok.head_commit is not None else {}),
+            }
         },
     )
     return ScanOutput(

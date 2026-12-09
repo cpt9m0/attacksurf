@@ -164,5 +164,6 @@ still enforces the wall time.
 - Production upload jobs stay `queued`. Once #215 consumes them, a job whose artifact was purged
   must fail cleanly.
 - Dev still drops `binary_static` messages, which have no task.
-- Secrets are never checked against provider APIs. History is #216. See
-  [0038](0038-repository-secret-suppression.md) for `.gitleaksignore` and contract v2.
+- Secrets are never checked against provider APIs. See
+  [0038](0038-repository-secret-suppression.md) for `.gitleaksignore` and contract v2 and
+  [0039](0039-fetched-repository-analysis.md) for Git history analysis and contract v3.

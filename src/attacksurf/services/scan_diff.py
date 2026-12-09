@@ -19,7 +19,7 @@ from attacksurf.domain.assets import AssetType
 from attacksurf.domain.events import EventDispatcher, FindingFixed, FindingRegressed
 from attacksurf.domain.findings import ACTIVE_STATUSES, FindingStatus, Severity
 from attacksurf.domain.scans import JobStatus
-from attacksurf.infra.db.models import Asset, Finding, FindingObservation, Job, Scan
+from attacksurf.infra.db.models import Asset, Evidence, Finding, FindingObservation, Job, Scan
 from attacksurf.infra.db.tenancy import scoped
 from attacksurf.services.audit import audit
 from attacksurf.services.scans import TERMINAL, load_job_scan, root_is_active
@@ -117,6 +117,16 @@ def _fix(session: Session, org_id: UUID, scan: Scan, seen: datetime) -> list[tup
         )
         .exists()
     )
+    # A later shallow fetch cannot establish that a previously exposed key was rotated.
+    history_observed = (
+        select(Evidence.id)
+        .where(
+            Evidence.org_id == Finding.org_id,
+            Evidence.finding_id == Finding.id,
+            Evidence.data.contains({"history_observed": True}),
+        )
+        .exists()
+    )
     # Truncated SAST results cannot prove omitted findings were fixed (#94): if the repo cap was
     # reached, skip auto-fixing all `code.sast` findings; if only specific rules hit their per-rule
     # cap, skip auto-fixing those rules.
@@ -141,6 +151,7 @@ def _fix(session: Session, org_id: UUID, scan: Scan, seen: datetime) -> list[tup
             ~_observed_here(scan.id),
             Finding.last_seen <= seen,
             covered,
+            ~((Finding.scanner == "code.secrets") & history_observed),
             *incomplete_coverage,
         )
         .values(status=FindingStatus.FIXED, fixed_at=seen, updated_at=func.now())

@@ -142,6 +142,11 @@ it the forms show "not configured". Repository fetches run on `worker-fetch` (`f
 and store the fetched packfile encrypted; code/binary analysis runs on `worker-analysis` — the
 opt-in `sandbox` profile locally, a regular service in `compose.prod.yaml` ([deployment.md](deployment.md)).
 
+The public Git flow requires an ownership check before analysis. `REPO_HISTORY_DEPTH` sets the
+depth of the forge fetch used by gitleaks. The other code analyzers use the fetched tip tree.
+The gitleaks image pins Git and its signed Debian package snapshot so the production lock can
+be rebuilt from the same inputs.
+
 Auth settings: `ALLOW_SIGNUP` (default `true`; when `false` only the first user can sign up),
 `SESSION_LIFETIME_HOURS` (default 12), `PROXY_COUNT` (trusted proxy hops in front of the app).
 `PROXY_COUNT` counts hops, not components: 0 in dev, 1 behind Caddy, and also 1 behind the

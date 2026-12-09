@@ -25,6 +25,7 @@
     {%- set location_label = location.path ~ ":" ~ location.line if location.line is not none else location.path %}
     {%- if location.href %}<a class="mono" href="{{ location.href }}" rel="noreferrer noopener">{{ location_label }}</a>
     {%- else %}<span class="mono">{{ location_label }}</span>{% endif %}
+    {%- if location.commit_sha %} <span class="muted">Commit <code>{{ location.commit_sha }}</code></span>{% endif %}
     {%- if location.test_path %} <span class="muted">(test or fixture path)</span>{% endif %}
   </li>
   {%- endfor %}

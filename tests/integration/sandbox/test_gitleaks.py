@@ -20,6 +20,7 @@ import pytest
 
 from attacksurf.config import SandboxLauncherSettings, SandboxProxySettings
 from attacksurf.domain.assets import AssetType
+from attacksurf.domain.findings import Severity
 from attacksurf.domain.net import ScannerRuntime
 from attacksurf.domain.scanners import AssetRef, ScanContext
 from attacksurf.infra.crypto import HmacSecretHasher
@@ -31,8 +32,10 @@ from attacksurf.sandbox_launcher.server import make_server as make_launcher
 from attacksurf.sandbox_proxy.policy import SandboxPolicy, load_images
 from attacksurf.sandbox_proxy.server import make_server as make_proxy
 from attacksurf.scanners.code.secrets import CodeSecrets
+from attacksurf.scanners.code.secrets_output import parse_secrets_output
 from tests.archive_fixtures import make_tar, member
 from tests.docker_fakes import serving
+from tests.git_pack_fixtures import secret_history_pack
 from tests.integration.sandbox.conftest import WALL_TIME_SECONDS, docker
 from tests.unit.infra.test_scope_guard import StubDns, StubHttp
 
@@ -233,3 +236,41 @@ def test_gitleaks_clean_tar_with_symlink_reports_skips_and_no_findings(
         "skipped_sample": [{"path": "docs/link", "reason": "symlink"}],
         "suppressed": 0,
     }
+
+
+@pytest.mark.parametrize(
+    ("keep", "merge", "ignore"), [(False, True, False), (True, False, False), (False, False, True)]
+)
+def test_gitleaks_scans_shallow_pack_history(
+    gitleaks_runner: LauncherSandboxRunner,
+    stage_archive: Callable[[bytes], UUID],
+    keep: bool,
+    merge: bool,
+    ignore: bool,
+) -> None:
+    raw_key = "AKIA" + "".join(secrets.choice(_AWS_ALPHABET) for _ in range(16))
+    pack, tip, introduction = secret_history_pack(raw_key, keep=keep, merge=merge, ignore=ignore)
+    result = gitleaks_runner.run("gitleaks", stage_archive(pack))
+    assert result.exit_code == 0, result.stdout
+    assert raw_key.encode() not in result.stdout
+
+    output = parse_secrets_output(
+        result,
+        org_id=uuid4(),
+        target=AssetRef(type=AssetType.REPO, value="github.com/example/project"),
+        secret_hasher=HmacSecretHasher(b"k" * 32),
+        expected_commit=tip,
+    )
+    (finding,) = output.findings
+    assert finding.rule_id == "code.secrets.aws_access_key"
+    assert finding.suppressed is ignore
+    assert finding.severity is (None if keep else Severity.HIGH)
+    occurrences = finding.evidence[0].data["occurrences"]
+    assert isinstance(occurrences, list)
+    assert any(
+        isinstance(item, dict) and item.get("commit_sha") == introduction for item in occurrences
+    )
+    assert any(isinstance(item, dict) and "commit_sha" not in item for item in occurrences) is keep
+    details = output.observations[0].details["secrets_scan"]
+    assert isinstance(details, dict)
+    assert details["history_scanned"] is True

@@ -9,6 +9,8 @@ respective open-source licenses:
   License: Apache-2.0 (bundled in `binary-native` at `/usr/share/licenses/lief/LICENSE`)
 - gitleaks 8.30.1 (https://github.com/gitleaks/gitleaks)
   License: MIT (bundled in `gitleaks` at `/usr/share/licenses/gitleaks/LICENSE`)
+- Git 2.47.3 (https://git-scm.com/)
+  License: GPL-2.0-only (bundled in `gitleaks` as a Debian package, see `/usr/share/doc/git/copyright`)
 - osv-scanner 2.7.1 (https://github.com/google/osv-scanner)
   License: Apache-2.0 (bundled in `osv-scanner` at `/usr/share/licenses/osv-scanner/LICENSE`)
 - Trivy 0.76.2 (https://github.com/aquasecurity/trivy)

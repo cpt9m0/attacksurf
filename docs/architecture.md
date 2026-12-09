@@ -476,6 +476,11 @@ flowchart LR
   Terminal verifier failures also delete the pack and fail the scan. An injectable
   `Authorization` header seam (`AuthorizationProvider`, restricted to `github.com` in
   `ScopeGuard.check_fetch`) prepares #91 without storing credentials.
+  Successful verification releases the exact pack and SHA to the rest of the same Celery chain
+  (`code.secrets`, `code.config`, `code.deps`, `code.sast`, diff and finalize). Each analyzer
+  extracts the tip inside its sandbox. Gitleaks also scans the shallow Git history, returning
+  commit SHAs alongside redacted occurrences. The worker groups tree and history matches
+  under one finding and stores the scan's history coverage (ADR 0039).
   Archives arrive by upload only and are extracted inside the sandbox (`sandbox_tools.extract`).
 
 ## AI layer

@@ -4,6 +4,7 @@ from uuid import UUID
 
 from attacksurf.domain.rules import RULES
 from attacksurf.infra.events import dispatcher
+from attacksurf.infra.queue import CeleryTaskQueue
 from attacksurf.scanners.registry import registry
 from attacksurf.services.binary_scans import run_binary_scan
 from attacksurf.services.code_scans import run_code_scan
@@ -59,5 +60,6 @@ def verify_repo(self: TrackedTask, *, org_id: str, job_id: str) -> None:
             UUID(job_id),
             store=runtime.artifact_store(),
             sandbox=runtime.sandbox_runner(),
+            queue=CeleryTaskQueue(app),
             retry_allowed=self.request.retries < (self.max_retries or 0),
         )

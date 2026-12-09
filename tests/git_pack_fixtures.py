@@ -185,3 +185,24 @@ def real_shallow_pack(work: Path, files: dict[str, str], *, depth: int, commits:
     )
     (pack,) = (clone / "objects" / "pack").glob("*.pack")
     return pack
+
+
+def secret_history_pack(
+    secret: str, *, keep: bool, merge: bool = False, ignore: bool = False
+) -> tuple[bytes, str, str]:
+    """A synthetic credential at the shallow boundary, then kept or removed at HEAD."""
+    builder = PackBuilder()
+    contents = builder.add(BLOB, f'AWS_ACCESS_KEY_ID = "{secret}"\n'.encode())
+    entries = [("100644", "settings.py", contents)]
+    secret_tree = builder.add(TREE, tree_data(entries))
+    introduced = builder.add(COMMIT, commit_data(secret_tree, [b"\x01" * 20]))
+    final_files = list(entries) if keep else []
+    if ignore:
+        fingerprint = f"{introduced.hex()}:settings.py:aws-access-token:1\n"
+        final_files.append(("100644", ".gitleaksignore", builder.add(BLOB, fingerprint.encode())))
+    tip_tree = secret_tree if final_files == entries else builder.add(TREE, tree_data(final_files))
+    parents = [introduced]
+    if merge:
+        parents.append(builder.add(COMMIT, commit_data(tip_tree, [b"\x02" * 20])))
+    tip = builder.add(COMMIT, commit_data(tip_tree, parents))
+    return builder.build(), tip.hex(), introduced.hex()

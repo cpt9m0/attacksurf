@@ -31,6 +31,7 @@ from attacksurf.sandbox_proxy.server import make_server as make_proxy
 from attacksurf.scanners.code.sast import CodeSast
 from attacksurf.scanners.code.sast_output import ALLOWED_SAST_RULES
 from tests.docker_fakes import serving
+from tests.git_pack_fixtures import single_commit_pack
 from tests.integration.sandbox.conftest import WALL_TIME_SECONDS, docker
 from tests.unit.infra.test_scope_guard import StubDns, StubHttp
 
@@ -254,3 +255,12 @@ def test_opengrep_skips_vendored_minified_generated_and_redacts_secrets(
         "generated": 2,
         "large": 0,
     }
+
+
+def test_opengrep_scans_the_extracted_git_tree(
+    opengrep_runner: LauncherSandboxRunner, stage_archive: Callable[[bytes], UUID]
+) -> None:
+    pack = single_commit_pack({"app.py": b"print('hello')\n"})
+    raw_stdout, _ = _run_sast(opengrep_runner, stage_archive(pack))
+    assert json.loads(raw_stdout)["extraction"]["format"] == "git_pack"
+    assert json.loads(raw_stdout)["extraction"]["files"] == 1

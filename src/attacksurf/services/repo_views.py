@@ -169,6 +169,7 @@ class RepoLocation:
     line: int | None
     test_path: bool
     href: str | None  # blob URL at the scanned commit; None for uploads and unknown forges
+    commit_sha: str | None = None
 
 
 @dataclass(frozen=True)
@@ -213,6 +214,7 @@ class RepoScan:
     created_at: datetime
     finished_at: datetime | None
     revision: Revision | None
+    history_scanned: bool = False
 
 
 @dataclass(frozen=True)
@@ -355,7 +357,12 @@ def get_repository(session: Session, org_id: UUID, repo_id: UUID) -> RepoDetail:
         manifest=_manifest(asset.details, _last_finished(scans)),
         running_scan_id=running,
         has_snapshot=has_snapshot,
-        awaiting_pack_analysis=is_fetched,
+        awaiting_pack_analysis=(
+            is_fetched
+            and bool(scans)
+            and scans[0].status is ScanStatus.COMPLETED
+            and not scans[0].history_scanned
+        ),
         rescan_blocked_reason=_rescan_blocked_reason(
             is_active=row.is_active,
             is_fetched=is_fetched,
@@ -518,6 +525,7 @@ def _scan_map(
     scans: dict[UUID, list[RepoScan]] = {}
     for row in rows:
         stats = row.stats if isinstance(row.stats, dict) else {}
+        secrets = stats.get("secrets_scan")
         scans.setdefault(row.root_asset_id, []).append(
             RepoScan(
                 id=row.id,
@@ -525,6 +533,8 @@ def _scan_map(
                 created_at=row.created_at,
                 finished_at=row.finished_at,
                 revision=repo_revision(stats.get("revision")),
+                history_scanned=isinstance(secrets, dict)
+                and secrets.get("history_scanned") is True,
             )
         )
     return {asset_id: tuple(items) for asset_id, items in scans.items()}
@@ -604,8 +614,16 @@ def _groups(
                 suppressed=finding.suppressed,
                 suppression_reason=finding.suppression_reason,
                 locations=tuple(
-                    RepoLocation(path, line, test_path, blob_url(repo_value, revision, path, line))
-                    for path, line, test_path in found[0]
+                    RepoLocation(
+                        path,
+                        line,
+                        test_path,
+                        blob_url(
+                            repo_value, repo_revision(commit) if commit else revision, path, line
+                        ),
+                        commit,
+                    )
+                    for path, line, test_path, commit in found[0]
                 ),
                 locations_total=found[1],
                 locations_truncated=found[2],
@@ -628,10 +646,14 @@ def _groups(
     )
 
 
+type _Occurrence = tuple[str, int | None, bool, str | None]
+type _Occurrences = tuple[tuple[_Occurrence, ...], int, bool]
+
+
 def _locations_by_finding(
     session: Session, org_id: UUID, finding_ids: list[UUID]
-) -> dict[UUID, tuple[tuple[tuple[str, int | None, bool], ...], int, bool]]:
-    """The newest evidence of each finding, reduced to `(path, line, test_path)` occurrences.
+) -> dict[UUID, _Occurrences]:
+    """The newest evidence of each finding, reduced to file locations.
 
     Each scan appends a new evidence row per finding, so the newest one is picked in the database
     (`row_number()` per finding) instead of loading every historical payload and discarding it
@@ -660,13 +682,13 @@ def _locations_by_finding(
     return {finding_id: _occurrences(data) for finding_id, data in rows}
 
 
-def _occurrences(data: Any) -> tuple[tuple[tuple[str, int | None, bool], ...], int, bool]:
-    """`((path, line, test_path), ...)`, the reported total and the scanner's truncation flag."""
+def _occurrences(data: Any) -> _Occurrences:
+    """Return file locations, the reported total and the scanner's truncation flag."""
     if not isinstance(data, dict):
         return (), 0, False
     raw = data.get("occurrences")
     if isinstance(raw, list):
-        parsed: list[tuple[str, int | None, bool]] = []
+        parsed: list[_Occurrence] = []
         for item in raw[:MAX_LOCATIONS]:
             if not isinstance(item, dict):
                 continue
@@ -674,7 +696,12 @@ def _occurrences(data: Any) -> tuple[tuple[tuple[str, int | None, bool], ...], i
             line = item.get("line")
             if path is None or not isinstance(line, int) or isinstance(line, bool) or line < 1:
                 continue
-            parsed.append((path, line, item.get("test_path") is True))
+            raw_commit = item.get("commit_sha")
+            parsed_commit = repo_revision(raw_commit)
+            commit = (
+                parsed_commit.full if parsed_commit and parsed_commit.kind == "commit" else None
+            )
+            parsed.append((path, line, item.get("test_path") is True, commit))
         total = len(raw)
         # The secret scanner caps `occurrences` at 20 per finding and sets this flag; without it
         # the page would present the capped list as complete and `locations_total` as the real
@@ -682,14 +709,14 @@ def _occurrences(data: Any) -> tuple[tuple[tuple[str, int | None, bool], ...], i
         return tuple(parsed), total, data.get("occurrences_truncated") is True
     sources = data.get("sources")
     if isinstance(sources, list):
-        parsed_sources: list[tuple[str, int | None, bool]] = []
+        parsed_sources: list[_Occurrence] = []
         for item in sources[:MAX_LOCATIONS]:
             if not isinstance(item, dict):
                 continue
             path = _text(item.get("path"), MAX_PATH_LENGTH)
             if path is None:
                 continue
-            parsed_sources.append((path, None, False))
+            parsed_sources.append((path, None, False, None))
         return tuple(parsed_sources), len(sources), data.get("sources_truncated") is True
     single, total = _single_occurrence(data)
     return single, total, False
@@ -697,13 +724,13 @@ def _occurrences(data: Any) -> tuple[tuple[tuple[str, int | None, bool], ...], i
 
 def _single_occurrence(
     data: dict[str, Any],
-) -> tuple[tuple[tuple[str, int | None, bool], ...], int]:
+) -> tuple[tuple[_Occurrence, ...], int]:
     """Fallback for a scanner that reports one location per evidence record (`path` + `line`)."""
     path = _text(data.get("path"), MAX_PATH_LENGTH)
     line = data.get("line", data.get("start_line"))
     if path is None or not isinstance(line, int) or isinstance(line, bool) or line < 1:
         return (), 0
-    return ((path, line, data.get("test_path") is True),), 1
+    return ((path, line, data.get("test_path") is True, None),), 1
 
 
 def _manifest(details: Any, scanned_at: datetime | None) -> ManifestSummary | None:
@@ -764,8 +791,7 @@ def _rescan_blocked_reason(*, is_active: bool, is_fetched: bool, has_snapshot: b
     if not is_active:
         return "Archived repositories are not scanned."
     if is_fetched:
-        # Rescanning would queue `analysis.code_scan` over a Git pack, which it cannot read (#216).
-        return "Fetched repositories can't be rescanned yet; upload an archive to analyze a copy."
+        return "Start a new fetch to scan this repository again."
     if not has_snapshot:
         return "No stored snapshot to rescan; upload the archive again."
     return None

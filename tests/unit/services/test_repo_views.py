@@ -139,8 +139,8 @@ def test_occurrences_reads_dependency_manifest_sources_as_path_only_locations() 
     )
 
     assert locations == (
-        ("requirements.txt", None, False),
-        ("services/api/uv.lock", None, False),
+        ("requirements.txt", None, False, None),
+        ("services/api/uv.lock", None, False, None),
     )
     assert total == 2
     assert truncated is True

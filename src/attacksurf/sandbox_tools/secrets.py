@@ -13,6 +13,7 @@ rather than silently disappearing from the report.
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -22,10 +23,12 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from attacksurf.sandbox_tools.extract import ArchiveRejected, Manifest, extract_archive
+from attacksurf.sandbox_tools.extract import ArchiveRejected, Manifest
+from attacksurf.sandbox_tools.git_pack import PackInfo, extract_repository
 from attacksurf.sandbox_tools.references import extract_references
 
 CONTRACT_VERSION = 2
+HISTORY_CONTRACT_VERSION = 3
 MAX_FINDINGS = 1000
 MAX_OUTPUT_BYTES = 1024 * 1024
 MAX_REPORT_BYTES = 16 * 1024 * 1024
@@ -40,6 +43,7 @@ MAX_IGNORE_BYTES = 256 * 1024
 MAX_IGNORE_ENTRIES = 5000
 IGNORE_FILE_NAME = ".gitleaksignore"
 SUPPRESSION_REASON = "gitleaksignore"
+_FULL_COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 _COMMIT_RE = re.compile(r"[0-9a-f]{7,64}")
 _LINE_RE = re.compile(r"[1-9][0-9]{0,18}")
 _MIN_FINGERPRINT_PARTS = 3  # file, rule and line at least
@@ -64,9 +68,9 @@ class _WrapperOutcome(Exception):
         self.status = status
         self.reason = reason
 
-    def to_payload(self) -> tuple[int, dict[str, Any]]:
+    def to_payload(self, version: int) -> tuple[int, dict[str, Any]]:
         return self.exit_code, {
-            "version": CONTRACT_VERSION,
+            "version": version,
             "status": self.status,
             "reason": self.reason,
         }
@@ -128,7 +132,12 @@ def _valid_report_item(item: object) -> bool:
 
 
 def _parse_report(
-    report_path: Path, tree_dir: Path, ignore_entries: frozenset[str]
+    report_path: Path,
+    tree_dir: Path,
+    ignore_entries: frozenset[str],
+    *,
+    history: bool = False,
+    report_bytes: int = MAX_REPORT_BYTES,
 ) -> tuple[list[dict[str, Any]], list[tuple[str, str]], int]:
     """Read and validate gitleaks JSON output; raises `_WrapperOutcome` on cap/format error.
 
@@ -138,7 +147,7 @@ def _parse_report(
     if not report_path.exists():
         return [], [], 0
     size = report_path.stat().st_size
-    if size > MAX_REPORT_BYTES:
+    if size > report_bytes:
         raise _WrapperOutcome(EXIT_REJECTED, "rejected", "output_too_large")
     if size == 0:
         return [], [], 0
@@ -162,10 +171,13 @@ def _parse_report(
         secret = str(item["Secret"])
         preview = redact_preview(secret)
         replacements_by_secret[secret] = preview
-        path = _relative_tree_path(item["File"], tree_dir)
+        commit = item.get("Commit") if history else None
+        if history and (not isinstance(commit, str) or not _FULL_COMMIT_RE.fullmatch(commit)):
+            raise _WrapperOutcome(EXIT_ERROR, "error", "invalid_report")
+        path = item["File"] if history else _relative_tree_path(item["File"], tree_dir)
         line = max(1, int(item["StartLine"]))
         fingerprint = f"{path}:{item['RuleID']}:{line}"
-        suppressed = fingerprint in ignore_entries
+        suppressed = (f"{commit}:{fingerprint}" if history else fingerprint) in ignore_entries
         if suppressed:
             suppressed_count += 1
         findings.append(
@@ -179,17 +191,22 @@ def _parse_report(
                 "suppression_reason": SUPPRESSION_REASON if suppressed else None,
             }
         )
+        if history:
+            findings[-1]["commit_sha"] = commit
 
     replacements = sorted(
         replacements_by_secret.items(), key=lambda pair: len(pair[0]), reverse=True
     )
-    for finding in findings:
-        finding["path"] = redact_path(finding["path"], replacements, MAX_FINDING_PATH_CHARS)
     return findings, replacements, suppressed_count
 
 
-def _normalize_ignore_entry(raw: str) -> str | None:
-    """`<commit>:<file>:<rule>:<line>` (or without the commit) → `<file>:<rule>:<line>`."""
+def _tree_fingerprint(entry: str) -> str:
+    first, _, rest = entry.partition(":")
+    return rest if _COMMIT_RE.fullmatch(first) and rest.count(":") >= 2 else entry  # noqa: PLR2004
+
+
+def _normalize_ignore_entry(raw: str, *, history: bool) -> str | None:
+    """Normalize a fingerprint, retaining its commit for history matching."""
     parts = raw.strip().split(":")
     if len(parts) < _MIN_FINGERPRINT_PARTS:
         return None
@@ -197,15 +214,19 @@ def _normalize_ignore_entry(raw: str) -> str | None:
     if _LINE_RE.fullmatch(line) is None or RULE_RE.fullmatch(rule) is None:
         return None
     path_parts = parts[:-2]
+    commit = None
     if len(path_parts) > 1 and _COMMIT_RE.fullmatch(path_parts[0]) is not None:
-        path_parts = path_parts[1:]  # a git-scan fingerprint carries the commit
+        commit, *path_parts = path_parts
     path = ":".join(path_parts).removeprefix("./")
     if not path or path.startswith(("/", "../")):
         return None
-    return f"{path}:{rule}:{line}"
+    fingerprint = f"{path}:{rule}:{line}"
+    if history and commit is not None:
+        return f"{commit}:{fingerprint}"
+    return fingerprint
 
 
-def read_ignore_entries(tree_dir: Path) -> tuple[frozenset[str], bool]:
+def read_ignore_entries(tree_dir: Path, *, history: bool = False) -> tuple[frozenset[str], bool]:
     """The repository's `.gitleaksignore` fingerprints; `(entries, ignored_file)`.
 
     The file is untrusted upload content, so it is only read when it is a regular file of at most
@@ -227,7 +248,7 @@ def read_ignore_entries(tree_dir: Path) -> tuple[frozenset[str], bool]:
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        normalized = _normalize_ignore_entry(stripped)
+        normalized = _normalize_ignore_entry(stripped, history=history)
         if normalized is not None:
             entries.add(normalized)
         if len(entries) > MAX_IGNORE_ENTRIES:
@@ -260,7 +281,52 @@ def _clean_env(scratch_dir: Path) -> dict[str, str]:
         "PATH": _SAFE_PATH,
         "HOME": scratch,
         "TMPDIR": scratch,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_ATTR_NOSYSTEM": "1",
+        "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_PROTOCOL_FROM_USER": "0",
+        "LC_ALL": "C.UTF-8",
     }
+
+
+def _prepare_git_history(scratch_dir: Path, artifact: Path, info: PackInfo) -> Path:
+    """Index the original pack in a fresh bare repository with service-owned metadata."""
+    repo = scratch_dir / "history.git"
+    pack_dir = repo / "objects" / "pack"
+    pack_dir.mkdir(parents=True)
+    (repo / "refs").mkdir()
+    (repo / "HEAD").write_text(info.head_commit + "\n", encoding="ascii")
+    (repo / "config").write_text(
+        "[core]\nrepositoryFormatVersion = 0\nbare = true\n[protocol]\nallow = never\n",
+        encoding="ascii",
+    )
+    if info.shallow_commits:
+        (repo / "shallow").write_text("\n".join(info.shallow_commits) + "\n", encoding="ascii")
+    pack_path = pack_dir / f"pack-{info.pack_sha}.pack"
+    pack_path.symlink_to(artifact.resolve())
+    _run_tool(
+        ["/usr/bin/git", "-C", str(repo), "index-pack", "--threads=1", str(pack_path)],
+        scratch_dir,
+    )
+    return repo
+
+
+def _run_tool(cmd: list[str], scratch_dir: Path) -> None:
+    try:
+        completed = subprocess.run(  # noqa: S603 (fixed tool invocation, scrubbed env)
+            cmd,
+            cwd=scratch_dir,
+            env=_clean_env(scratch_dir),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    except OSError as exc:
+        raise _WrapperOutcome(EXIT_ERROR, "error", "tool_failed") from exc
+    if completed.returncode != 0:
+        raise _WrapperOutcome(EXIT_ERROR, "error", "tool_failed")
 
 
 def _run_gitleaks(
@@ -271,10 +337,11 @@ def _run_gitleaks(
     gitleaks_bin: Path,
     config_path: Path,
     ignore_path: Path,
+    history: bool = False,
 ) -> None:
     cmd = [
         str(gitleaks_bin),
-        "dir",
+        "git" if history else "dir",
         str(src_dir),
         "--config",
         str(config_path),
@@ -289,18 +356,15 @@ def _run_gitleaks(
         "0",
         "--no-banner",
     ]
-    try:
-        completed = subprocess.run(  # noqa: S603 (fixed gitleaks invocation, scrubbed env)
-            cmd,
-            cwd=str(scratch_dir),
-            env=_clean_env(scratch_dir),
-            capture_output=True,
-            check=False,
+    if history:
+        cmd.extend(
+            (
+                "--log-opts",
+                "--full-history --root --diff-merges=separate --no-ext-diff "
+                "--no-textconv --no-renames --text HEAD --",
+            )
         )
-    except OSError as exc:
-        raise _WrapperOutcome(EXIT_ERROR, "error", "tool_failed") from exc
-    if completed.returncode != 0:
-        raise _WrapperOutcome(EXIT_ERROR, "error", "tool_failed")
+    _run_tool(cmd, scratch_dir)
 
 
 def scan_archive(
@@ -315,21 +379,28 @@ def scan_archive(
     src_dir = scratch_dir / "src"
     tree_dir = src_dir / "tree"
     report_path = scratch_dir / "report.json"
+    history_dir = scratch_dir / "history.git"
+    version = CONTRACT_VERSION
 
     shutil.rmtree(src_dir, ignore_errors=True)
+    shutil.rmtree(history_dir, ignore_errors=True)
     report_path.unlink(missing_ok=True)
 
     try:
         src_dir.mkdir(parents=True, exist_ok=True)
         try:
-            manifest = extract_archive(artifact, tree_dir)
+            manifest, pack = extract_repository(artifact, tree_dir)
         except ArchiveRejected as rejected:
             raise _WrapperOutcome(EXIT_REJECTED, "rejected", rejected.reason) from rejected
-        except OSError as exc:
-            raise _WrapperOutcome(EXIT_ERROR, "error", "io_error") from exc
 
-        # Read before gitleaks runs: the file is part of the extracted tree we are scanning.
-        ignore_entries, ignore_ignored = read_ignore_entries(tree_dir)
+        if pack is not None:
+            version = HISTORY_CONTRACT_VERSION
+        ignore_entries, ignore_ignored = read_ignore_entries(tree_dir, history=pack is not None)
+        tree_ignores = (
+            frozenset(_tree_fingerprint(entry) for entry in ignore_entries)
+            if pack is not None
+            else ignore_entries
+        )
         _run_gitleaks(
             scratch_dir=scratch_dir,
             src_dir=src_dir,
@@ -339,24 +410,51 @@ def scan_archive(
             ignore_path=ignore_path,
         )
         findings, replacements, suppressed_count = _parse_report(
-            report_path, tree_dir, ignore_entries
+            report_path, tree_dir, tree_ignores
         )
-        try:
-            refs = extract_references(
-                tree_dir,
-                (entry.path for entry in manifest.files),
-                secrets=(secret for secret, _ in replacements),
+        if pack is not None:
+            remaining = MAX_REPORT_BYTES - (
+                report_path.stat().st_size if report_path.exists() else 0
             )
-        except OSError as exc:
-            raise _WrapperOutcome(EXIT_ERROR, "error", "io_error") from exc
+            report_path.unlink(missing_ok=True)
+            _run_gitleaks(
+                scratch_dir=scratch_dir,
+                src_dir=_prepare_git_history(scratch_dir, artifact, pack),
+                report_path=report_path,
+                gitleaks_bin=gitleaks_bin,
+                config_path=config_path,
+                ignore_path=ignore_path,
+                history=True,
+            )
+            historical, historical_replacements, historical_count = _parse_report(
+                report_path, tree_dir, ignore_entries, history=True, report_bytes=remaining
+            )
+            findings.extend(historical)
+            suppressed_count += historical_count
+            replacements = sorted(
+                dict(replacements + historical_replacements).items(),
+                key=lambda pair: len(pair[0]),
+                reverse=True,
+            )
+        if len(findings) > MAX_FINDINGS:
+            raise _WrapperOutcome(EXIT_REJECTED, "rejected", "too_many_findings")
+        for finding in findings:
+            finding["path"] = redact_path(finding["path"], replacements, MAX_FINDING_PATH_CHARS)
+        refs = extract_references(
+            tree_dir,
+            (entry.path for entry in manifest.files),
+            secrets=(secret for secret, _ in replacements),
+        )
         payload: dict[str, Any] = {
-            "version": CONTRACT_VERSION,
+            "version": version,
             "status": "ok",
             "extraction": _extraction_summary(manifest, replacements),
             "findings": findings,
             "suppressed": suppressed_count,
             "references": [asdict(ref) for ref in refs],
         }
+        if pack is not None:
+            payload["head_commit"] = pack.head_commit
         if ignore_ignored:
             payload["ignore_file_ignored"] = True
         encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -364,9 +462,12 @@ def scan_archive(
             raise _WrapperOutcome(EXIT_REJECTED, "rejected", "output_too_large")
         return EXIT_OK, payload
     except _WrapperOutcome as outcome:
-        return outcome.to_payload()
+        return outcome.to_payload(version)
+    except OSError:
+        return _WrapperOutcome(EXIT_ERROR, "error", "io_error").to_payload(version)
     finally:
         shutil.rmtree(src_dir, ignore_errors=True)
+        shutil.rmtree(history_dir, ignore_errors=True)
         report_path.unlink(missing_ok=True)
 
 

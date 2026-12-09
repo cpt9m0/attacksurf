@@ -11,6 +11,7 @@ a fixed reason code, because a partial reading would look like "the file is abse
 
 import hashlib
 import mmap
+import shutil
 import zlib
 from collections import OrderedDict
 from collections.abc import Iterator
@@ -18,7 +19,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from attacksurf.sandbox_tools.extract import ArchiveRejected, Caps
+from attacksurf.sandbox_tools.extract import (
+    ArchiveRejected,
+    Caps,
+    Manifest,
+    TreeWriter,
+    detect_format,
+    extract_archive,
+)
 
 MAX_DELTA_DEPTH = 50
 # Commits, trees and tags are kept so the commit graph can be read; blobs never are.
@@ -311,6 +319,45 @@ class Pack:
         )
         return PackInfo(head, len(commits), tuple(shallow), self.pack_sha)
 
+    def extract(self, dest: Path, info: PackInfo) -> Manifest:
+        """Materialize the tip without checkout filters, gitlinks or symlinks."""
+        dest.mkdir(mode=0o700)
+        try:
+            writer = TreeWriter(dest, self._caps, len(self._buf))
+            root, _ = _parse_commit(self._head_data(info.head_commit))
+            self._extract_tree(bytes.fromhex(root), "", writer)
+            return Manifest(
+                "git_pack", tuple(writer.files), tuple(writer.skipped), writer.total_bytes
+            )
+        except BaseException:
+            shutil.rmtree(dest, ignore_errors=True)
+            raise
+
+    def _extract_tree(self, sha: bytes, prefix: str, writer: TreeWriter) -> None:
+        seen: set[str] = set()
+        for mode, raw_name, child in _tree_entries(self._by_sha(sha, _TREE)):
+            try:
+                name = raw_name.decode("utf-8")
+            except UnicodeDecodeError:
+                raise ArchiveRejected("invalid_name") from None
+            if "/" in name or name.lower() in {"", ".", "..", ".git"}:
+                raise ArchiveRejected("unsafe_path")
+            if name in seen:
+                raise ArchiveRejected("duplicate_path")
+            seen.add(name)
+            path = prefix + name
+            if mode == b"40000":
+                writer.add_dir(path)
+                self._extract_tree(child, path + "/", writer)
+            elif mode in _REGULAR_MODES:
+                writer.add_file(path, (self._by_sha(child, _BLOB),))
+            elif mode == b"120000":
+                writer.skip(path, "symlink")
+            elif mode == b"160000":
+                writer.skip(path, "gitlink")
+            else:
+                raise _corrupt()
+
     def read_root_file(self, name: str, *, max_bytes: int) -> tuple[PackInfo, RootFile]:
         """`name` in the head commit's root tree, if it is a regular file (never a link)."""
         info = self.info()
@@ -435,3 +482,17 @@ def _apply_delta(base: bytes, delta: bytes, max_result: int) -> bytes:
 def open_pack(path: Path, caps: Caps | None = None) -> Pack:
     """Index the pack at `path`, or raise `ArchiveRejected` and leave nothing open."""
     return Pack(path, caps or Caps())
+
+
+def extract_repository(
+    artifact: Path, dest: Path, caps: Caps | None = None
+) -> tuple[Manifest, PackInfo | None]:
+    """Extract an uploaded archive or the single tip of a fetched pack."""
+    with artifact.open("rb") as source:
+        head = source.read(512)
+    # Archive magic takes precedence, including TAR uploads with arbitrary leading bytes.
+    if not head.startswith(b"PACK") or detect_format(head) is not None:
+        return extract_archive(artifact, dest, caps), None
+    with open_pack(artifact, caps) as pack:
+        info = pack.info()
+        return pack.extract(dest, info), info

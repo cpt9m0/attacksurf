@@ -174,6 +174,7 @@ def enqueue_analysis_workflow(
     org_id: UUID,
     scan_id: UUID,
     asset_id: UUID,
+    before: tuple[JobTask, ...] = (),
 ) -> None:
     """Record the ordered analysis jobs, commit them with the scan, then publish the chain."""
     if not callable(getattr(queue, "enqueue_workflow", None)):
@@ -202,6 +203,7 @@ def enqueue_analysis_workflow(
         cast(PipelineQueue, queue),
         (),
         (
+            *before,
             *analysis_tasks,
             JobTask("passive.diff", org_id, diff_job.id),
             JobTask("passive.finalize", org_id, finalize_job.id),

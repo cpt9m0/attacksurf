@@ -222,9 +222,8 @@ def is_fetched_repository(details: Mapping[str, object] | None) -> bool:
     """Whether a repo asset's stored snapshot is a fetched Git pack, not an uploaded archive.
 
     Only a successful `fetch.repository` records `details["repo"]["commit_sha"]`; an upload
-    records `details["upload"]` and never a commit. The archive analyzer reads ZIP/TAR only and
-    rejects a pack (`unknown_format`), so such a snapshot cannot go through `analysis.code_scan`
-    until git-pack analysis lands (#216).
+    records `details["upload"]`. A fetched snapshot is analyzed through the verified fetch
+    workflow.
     """
     repo = details.get("repo") if isinstance(details, Mapping) else None
     if not isinstance(repo, Mapping):

@@ -153,7 +153,7 @@ def _safe_parts(name: str, max_depth: int) -> tuple[str, ...]:
     return parts
 
 
-class _Tree:
+class TreeWriter:
     """Writes entries under `root` and keeps the counts. Files are 0600, directories 0700."""
 
     def __init__(self, root: Path, caps: Caps, archive_bytes: int) -> None:
@@ -295,7 +295,7 @@ def _zip_chunks(source: BinaryIO, info: zipfile.ZipInfo, offset: int) -> Iterato
         raise ArchiveRejected("corrupt_archive")
 
 
-def _extract_zip(source: BinaryIO, tree: _Tree) -> None:
+def _extract_zip(source: BinaryIO, tree: TreeWriter) -> None:
     with zipfile.ZipFile(source) as archive:
         for info in archive.infolist():
             name = info.orig_filename  # `filename` is already cut at a NUL
@@ -330,7 +330,7 @@ class _Tail:
     Counting here covers what tarfile reads and drops itself: skipped members, extension headers.
     """
 
-    def __init__(self, raw: _Reader, tree: _Tree) -> None:
+    def __init__(self, raw: _Reader, tree: TreeWriter) -> None:
         self._raw = raw
         self._tree = tree
         self._pos = 0
@@ -364,7 +364,7 @@ def _tar_chunks(reader: IO[bytes] | None, size: int) -> Iterator[bytes]:
         raise ArchiveRejected("corrupt_archive")
 
 
-def _extract_tar(source: BinaryIO, kind: str, tree: _Tree) -> None:
+def _extract_tar(source: BinaryIO, kind: str, tree: TreeWriter) -> None:
     tail = _Tail(_DECOMPRESSORS[kind](source) if kind in _DECOMPRESSORS else source, tree)
     # "r|" is a forward-only stream of an uncompressed tar: tarfile parses headers, nothing more.
     with tarfile.open(fileobj=cast(IO[bytes], tail), mode="r|", tarinfo=_NoSparse) as archive:
@@ -394,7 +394,7 @@ def extract_archive(archive: Path, dest: Path, caps: Caps | None = None) -> Mani
         with open(archive, "rb") as source:
             kind = detect_format(source.read(_TAR_BLOCK))
             source.seek(0)
-            tree = _Tree(dest, caps or Caps(), os.fstat(source.fileno()).st_size)
+            tree = TreeWriter(dest, caps or Caps(), os.fstat(source.fileno()).st_size)
             if kind is None:
                 raise ArchiveRejected("unknown_format")
             try:

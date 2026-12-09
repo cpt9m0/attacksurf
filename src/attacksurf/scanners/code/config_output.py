@@ -77,11 +77,11 @@ class _StrictModel(BaseModel):
 
 class SkippedSampleEntry(_StrictModel):
     path: str = Field(min_length=1, max_length=256)
-    reason: Literal["symlink", "hardlink", "device", "fifo", "unsupported_type"]
+    reason: Literal["symlink", "hardlink", "device", "fifo", "unsupported_type", "gitlink"]
 
 
 class ExtractionPayload(_StrictModel):
-    format: Literal["zip", "tar", "tar.gz", "tar.bz2", "tar.xz"]
+    format: Literal["zip", "tar", "tar.gz", "tar.bz2", "tar.xz", "git_pack"]
     files: int = Field(ge=0)
     total_bytes: int = Field(ge=0)
     skipped: int = Field(ge=0)

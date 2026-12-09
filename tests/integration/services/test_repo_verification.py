@@ -50,6 +50,14 @@ from tests.fakes import FakeQueue
 from tests.git_pack_fixtures import single_commit_pack_and_head
 
 
+def _verify_job_id(queue: FakeQueue) -> UUID:
+    header, tail, _failure, committed = queue.workflows[-1]
+    assert not header
+    assert committed
+    assert tail[0].task_name == "analysis.verify_repo"
+    return tail[0].job_id
+
+
 class _PackFetcher:
     def __init__(
         self,
@@ -204,9 +212,7 @@ def test_unverified_public_repo_skips_analysis_deletes_artifact_and_hides_token(
 
     scan = db_session.get_one(Scan, added.scan_id)
     assert scan.status == ScanStatus.RUNNING
-    verify_tasks = [item for item in queue.sent if item[0] == "analysis.verify_repo"]
-    assert len(verify_tasks) == 1
-    verify_job_id = verify_tasks[0][2]
+    verify_job_id = _verify_job_id(queue)
 
     sandbox = _StagingSandboxRunner(staging_root)
     status = repo_verification.run_repo_verification(
@@ -215,6 +221,7 @@ def test_unverified_public_repo_skips_analysis_deletes_artifact_and_hides_token(
         verify_job_id,
         store=store,
         sandbox=sandbox,
+        queue=queue,
         retry_allowed=False,
     )
 
@@ -284,7 +291,7 @@ def test_verified_public_repo_sets_verified_and_removing_file_revokes_immediatel
         queue=queue,
     )
     assert record is not None
-    verify_job_id = [item for item in queue.sent if item[0] == "analysis.verify_repo"][-1][2]
+    verify_job_id = _verify_job_id(queue)
     sandbox = _StagingSandboxRunner(staging_root)
 
     status = repo_verification.run_repo_verification(
@@ -293,10 +300,41 @@ def test_verified_public_repo_sets_verified_and_removing_file_revokes_immediatel
         verify_job_id,
         store=store,
         sandbox=sandbox,
+        queue=queue,
         retry_allowed=False,
     )
 
     assert status == VerificationStatus.VERIFIED
+    scan = db_session.get_one(Scan, added.scan_id)
+    assert scan.status is ScanStatus.RUNNING
+    assert scan.stats["repo_analysis"] == {
+        "artifact_id": str(record.artifact_id),
+        "commit_sha": commit_sha,
+    }
+    _, tail, _, _ = queue.workflows[-1]
+    assert [task.task_name for task in tail] == [
+        "analysis.verify_repo",
+        *["analysis.code_scan"] * 4,
+        "passive.diff",
+        "passive.finalize",
+    ]
+    assert (
+        tuple(db_session.get_one(Job, t.job_id).scanner for t in tail[1:-2]) == repos.CODE_SCANNERS
+    )
+    assert (
+        repo_verification.run_repo_verification(
+            db_session,
+            org.id,
+            verify_job_id,
+            store=store,
+            sandbox=sandbox,
+            queue=queue,
+            retry_allowed=False,
+        )
+        is None
+    )
+    assert len(queue.workflows) == 1
+    assert sandbox.calls == [("repo-verify", record.artifact_id)]
     db_session.refresh(verification)
     assert verification.status == VerificationStatus.VERIFIED
     assert verification.verified_at is not None
@@ -332,13 +370,14 @@ def test_verified_public_repo_sets_verified_and_removing_file_revokes_immediatel
         queue=queue,
     )
     assert record_2 is not None
-    verify_job_2 = [item for item in queue.sent if item[0] == "analysis.verify_repo"][-1][2]
+    verify_job_2 = _verify_job_id(queue)
     status_2 = repo_verification.run_repo_verification(
         db_session,
         org.id,
         verify_job_2,
         store=store,
         sandbox=sandbox,
+        queue=queue,
         retry_allowed=False,
     )
 
@@ -388,13 +427,14 @@ def test_non_default_branch_proof_is_refused(db_session: Session, tmp_path: Path
         retry_allowed=False,
         queue=queue,
     )
-    verify_job_id = [item for item in queue.sent if item[0] == "analysis.verify_repo"][-1][2]
+    verify_job_id = _verify_job_id(queue)
     status = repo_verification.run_repo_verification(
         db_session,
         org.id,
         verify_job_id,
         store=store,
         sandbox=_StagingSandboxRunner(staging_root),
+        queue=queue,
         retry_allowed=False,
     )
 
@@ -444,9 +484,10 @@ def test_non_default_branch_preserves_existing_proof(db_session: Session, tmp_pa
     repo_verification.run_repo_verification(
         db_session,
         org.id,
-        queue.sent[-1][2],
+        _verify_job_id(queue),
         store=store,
         sandbox=_StagingSandboxRunner(staging_root),
+        queue=queue,
         retry_allowed=False,
     )
 
@@ -488,7 +529,7 @@ def test_failed_scan_verification_deletes_artifact(
         queue=queue,
     )
     assert record is not None
-    verify_job_id = queue.sent[-1][2]
+    verify_job_id = _verify_job_id(queue)
 
     result = repo_verification.run_repo_verification(
         db_session,
@@ -496,6 +537,7 @@ def test_failed_scan_verification_deletes_artifact(
         verify_job_id,
         store=store,
         sandbox=_StagingSandboxRunner(staging_root),
+        queue=queue,
         retry_allowed=False,
     )
 
@@ -551,6 +593,7 @@ def test_standalone_verify_now_fetches_depth_1_and_cleans_temporary_artifact(
         verify_job_id,
         store=store,
         sandbox=_StagingSandboxRunner(staging_root),
+        queue=queue,
         retry_allowed=False,
     )
 
@@ -603,7 +646,13 @@ def test_overlapping_standalone_checks_use_their_own_fetched_artifacts(
     for verify_job_id, _artifact_id in checks:
         assert (
             repo_verification.run_repo_verification(
-                db_session, org.id, verify_job_id, store=store, sandbox=sandbox, retry_allowed=False
+                db_session,
+                org.id,
+                verify_job_id,
+                store=store,
+                sandbox=sandbox,
+                queue=queue,
+                retry_allowed=False,
             )
             is VerificationStatus.VERIFIED
         )
@@ -662,21 +711,36 @@ def test_older_repo_check_cannot_overwrite_newer_proof(
             queue=queue,
         )
         assert outcome is not None
-        checks[fetch_job] = queue.sent[-1][2], outcome.artifact_id
+        checks[fetch_job] = (
+            _verify_job_id(queue) if fetch_job == added.job_id else queue.sent[-1][2],
+            outcome.artifact_id,
+        )
 
     sandbox = _StagingSandboxRunner(staging_root)
     expected = VerificationStatus.VERIFIED if newest_has_proof else VerificationStatus.REVOKED
     newer_job, _ = checks[newer_fetch_job]
     assert (
         repo_verification.run_repo_verification(
-            db_session, org.id, newer_job, store=store, sandbox=sandbox, retry_allowed=False
+            db_session,
+            org.id,
+            newer_job,
+            store=store,
+            sandbox=sandbox,
+            queue=queue,
+            retry_allowed=False,
         )
         is expected
     )
     newer_checked_at, newer_expiry = proof.last_checked_at, proof.expires_at
     older_job, older_artifact = checks[added.job_id]
     repo_verification.run_repo_verification(
-        db_session, org.id, older_job, store=store, sandbox=sandbox, retry_allowed=False
+        db_session,
+        org.id,
+        older_job,
+        store=store,
+        sandbox=sandbox,
+        queue=queue,
+        retry_allowed=False,
     )
 
     db_session.refresh(proof)
@@ -836,6 +900,7 @@ def test_verification_and_verify_worker_enforce_tenant_isolation(
         job_b.id,
         store=store,
         sandbox=_StagingSandboxRunner(staging_root),
+        queue=FakeQueue(db_session),
         retry_allowed=False,
     )
     assert result is None

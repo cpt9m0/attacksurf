@@ -127,6 +127,7 @@ class ScanDetail:
     jobs_truncated: bool = False
     secrets_suppressed: int | None = None
     secrets_ignore_file_ignored: bool = False
+    repo_history_depth: int | None = None
 
 
 def list_scans(session: Session, org_id: UUID, flt: ScanFilter, page: int = 1) -> ScanPage:
@@ -264,6 +265,8 @@ def get_scan_detail(session: Session, org_id: UUID, scan_id: UUID) -> ScanDetail
     )
     secrets_scan = (scan.stats or {}).get("secrets_scan")
     suppressed = secrets_scan.get("suppressed") if isinstance(secrets_scan, dict) else None
+    depth = (scan.stats or {}).get("history_depth")
+    history_scanned = isinstance(secrets_scan, dict) and secrets_scan.get("history_scanned") is True
     return ScanDetail(
         scan=_scan_row(scan, root_value or "", finished, jobs_total),
         jobs=jobs,
@@ -273,6 +276,7 @@ def get_scan_detail(session: Session, org_id: UUID, scan_id: UUID) -> ScanDetail
         can_cancel=scan.status not in TERMINAL,
         diff=parse_diff(scan.stats),
         jobs_truncated=jobs_truncated,
+        repo_history_depth=depth if history_scanned and type(depth) is int and depth > 0 else None,
         secrets_suppressed=suppressed if type(suppressed) is int and suppressed >= 0 else None,
         secrets_ignore_file_ignored=(
             isinstance(secrets_scan, dict) and secrets_scan.get("ignore_file_ignored") is True

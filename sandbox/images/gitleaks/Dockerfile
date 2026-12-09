@@ -1,17 +1,30 @@
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
-# Sandbox analyzer for hardcoded secrets using gitleaks (ADR 0016, ADR 0018, ADR 0035, #212).
+# Sandbox analyzer for hardcoded secrets in repository trees and fetched history (ADR 0018, #216).
 # Same digest-pinned base as the root Dockerfile; Dependabot watches both.
 
 FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 LABEL org.opencontainers.image.title="attacksurf gitleaks analyzer" \
-      org.opencontainers.image.description="Networkless gitleaks secret scanner for uploaded codebases."
+      org.opencontainers.image.description="Networkless gitleaks secret scanner for repository trees and fetched history."
 
 ARG TARGETARCH
 ARG GITLEAKS_VERSION=8.30.1
+ARG GIT_VERSION=1:2.47.3-0+deb13u1
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     TMPDIR=/scratch
+
+# Date the signed package indexes as well as the Git package for stable image digests.
+ARG DEBIAN_SNAPSHOT=20261209T000000Z
+RUN sed -e "s|http://deb.debian.org/debian|https://snapshot.debian.org/archive/debian|" \
+        -e "s|URIs: \(.*\)$|URIs: \1/${DEBIAN_SNAPSHOT}/|" \
+        /etc/apt/sources.list.d/debian.sources > /tmp/git.sources && \
+    apt-get -o Dir::Etc::sourcelist=/tmp/git.sources -o Dir::Etc::sourceparts=- \
+        -o Acquire::Check-Valid-Until=false update && \
+    apt-get -o Dir::Etc::sourcelist=/tmp/git.sources -o Dir::Etc::sourceparts=- \
+        install -y --no-install-recommends "git=${GIT_VERSION}" && \
+    rm -rf /tmp/git.sources /var/lib/apt/lists/* /var/log/apt/* /var/log/dpkg.log \
+        /var/cache/ldconfig/aux-cache
 
 RUN python -c "\
 import hashlib, pathlib, tarfile, urllib.request; \

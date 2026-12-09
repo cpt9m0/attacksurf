@@ -82,6 +82,13 @@ Repository `.gitleaksignore` is untrusted input (#217, ADR 0038). It never confi
 the sandbox labels matches after detection, including them in the redacted output with a fixed
 reason and a count. An over-limit ignore file is not applied and the scan view warns about it.
 
+A fetched pack enters the code analysis workflow only for the authorized artifact and commit.
+The tree writer refuses Git administrative paths, applies extraction caps and skips symbolic
+links and gitlinks. The gitleaks image uses a bare repository assembled in scratch space
+with service-owned configuration and network disabled. Historical evidence includes commit SHAs
+and the same redacted data as tree findings. A clean shallow scan does not prove a previously
+exposed credential was rotated (ADR 0039).
+
 Scanners never touch the network directly. Every run passes `ScopeGuard` first
 (`infra/scope_guard.py`, ADR 0013): the target is validated, ownership is required for active
 checks, and the plugin receives only DNS/HTTP adapters bounded by its frozen `ScannerGrant`

@@ -398,7 +398,7 @@ def test_rescan_refuses_a_repository_fetched_as_a_git_pack(db_session: Session) 
     }
     db_session.commit()
 
-    with pytest.raises(ScanError, match="Fetched repositories can't be rescanned yet"):
+    with pytest.raises(ScanError, match="Start a new fetch to scan this repository again"):
         _rescan(db_session, org_id, upload.asset_id)
 
     scans = db_session.scalars(select(Scan).where(Scan.root_asset_id == upload.asset_id)).all()

@@ -772,7 +772,7 @@ def patch_populated_ui(  # noqa: PLR0915
         for f in finding_rows
     )
 
-    # A fetched pack cannot be analyzed yet (#216): no findings exist and the page must say so
+    # A legacy fetch completed before Git-pack analysis, so its empty results need an explanation
     # rather than claim a clean scan.
     repo_categories = (
         (
@@ -899,9 +899,7 @@ def patch_populated_ui(  # noqa: PLR0915
         has_snapshot=True,
         awaiting_pack_analysis=fetched_pack,
         rescan_blocked_reason=(
-            "Fetched repositories can't be rescanned yet; upload an archive to analyze a copy."
-            if fetched_pack
-            else None
+            "Start a new fetch to scan this repository again." if fetched_pack else None
         ),
         findings_truncated=False,
     )
