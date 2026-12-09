@@ -194,7 +194,7 @@ def make_guard(
     scope = ScopeGuard(
         dns=dns or StubDns(),
         http=http,
-        ownership=UnverifiedOwnership(),
+        ownership=EverythingVerified() if verified else UnverifiedOwnership(),
         active_scans_enabled=active_scans_enabled,
         rate_limiter=rate_limiter,  # type: ignore[arg-type]
         user_agent=user_agent,
@@ -372,6 +372,30 @@ def test_repo_asset_allowed_for_network_isolated_analysis_scanner() -> None:
         context(), target("upload/app.zip", AssetType.REPO), repo_scanner
     )
     assert runtime.secret_hasher is hasher
+
+
+def test_remote_repo_requires_verified_ownership_for_analysis() -> None:
+    repo_scanner = scanner(
+        asset_types=frozenset({AssetType.REPO}),
+        queue="analysis",
+        grant=ScannerGrant(sandbox_analyzers=frozenset({"gitleaks"})),
+    )
+    remote = target("github.com/acme/app", AssetType.REPO)
+
+    with pytest.raises(ScopeError, match="ownership must be verified"):
+        make_guard(verified=False)[0].check(context(), remote, repo_scanner)
+
+    # Verified remote repos pass even when active network scans are disabled.
+    runtime = make_guard(verified=True, active_scans_enabled=False)[0].check(
+        context(), remote, repo_scanner
+    )
+    assert runtime is not None
+
+    # Uploaded archives remain implicitly owned even when active scans are disabled.
+    upload_runtime = make_guard(verified=False, active_scans_enabled=False)[0].check(
+        context(), target("upload/app.zip", AssetType.REPO), repo_scanner
+    )
+    assert upload_runtime is not None
 
 
 @pytest.mark.parametrize(

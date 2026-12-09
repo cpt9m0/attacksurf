@@ -345,7 +345,14 @@ def test_production_sandbox_starts_hardened_without_app_secrets(production: dict
 
 def test_production_lock_allows_only_real_analyzers_by_registry_digest() -> None:
     images = json.loads((ROOT / "sandbox-images.lock").read_text())
-    assert set(images) == {"binary-native", "gitleaks", "opengrep", "osv-scanner", "trivy"}
+    assert set(images) == {
+        "binary-native",
+        "gitleaks",
+        "opengrep",
+        "osv-scanner",
+        "repo-verify",
+        "trivy",
+    }
     for analyzer, image in images.items():
         assert re.fullmatch(
             rf"ghcr\.io/cpt9m0/attacksurf-sandbox-{analyzer}@sha256:[0-9a-f]{{64}}", image

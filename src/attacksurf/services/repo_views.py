@@ -31,6 +31,7 @@ from attacksurf.domain.scans import ScanStatus
 from attacksurf.domain.verification import OwnershipState, ownership_state
 from attacksurf.infra.db.models import Artifact, Asset, Evidence, Finding, Scan, Verification
 from attacksurf.infra.db.tenancy import scoped
+from attacksurf.services.github_app import is_repo_verified_by_installation
 
 PAGE_SIZE = 25
 MAX_FINDINGS = 200
@@ -226,6 +227,7 @@ class RepoDetail:
     awaiting_pack_analysis: bool  # a fetched Git pack: the scan completed, but no analysis ran
     rescan_blocked_reason: str | None
     findings_truncated: bool  # `MAX_FINDINGS` hid part of the list; counts still cover all
+    verified_by_installation: bool = False
 
 
 def repo_source(value: str) -> RepoSource:
@@ -336,6 +338,7 @@ def get_repository(session: Session, org_id: UUID, repo_id: UUID) -> RepoDetail:
     )
     has_snapshot = context.has_snapshot
     is_fetched = is_fetched_repository(asset.details)
+    verified_by_installation = is_repo_verified_by_installation(session, org_id, asset.id)
     groups, truncated = _groups(
         session,
         org_id,
@@ -359,6 +362,7 @@ def get_repository(session: Session, org_id: UUID, repo_id: UUID) -> RepoDetail:
             has_snapshot=has_snapshot,
         ),
         findings_truncated=truncated,
+        verified_by_installation=verified_by_installation,
     )
 
 

@@ -134,6 +134,17 @@ CATALOG: tuple[AnalyzerSpec, ...] = (
         ),
         wall_time_seconds=180,
     ),
+    AnalyzerSpec(
+        name="repo-verify",
+        command=(
+            "/usr/local/bin/python",
+            "-I",
+            "-m",
+            "attacksurf.sandbox_tools.verify_repo",
+            "/input/artifact",
+        ),
+        wall_time_seconds=60,
+    ),
 )
 
 # Test-only analyzers for the sandbox runtime tests (ADR 0016): one harmless image, one fixed

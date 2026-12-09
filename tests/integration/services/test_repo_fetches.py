@@ -497,6 +497,17 @@ def test_fetch_repository_celery_task_runs_end_to_end(
     monkeypatch.setattr(runtime, "repo_fetcher", DulwichGitFetcher)
     monkeypatch.setattr(runtime, "artifact_store", lambda: store)
     monkeypatch.setattr(runtime, "artifact_policy", _policy)
+    queued: list[tuple[str, UUID, UUID]] = []
+
+    class _StubQueue:
+        def __init__(self, _celery_app: object) -> None:
+            pass
+
+        def enqueue(self, task_name: str, *, org_id: UUID, job_id: UUID) -> str:
+            queued.append((task_name, org_id, job_id))
+            return "stub-task-id"
+
+    monkeypatch.setattr(fetch_task, "CeleryTaskQueue", _StubQueue)
 
     result = fetch_task.repository.apply(
         kwargs={"org_id": str(org.id), "job_id": str(added.job_id)}
@@ -506,6 +517,12 @@ def test_fetch_repository_celery_task_runs_end_to_end(
     db_session.expire_all()
     scan = db_session.get(Scan, added.scan_id)
     assert scan is not None
-    assert scan.status == ScanStatus.COMPLETED
+    assert scan.status == ScanStatus.RUNNING
     assert scan.stats is not None
     assert scan.stats["commit_sha"] == GITHUB_SHA
+    assert len(queued) == 1
+    assert queued[0][0] == "analysis.verify_repo"
+    verify_job = db_session.get(Job, queued[0][2])
+    assert verify_job is not None
+    assert verify_job.stage == "verify"
+    assert verify_job.status == JobStatus.QUEUED

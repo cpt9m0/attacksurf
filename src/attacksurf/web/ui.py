@@ -415,6 +415,9 @@ def verify_asset(asset_id: UUID) -> BaseResponse:
     if is_htmx_request():
         # Only the card changes: re-render it in place instead of reloading the page.
         return _ownership_card(asset_id)
+    asset = asset_views.get_asset(session, _org_id(), asset_id)
+    if asset.type is AssetType.REPO:
+        return redirect(url_for("ui.repository_detail", repo_id=asset_id), 303)
     return redirect(url_for("ui.asset_detail", asset_id=asset_id), 303)
 
 
@@ -443,7 +446,12 @@ def repository_detail(repo_id: UUID) -> Response:
         detail = repo_views.get_repository(get_session(), _org_id(), repo_id)
     except AssetNotFound:
         abort(404)
-    return render_page("pages/repository_detail.html", detail=detail, repo=detail.repo)
+    return render_page(
+        "pages/repository_detail.html",
+        detail=detail,
+        repo=detail.repo,
+        **_ownership_context(repo_id),
+    )
 
 
 @bp.post("/repositories/<uuid:repo_id>/rescan")
@@ -1086,6 +1094,7 @@ def _ownership_context(asset_id: UUID) -> dict[str, Any]:
     return {
         "view_id": asset.id,  # the asset being viewed: polls re-render this, not the root
         "proof_root_value": root.value,
+        "proof_asset_type": root.type.value,
         "ownership": verifications.read_verification(session, _org_id(), root.id),
         "checking": check.state
         in (verifications.CheckState.QUEUED, verifications.CheckState.RUNNING),

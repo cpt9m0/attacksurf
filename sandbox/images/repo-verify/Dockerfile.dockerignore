@@ -1,0 +1,6 @@
+*
+!sandbox/images/repo-verify/
+!sandbox/images/repo-verify/**
+!src/attacksurf/sandbox_tools/
+!src/attacksurf/sandbox_tools/**
+**/__pycache__
