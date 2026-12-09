@@ -27,6 +27,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
 ### Fixed
 - Standalone repository verification jobs use their own fetched packs. Terminal verifier failures
   discard the scan's pack, and non-default refs preserve the stored default-branch proof.
+- Older repository proof checks cannot undo a newer revocation or renewal, even when fetches
+  or verification jobs finish out of order.
 - Workflow scanning consumes multiline YAML flow `steps: [` collections, JSON-style flow mappings
   with adjacent colons after quoted keys (e.g. `{"uses":"..."}`), and top-level JSON workflows,
   and still consumes multiline quoted `run` scalars (`#95`, `#230`).

@@ -58,11 +58,13 @@ class _PackFetcher:
         *,
         resolved_ref: str = "refs/heads/main",
         is_default_branch: bool = True,
+        observed_at: datetime | None = None,
     ) -> None:
         self._pack = pack
         self._commit_sha = commit_sha
         self._resolved_ref = resolved_ref
         self._is_default_branch = is_default_branch
+        self._observed_at = observed_at
         self.depths: list[int] = []
 
     def fetch(
@@ -79,6 +81,7 @@ class _PackFetcher:
         return GitFetchResult(
             commit_sha=self._commit_sha,
             resolved_ref=self._resolved_ref,
+            observed_at=self._observed_at or datetime.now(UTC),
             is_default_branch=self._is_default_branch,
         )
 
@@ -608,6 +611,81 @@ def test_overlapping_standalone_checks_use_their_own_fetched_artifacts(
     assert sandbox.calls == [("repo-verify", artifact_id) for _, artifact_id in checks]
     for _, artifact_id in checks:
         assert db_session.get_one(Artifact, artifact_id).deleted_at is not None
+
+
+@pytest.mark.parametrize("newest_has_proof", [False, True], ids=["revocation", "renewal"])
+def test_older_repo_check_cannot_overwrite_newer_proof(
+    db_session: Session, tmp_path: Path, newest_has_proof: bool
+) -> None:
+    org, user = _org_and_user(db_session)
+    queue = FakeQueue(db_session)
+    store, _store_root, staging_root = _store(tmp_path)
+    added = repos.add_repo_url(
+        db_session,
+        queue,
+        org_id=org.id,
+        raw_url="https://github.com/acme/ordered",
+        actor_id=user.id,
+    )
+    proof = db_session.scalars(
+        select(Verification).where(Verification.asset_id == added.asset_id)
+    ).one()
+    token_line = f"attacksurf-verification={proof.token}"
+    old_time = datetime.now(UTC) - timedelta(hours=1)
+    new_time = old_time + timedelta(minutes=15)
+    verifications.record_repo_check(
+        db_session, proof, (token_line,), now=old_time - timedelta(minutes=15)
+    )
+    db_session.commit()
+
+    verifications.queue_check(db_session, queue, org_id=org.id, asset_id=added.asset_id)
+    newer_fetch_job = queue.sent[-1][2]
+    checks: dict[UUID, tuple[UUID, UUID]] = {}
+    # The earlier advertisement can also belong to the pack that finishes transferring last.
+    for fetch_job, has_proof, observed_at in (
+        (newer_fetch_job, newest_has_proof, new_time),
+        (added.job_id, not newest_has_proof, old_time),
+    ):
+        files = {REPO_VERIFY_FILENAME: token_line.encode()} if has_proof else {"README.md": b"gone"}
+        pack, sha = single_commit_pack_and_head(files)
+        outcome = repo_fetches.run_repo_fetch(
+            db_session,
+            org.id,
+            fetch_job,
+            gate=_FakeGate(),
+            store=store,
+            policy=_policy(),
+            fetcher=_PackFetcher(pack, sha, observed_at=observed_at),
+            depth=50,
+            timeout_seconds=180.0,
+            retry_allowed=False,
+            queue=queue,
+        )
+        assert outcome is not None
+        checks[fetch_job] = queue.sent[-1][2], outcome.artifact_id
+
+    sandbox = _StagingSandboxRunner(staging_root)
+    expected = VerificationStatus.VERIFIED if newest_has_proof else VerificationStatus.REVOKED
+    newer_job, _ = checks[newer_fetch_job]
+    assert (
+        repo_verification.run_repo_verification(
+            db_session, org.id, newer_job, store=store, sandbox=sandbox, retry_allowed=False
+        )
+        is expected
+    )
+    newer_checked_at, newer_expiry = proof.last_checked_at, proof.expires_at
+    older_job, older_artifact = checks[added.job_id]
+    repo_verification.run_repo_verification(
+        db_session, org.id, older_job, store=store, sandbox=sandbox, retry_allowed=False
+    )
+
+    db_session.refresh(proof)
+    assert proof.status is expected
+    assert proof.last_checked_at == newer_checked_at == new_time
+    assert proof.expires_at == newer_expiry
+    assert db_session.get_one(Scan, added.scan_id).stats["ownership_skipped"] is True
+    assert db_session.get_one(Job, older_job).status is JobStatus.SKIPPED
+    assert db_session.get_one(Artifact, older_artifact).deleted_at is not None
 
 
 def test_due_verifications_ignores_repo_file_method(db_session: Session) -> None:

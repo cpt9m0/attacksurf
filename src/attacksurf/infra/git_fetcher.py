@@ -6,6 +6,7 @@ objects, never follows submodules or LFS pointers, and never falls back to dumb 
 """
 
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from typing import Any, cast
 
 from dulwich.client import (
@@ -182,12 +183,12 @@ class DulwichGitFetcher:
             max_ref_advertisement_bytes=self._max_ref_advertisement_bytes,
         )
         target_ref_bytes = b"HEAD" if ref is None else ref.encode("ascii")
-        selected_sha: str | None = None
+        selection: tuple[str, datetime] | None = None
         pack_bytes = 0
 
         def determine_wants(refs: dict[bytes, bytes], depth: int | None = None) -> list[bytes]:
             del depth
-            nonlocal selected_sha
+            nonlocal selection
             raw_sha = refs.get(target_ref_bytes)
             if raw_sha is None or raw_sha == ZERO_SHA:
                 if ref is None:
@@ -208,7 +209,8 @@ class DulwichGitFetcher:
                     ) from None
                 if not is_valid_commit_sha(decoded):
                     raise GitFetchError("The repository advertised an invalid commit SHA.")
-            selected_sha = commit_bytes.decode("ascii").lower()
+            # Order proof checks by the ref advertisement, before transferring the pack.
+            selection = commit_bytes.decode("ascii").lower(), datetime.now(UTC)
             return [raw_sha]
 
         def on_pack_data(chunk: bytes) -> int:
@@ -245,7 +247,7 @@ class DulwichGitFetcher:
                 "The repository host returned an invalid git protocol response."
             ) from None
 
-        if selected_sha is None:
+        if selection is None:
             raise GitFetchError("The requested ref was not advertised by the repository.")
         if pack_bytes == 0:
             raise GitFetchError("The repository host returned an empty pack.")
@@ -254,9 +256,11 @@ class DulwichGitFetcher:
         is_default_branch = (ref is None or ref == "HEAD") or (
             result.symrefs.get(b"HEAD") == target_ref_bytes
         )
+        selected_sha, observed_at = selection
         return GitFetchResult(
             commit_sha=selected_sha,
             resolved_ref=resolved_ref,
+            observed_at=observed_at,
             is_default_branch=is_default_branch,
         )
 

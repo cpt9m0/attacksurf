@@ -8,6 +8,7 @@ separate streaming `GitTransport` port.
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -87,6 +88,7 @@ class GitFetchResult:
 
     commit_sha: str
     resolved_ref: str
+    observed_at: datetime
     is_default_branch: bool = True
 
 

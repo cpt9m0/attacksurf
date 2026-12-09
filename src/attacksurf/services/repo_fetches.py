@@ -515,6 +515,7 @@ def _commit_fetch(
             verify_job.parameters = {
                 "artifact_id": str(artifact_id),
                 "commit_sha": fetched.commit_sha,
+                "ref_observed_at": fetched.observed_at.isoformat(),
                 "is_default_branch": fetched.is_default_branch,
             }
         verify_job_id = verify_job.id
@@ -597,6 +598,7 @@ def _record_fetched_scan_metadata(
         "artifact_id": str(artifact_id),
         "artifact_format": "git_pack",
         "history_depth": depth,
+        "ref_observed_at": fetched.observed_at.isoformat(),
         "is_default_branch": fetched.is_default_branch,
     }
 

@@ -469,7 +469,9 @@ flowchart LR
   the scan. For public-URL repositories, `fetch.repository` chains `analysis.verify_repo`
   (`repo-verify` sandbox) to check `.attacksurf-verify` in the default branch root before any
   analysis runs. Standalone checks bind the fetched artifact ID and commit SHA to the verification
-  job's `parameters`, so overlapping checks use and delete their own packs. Unverified fetches
+  job's `parameters`, so overlapping checks use and delete their own packs. Both scan and standalone
+  checks carry the ref advertisement time. The proof row lock protects the comparison against the
+  latest applied observation, and proof expiry starts at observation time. Unverified fetches
   delete the pack and record `SKIPPED` analysis jobs with verification instructions (#89).
   Terminal verifier failures also delete the pack and fail the scan. An injectable
   `Authorization` header seam (`AuthorizationProvider`, restricted to `github.com` in

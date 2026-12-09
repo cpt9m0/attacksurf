@@ -192,6 +192,9 @@ read `.attacksurf-verify` from the default branch root without exposing the expe
 sandbox. Unverified and non-default-ref fetches delete the pack and mark analysis jobs `skipped`.
 Only a check of the default branch can renew or revoke the stored proof. A terminal verifier
 failure fails the scan and deletes the pack.
+Verification applies observations in ref advertisement order. A fetch that predates the latest
+applied observation, has aged beyond the proof lifetime, or lacks a timestamp leaves the proof
+unchanged, skips analysis, and discards the pack.
 `ScopeGuard.check` refuses `analysis` scanners on remote `repo` assets without verified
 ownership (`repo_file` proof or an active GitHub App installation; uploaded archives remain
 implicitly owned).

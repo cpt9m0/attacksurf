@@ -5,6 +5,7 @@ import re
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -26,7 +27,7 @@ from attacksurf.domain.jobs import JobNotFound, TransientJobError
 from attacksurf.domain.sandbox import SandboxResult, SandboxRunner
 from attacksurf.domain.scanners import ScannerError
 from attacksurf.domain.scans import JobStatus, ScanStatus
-from attacksurf.domain.verification import VerificationMethod, VerificationStatus
+from attacksurf.domain.verification import PROOF_VALID_FOR, VerificationMethod, VerificationStatus
 from attacksurf.infra.db.models import Artifact, Asset, Job, Scan, Verification
 from attacksurf.infra.db.tenancy import get_scoped, scoped
 from attacksurf.services import jobs, repos, scans, verifications
@@ -61,6 +62,7 @@ _UNVERIFIED_INSTRUCTIONS = (
     "using the token on the repository page, then click Verify now."
 )
 _NON_DEFAULT_REF_INSTRUCTIONS = "Start a scan on the default branch to verify repository ownership."
+_STALE_PROOF_INSTRUCTIONS = "Start a new scan to check ownership against a fresh fetch."
 
 
 class _StrictModel(BaseModel):
@@ -92,6 +94,7 @@ class _PreparedVerify:
     artifact_id: UUID
     expected_commit_sha: str
     is_default_branch: bool
+    observed_at: datetime | None
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -258,9 +261,19 @@ def _prepare_verify(session: Session, org_id: UUID, job_id: UUID) -> _PreparedVe
         artifact_id=artifact_id,
         expected_commit_sha=expected_sha,
         is_default_branch=is_default_branch,
+        observed_at=_parse_observation_time(source_meta.get("ref_observed_at")),
     )
     session.rollback()
     return prepared
+
+
+def _parse_observation_time(raw: object) -> datetime | None:
+    if isinstance(raw, str):
+        with suppress(ValueError):
+            value = datetime.fromisoformat(raw)
+            if value.tzinfo is not None:
+                return value
+    return None
 
 
 def _valid_artifact_id(
@@ -323,6 +336,24 @@ def _stage_for_verify(
     return True
 
 
+def _apply_observed_proof(
+    session: Session,
+    verification: Verification,
+    observed_at: datetime | None,
+    payload: VerifyOkPayload,
+) -> VerificationStatus | None:
+    # The caller holds the proof row lock through the check and update.
+    last_check = verification.last_checked_at
+    if (
+        observed_at is None
+        or observed_at <= datetime.now(UTC) - PROOF_VALID_FOR
+        or (last_check is not None and observed_at <= last_check)
+    ):
+        return None
+    lines = payload.lines if payload.present and not payload.oversized else ()
+    return verifications.record_repo_check(session, verification, lines, now=observed_at)
+
+
 def _commit_verify(
     session: Session,
     store: ArtifactStore,
@@ -367,14 +398,18 @@ def _commit_verify(
         execution_options={"populate_existing": True},
     ).one_or_none()
     previous = verification.status if verification is not None else None
-    new_status = VerificationStatus.PENDING
+    new_status: VerificationStatus | None = VerificationStatus.PENDING
     if verification is not None and prepared.is_default_branch:
-        effective_lines = payload.lines if payload.present and not payload.oversized else ()
-        new_status = verifications.record_repo_check(session, verification, effective_lines)
+        new_status = _apply_observed_proof(session, verification, prepared.observed_at, payload)
 
-    if new_status is not previous and new_status in (
-        VerificationStatus.VERIFIED,
-        VerificationStatus.REVOKED,
+    if (
+        new_status is not None
+        and new_status is not previous
+        and new_status
+        in (
+            VerificationStatus.VERIFIED,
+            VerificationStatus.REVOKED,
+        )
     ):
         audit(
             session,
@@ -389,11 +424,17 @@ def _commit_verify(
             },
         )
 
-    job.status = JobStatus.COMPLETED
-    job.error = None
+    job.status = JobStatus.SKIPPED if new_status is None else JobStatus.COMPLETED
+    job.error = _STALE_PROOF_INSTRUCTIONS if new_status is None else None
     job.finished_at = func.now()
 
     if new_status is not VerificationStatus.VERIFIED:
+        instructions = job.error or (
+            _UNVERIFIED_INSTRUCTIONS
+            if prepared.is_default_branch
+            else _NON_DEFAULT_REF_INSTRUCTIONS
+        )
+        status = new_status.value if new_status is not None else "stale"
         if scan is not None:
             for scanner_name in repos.CODE_SCANNERS:
                 skipped = jobs.record_job(
@@ -405,11 +446,7 @@ def _commit_verify(
                     asset_id=prepared.asset_id,
                 )
                 skipped.status = JobStatus.SKIPPED
-                skipped.error = (
-                    _UNVERIFIED_INSTRUCTIONS
-                    if prepared.is_default_branch
-                    else _NON_DEFAULT_REF_INSTRUCTIONS
-                )
+                skipped.error = instructions
                 skipped.finished_at = func.now()
             scan.stats = {**(scan.stats or {}), "ownership_skipped": True}
             scan.status = ScanStatus.COMPLETED
@@ -423,7 +460,7 @@ def _commit_verify(
                 details={
                     "asset_id": str(prepared.asset_id),
                     "value": prepared.asset_value,
-                    "status": new_status.value,
+                    "status": status,
                 },
             )
         session.commit()
@@ -432,7 +469,7 @@ def _commit_verify(
             "repository ownership not verified",
             org_id=str(prepared.org_id),
             asset_id=str(prepared.asset_id),
-            status=new_status.value,
+            status=status,
         )
         return new_status
 
