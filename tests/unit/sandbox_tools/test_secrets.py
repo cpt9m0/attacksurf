@@ -9,6 +9,7 @@ import pytest
 
 from attacksurf.sandbox_tools import secrets as secret_wrapper
 from tests.archive_fixtures import make_tar, make_zip, member
+from tests.git_pack_fixtures import single_commit_pack
 
 
 def _write_fake_gitleaks(
@@ -447,3 +448,35 @@ def test_cli_main_prints_one_json_line(tmp_path: Path, capsys: pytest.CaptureFix
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == 1
     assert json.loads(lines[0])["status"] == "ok"
+
+
+def test_git_history_and_tree_share_the_match_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    artifact = tmp_path / "artifact"
+    artifact.write_bytes(single_commit_pack({"settings.py": b"sentinel"}))
+    scratch = tmp_path / "scratch"
+    monkeypatch.setattr(secret_wrapper, "MAX_FINDINGS", 1)
+    monkeypatch.setattr(secret_wrapper, "_prepare_git_history", lambda root, _pack, _info: root)
+
+    def write_report(*, report_path: Path, **_: object) -> None:
+        report_path.write_text(
+            json.dumps(
+                [
+                    {
+                        "RuleID": "generic-api-key",
+                        "File": "settings.py",
+                        "StartLine": 1,
+                        "Secret": "placeholder",
+                        "Commit": "ab" * 20,
+                    }
+                ]
+            )
+        )
+
+    monkeypatch.setattr(secret_wrapper, "_run_gitleaks", write_report)
+
+    exit_code, payload = secret_wrapper.scan_archive(artifact, scratch_dir=scratch)
+
+    assert exit_code == secret_wrapper.EXIT_REJECTED
+    assert payload == {"version": 3, "status": "rejected", "reason": "too_many_findings"}

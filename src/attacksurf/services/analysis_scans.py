@@ -21,6 +21,7 @@ from attacksurf.domain.artifacts import (
 )
 from attacksurf.domain.assets import AssetError, AssetType
 from attacksurf.domain.events import EventDispatcher
+from attacksurf.domain.git_fetch import is_valid_commit_sha
 from attacksurf.domain.jobs import JobNotFound, TransientJobError
 from attacksurf.domain.rules import RULES, Rule
 from attacksurf.domain.scanners import (
@@ -151,6 +152,19 @@ def _prepare_run(
 
     scan_id = scan.id
     artifact_id = _valid_artifact_id(session, org_id, job, scan, asset, spec=spec)
+    stats = scan.stats or {}
+    repo_commit_sha = None
+    if stats.get("artifact_format") == "git_pack" and spec.expected_asset_type is AssetType.REPO:
+        commit = stats.get("commit_sha")
+        if (
+            isinstance(commit, str)
+            and is_valid_commit_sha(commit)
+            and stats.get("repo_analysis")
+            == {"artifact_id": str(artifact_id), "commit_sha": commit}
+        ):
+            repo_commit_sha = commit
+        else:
+            artifact_id = None
     if artifact_id is None:
         session.rollback()
         _fail_job_and_scan(
@@ -172,6 +186,7 @@ def _prepare_run(
         scan.profile,
         target_details=MappingProxyType(dict(asset.details or {})),
         artifact_id=artifact_id,
+        repo_commit_sha=repo_commit_sha,
     )
     scan.status = ScanStatus.RUNNING
     if scan.started_at is None:
@@ -318,7 +333,7 @@ def _commit_output(
             if isinstance(secret_details, dict):
                 counts = {
                     key: secret_details[key]
-                    for key in ("suppressed", "ignore_file_ignored")
+                    for key in ("suppressed", "ignore_file_ignored", "history_scanned")
                     if key in secret_details
                 }
                 if counts:

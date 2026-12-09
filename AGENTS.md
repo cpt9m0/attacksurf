@@ -39,10 +39,11 @@ src/attacksurf/   application code (src layout, import name `attacksurf`)
   sandbox_launcher/  sandbox launcher service (ADR 0016): API (`server.py`), run supervision
                   (`runner.py`), proxy client, analyzer catalog, artifact resolver, create-body
                   builder, capped stdout reader; isolated by import-linter
-  sandbox_tools/  code that runs inside analyzer images (ADR 0017): the archive extractor,
-                  the binary format detector, and the secret-scan wrapper;
-                  standard library only (a test; import-linter keeps the app and its
-                  dependencies out), never imported by the app
+  sandbox_tools/  code that runs inside analyzer images (ADRs 0017/0039): archive and Git pack
+                  extraction, binary format detection, and repository analyzer wrappers.
+                  Standard-library Python only (a test; import-linter keeps the app and its
+                  dependencies out), never imported by the app. Git history runs in the
+                  gitleaks image with service-owned config and no network.
 tests/            pytest; mirrors src/attacksurf/ structure (unit/, integration/, e2e/)
 docs/             architecture, ADRs, development, security, conventions
 ```

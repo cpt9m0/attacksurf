@@ -350,7 +350,7 @@ def test_detail_blocks_rescan_of_an_archived_repository(db_session: Session) -> 
 
 
 def test_detail_blocks_rescan_of_a_fetched_git_pack(db_session: Session) -> None:
-    """A fetched snapshot is a pack `analysis.code_scan` cannot read, so the button is hidden."""
+    """Fetched snapshots require a fresh fetch and ownership check before reanalysis."""
     org = _org(db_session)
     repo = _repo(
         db_session,
@@ -365,9 +365,28 @@ def test_detail_blocks_rescan_of_a_fetched_git_pack(db_session: Session) -> None
 
     assert detail.has_snapshot is True
     assert detail.awaiting_pack_analysis is True
-    assert detail.rescan_blocked_reason == (
-        "Fetched repositories can't be rescanned yet; upload an archive to analyze a copy."
+    assert detail.rescan_blocked_reason == ("Start a new fetch to scan this repository again.")
+
+
+def test_history_occurrence_links_to_its_own_revision(db_session: Session) -> None:
+    org = _org(db_session)
+    repo = _repo(db_session, org, "github.com/acme/checkout")
+    _scan(db_session, org, repo, revision=COMMIT)
+    historical = "cd" * 20
+    _finding(
+        db_session,
+        org,
+        repo,
+        occurrences=[
+            {"path": "settings.py", "line": 3, "commit_sha": historical},
+        ],
     )
+
+    detail = get_repository(db_session, org.id, repo.id)
+
+    (location,) = detail.groups[0].findings[0].locations
+    assert location.commit_sha == historical
+    assert location.href == f"https://github.com/acme/checkout/blob/{historical}/settings.py#L3"
 
 
 def test_detail_keeps_a_findings_source_suppression(db_session: Session) -> None:

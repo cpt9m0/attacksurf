@@ -6,6 +6,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
 ## [Unreleased]
 
 ### Added
+- Code analysis for verified Git fetches (`#216`, ADR 0039). Gitleaks scans shallow history
+  as well as the tip tree, reports removed credentials with their commit SHA, and merges
+  tree and history occurrences of the same credential. Scan results show the fetch depth
+  and coverage gaps.
 - Ownership proof for public git repositories (`#89`, ADR 0017): added
   `VerificationMethod.REPO_FILE` (`.attacksurf-verify` in the default branch root) with Alembic
   migration `0020`, a stdlib-only Git v2 pack reader (`sandbox_tools/git_pack.py`), the

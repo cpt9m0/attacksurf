@@ -36,13 +36,13 @@ from attacksurf.domain.git_fetch import (
     RepoFetcher,
     RepoFetchGate,
 )
-from attacksurf.domain.jobs import JobError, JobNotFound, TaskQueue, TransientJobError
+from attacksurf.domain.jobs import JobError, JobNotFound, JobTask, TaskQueue, TransientJobError
 from attacksurf.domain.scanners import AssetRef
 from attacksurf.domain.scans import JobStatus, ScanStatus
 from attacksurf.domain.scope import ScopeError, ScopePolicyError
 from attacksurf.infra.db.models import Artifact, Asset, Job, Scan
 from attacksurf.infra.db.tenancy import get_scoped, scoped
-from attacksurf.services import jobs, scans
+from attacksurf.services import jobs, repos, scans
 from attacksurf.services.artifacts import check_quota, delete_artifact, store_artifact
 from attacksurf.services.audit import audit
 from attacksurf.services.github_app import is_repo_verified_by_installation
@@ -226,6 +226,7 @@ def run_repo_fetch(
             fetched,
             depth=effective_depth,
             queue=queue,
+            authenticated=authorization is not None,
         )
     except Exception as exc:
         session.rollback()
@@ -438,6 +439,7 @@ def _commit_fetch(
     *,
     depth: int,
     queue: TaskQueue | None = None,
+    authenticated: bool = False,
 ) -> FetchRecord | None:
     artifact_id = artifact.id
     artifact_sha256 = artifact.sha256
@@ -518,10 +520,10 @@ def _commit_fetch(
                 "ref_observed_at": fetched.observed_at.isoformat(),
                 "is_default_branch": fetched.is_default_branch,
             }
+        else:
+            verify_job.parameters = {"analysis_chained": True}
         verify_job_id = verify_job.id
-    elif scan is not None:
-        # Without verification chaining (GitHub App repos in PR 1, or callers without a queue),
-        # the fetch stage remains the terminal stage of this scan.
+    elif scan is not None and (queue is None or not authenticated):
         scan.status = ScanStatus.COMPLETED
         scan.finished_at = func.now()
 
@@ -541,20 +543,32 @@ def _commit_fetch(
             "size_bytes": artifact_size,
         },
     )
-    session.commit()
-    if (
-        verify_job_id is not None
-        and queue is not None
-        and not _enqueue_verify_job(
+    if scan is not None and queue is not None and (verify_job_id is not None or authenticated):
+        if not _publish_fetched_workflow(
             session,
             store,
-            prepared,
-            verify_job_id=verify_job_id,
-            artifact_id=artifact_id,
+            scan,
             queue=queue,
-        )
-    ):
-        return None
+            artifact_id=artifact_id,
+            commit_sha=fetched.commit_sha,
+            verify_job_id=verify_job_id,
+        ):
+            return None
+    else:
+        session.commit()
+        if (
+            verify_job_id is not None
+            and queue is not None
+            and not _enqueue_verify_job(
+                session,
+                store,
+                prepared,
+                verify_job_id=verify_job_id,
+                artifact_id=artifact_id,
+                queue=queue,
+            )
+        ):
+            return None
     log.info(
         "repository fetched",
         org_id=str(prepared.org_id),
@@ -569,6 +583,33 @@ def _commit_fetch(
         resolved_ref=fetched.resolved_ref,
         size_bytes=artifact_size,
     )
+
+
+def _publish_fetched_workflow(
+    session: Session,
+    store: ArtifactStore,
+    scan: Scan,
+    *,
+    queue: TaskQueue,
+    artifact_id: UUID,
+    commit_sha: str,
+    verify_job_id: UUID | None,
+) -> bool:
+    # Let Celery continue the existing chain on a verification redelivery. Publishing another
+    # chain from a completed verify job could strand scans or run multiple jobs on one staging dir.
+    org_id = scan.org_id
+    before: tuple[JobTask, ...] = ()
+    if verify_job_id is not None:
+        before = (JobTask("analysis.verify_repo", org_id, verify_job_id),)
+    else:
+        repos.authorize_fetched_repo_analysis(scan, artifact_id=artifact_id, commit_sha=commit_sha)
+    if repos.enqueue_fetched_repo_analysis(session, queue, scan, before=before):
+        return True
+    with suppress(ArtifactError, SQLAlchemyError):
+        delete_artifact(
+            session, store, org_id, artifact_id, actor_id=None, reason="analysis_enqueue_failed"
+        )
+    return False
 
 
 def _record_fetched_scan_metadata(

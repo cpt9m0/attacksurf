@@ -31,7 +31,7 @@ from attacksurf.domain.git_fetch import (
     validate_git_ref,
 )
 from attacksurf.domain.ids import uuid7
-from attacksurf.domain.jobs import TaskQueue, WorkflowQueue
+from attacksurf.domain.jobs import JobTask, TaskQueue, WorkflowQueue
 from attacksurf.domain.scans import (
     ScanAlreadyActive,
     ScanError,
@@ -223,6 +223,37 @@ def add_repo_url(
     )
 
 
+def authorize_fetched_repo_analysis(scan: Scan, *, artifact_id: UUID, commit_sha: str) -> None:
+    """Bind analysis authorization to the check's artifact and revision."""
+    scan.stats = {
+        **(scan.stats or {}),
+        "repo_analysis": {"artifact_id": str(artifact_id), "commit_sha": commit_sha},
+    }
+
+
+def enqueue_fetched_repo_analysis(
+    session: Session, queue: TaskQueue, scan: Scan, *, before: tuple[JobTask, ...] = ()
+) -> bool:
+    """Publish the verified-pack workflow or mark the scan failed if publication fails."""
+    org_id, scan_id, asset_id = scan.org_id, scan.id, scan.root_asset_id
+    try:
+        enqueue_analysis_workflow(
+            session,
+            queue,
+            _CODE_SCAN,
+            org_id=org_id,
+            scan_id=scan_id,
+            asset_id=asset_id,
+            before=before,
+        )
+    except Exception:
+        session.rollback()
+        fail_scan(session, org_id, scan_id)
+        log.warning("repository analysis not queued", org_id=str(org_id), scan_id=str(scan_id))
+        return False
+    return True
+
+
 def start_repo_rescan(
     session: Session,
     queue: TaskQueue | WorkflowQueue,
@@ -254,11 +285,8 @@ def start_repo_rescan(
     if not asset.is_active:
         raise ScanError("Archived repositories are not scanned.")
     if is_fetched_repository(asset.details):
-        # The stored snapshot is an opaque Git pack and the archive extractor accepts ZIP/TAR
-        # only, so a queued `analysis.code_scan` could only fail (git-pack analysis is #216).
-        raise ScanError(
-            "Fetched repositories can't be rescanned yet; upload an archive to analyze a copy."
-        )
+        # A new fetch must pass the same ownership gate before analysis.
+        raise ScanError("Start a new fetch to scan this repository again.")
     # Two uploads of the same filename legitimately leave two active scans, so pick one rather
     # than demanding uniqueness (`one_or_none` would raise `MultipleResultsFound`).
     active = session.scalars(

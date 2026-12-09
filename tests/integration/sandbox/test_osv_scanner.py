@@ -33,6 +33,7 @@ from attacksurf.sandbox_proxy.policy import SandboxPolicy, load_images
 from attacksurf.sandbox_proxy.server import make_server as make_proxy
 from attacksurf.scanners.code.deps import CodeDeps
 from tests.docker_fakes import serving
+from tests.git_pack_fixtures import single_commit_pack
 from tests.integration.sandbox.conftest import WALL_TIME_SECONDS, docker
 from tests.unit.infra.test_scope_guard import StubDns, StubHttp
 
@@ -258,15 +259,23 @@ def _zip_dir(directory: Path) -> bytes:
     return buf.getvalue()
 
 
+@pytest.mark.parametrize("git_pack", [False, True], ids=["archive", "git-pack"])
 def test_osv_scanner_matches_three_ecosystems_and_manifest_low_confidence_in_sandbox(
     osv_image_id: str,
     osv_runner: LauncherSandboxRunner,
     stage_archive: Callable[[bytes], UUID],
+    git_pack: bool,
 ) -> None:
     _populate_osv_volume(osv_image_id, synced_at=datetime.now(UTC))
 
     # 1. Three-ecosystem lockfiles (PyPI, npm, Go) -> Confidence.HIGH
-    multi_id = stage_archive(_zip_dir(OSV_FIXTURES / "multi_ecosystem"))
+    directory = OSV_FIXTURES / "multi_ecosystem"
+    snapshot = (
+        single_commit_pack({p.name: p.read_bytes() for p in directory.iterdir() if p.is_file()})
+        if git_pack
+        else _zip_dir(directory)
+    )
+    multi_id = stage_archive(snapshot)
     asset = AssetRef(type=AssetType.REPO, value="upload/multi.zip")
     ctx = ScanContext(
         org_id=uuid4(),
@@ -281,6 +290,11 @@ def test_osv_scanner_matches_three_ecosystems_and_manifest_low_confidence_in_san
         artifact_id=multi_id,
     )
     output = CodeDeps().run(ctx, asset)
+    details = output.observations[0].details["deps_scan"]
+    assert isinstance(details, dict)
+    extraction = details["extraction"]
+    assert isinstance(extraction, dict)
+    assert extraction["format"] == ("git_pack" if git_pack else "zip")
     by_loc = {f.location: f for f in output.findings}
     assert set(by_loc) == {
         "PyPI:requests@2.31.0",

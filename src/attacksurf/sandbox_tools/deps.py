@@ -21,7 +21,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from attacksurf.sandbox_tools.extract import ArchiveRejected, Manifest, extract_archive
+from attacksurf.sandbox_tools.extract import ArchiveRejected, Manifest
+from attacksurf.sandbox_tools.git_pack import extract_repository
 
 CONTRACT_VERSION = 1
 # Written to the scratch dir (never inside the extracted tree) and passed via `--config` so a
@@ -1093,7 +1094,7 @@ def scan_archive(
         )
         src_dir.mkdir(parents=True, exist_ok=True)
         try:
-            manifest = extract_archive(artifact, tree_dir)
+            manifest, _ = extract_repository(artifact, tree_dir)
         except ArchiveRejected as rejected:
             raise _WrapperOutcome(EXIT_REJECTED, "rejected", rejected.reason) from rejected
         except OSError as exc:

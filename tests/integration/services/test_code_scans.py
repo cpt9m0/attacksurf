@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from attacksurf.domain.artifacts import ArtifactKind, ArtifactPolicy
 from attacksurf.domain.assets import AssetSource, AssetType
 from attacksurf.domain.events import DomainEvent
-from attacksurf.domain.findings import FindingStatus
+from attacksurf.domain.findings import FindingStatus, Severity
 from attacksurf.domain.jobs import TransientJobError
 from attacksurf.domain.sandbox import SandboxError, SandboxResult
 from attacksurf.domain.scans import JobStatus, ScanStatus
@@ -24,6 +24,7 @@ from attacksurf.infra.db.models import (
     Artifact,
     Asset,
     AssetRelation,
+    Evidence,
     Finding,
     Job,
     Org,
@@ -501,13 +502,35 @@ def test_run_code_scan_keeps_artifact_when_retention_is_positive(db_session: Ses
     assert db_session.get_one(Artifact, upload.artifact_id).deleted_at is None
 
 
-def test_rescanning_clean_repo_marks_previous_secret_fixed(db_session: Session) -> None:
+@pytest.mark.parametrize("historical", [False, True], ids=["tree-only", "historical"])
+def test_rescanning_clean_repo_only_fixes_tree_only_secrets(
+    db_session: Session, historical: bool
+) -> None:
     org_id, store = _org(db_session), FakeArtifactStore()
     first_upload, first_jobs = _upload_sample(db_session, store, org_id, POLICY_KEEP)
     raw_sha = hashlib.sha256(b"secret-material").hexdigest()
+    payload = _ok_payload(sha256_hex=raw_sha)
+    if historical:
+        commit_sha = "ab" * 20
+        scan = db_session.get_one(Scan, first_upload.scan_id)
+        scan.stats = {
+            **scan.stats,
+            "commit_sha": commit_sha,
+            "artifact_format": "git_pack",
+            "history_depth": 2,
+        }
+        repos.authorize_fetched_repo_analysis(
+            scan, artifact_id=first_upload.artifact_id, commit_sha=commit_sha
+        )
+        history_payload = json.loads(payload)
+        history_payload.update(version=3, head_commit=commit_sha)
+        history_payload["extraction"]["format"] = "git_pack"
+        history_payload["findings"][0].update(rule="generic-api-key", commit_sha="cd" * 20)
+        payload = json.dumps(history_payload).encode()
+        db_session.commit()
     first_sandbox = _FakeSandbox(
         {
-            "gitleaks": SandboxResult(0, _ok_payload(sha256_hex=raw_sha)),
+            "gitleaks": SandboxResult(0, payload),
             "trivy": SandboxResult(0, _clean_config_payload()),
             "osv-scanner": SandboxResult(0, _clean_deps_payload()),
             "opengrep": SandboxResult(0, _clean_sast_payload()),
@@ -555,13 +578,20 @@ def test_rescanning_clean_repo_marks_previous_secret_fixed(db_session: Session) 
         )
     scan_diff.diff_scan(db_session, org_id, second_jobs["diff"].id, _RecordingEvents())
 
-    statuses = {
-        f.status
-        for f in db_session.scalars(
-            select(Finding).where(Finding.asset_id == first_upload.asset_id)
-        ).all()
-    }
-    assert statuses == {FindingStatus.FIXED}
+    finding = db_session.scalars(
+        select(Finding).where(Finding.asset_id == first_upload.asset_id)
+    ).one()
+    assert finding.status is (FindingStatus.OPEN if historical else FindingStatus.FIXED)
+    if historical:
+        assert finding.severity is Severity.HIGH
+        evidence = db_session.scalars(
+            select(Evidence).where(Evidence.finding_id == finding.id)
+        ).one()
+        assert evidence.data["occurrences"][0]["commit_sha"] == "cd" * 20
+        assert (
+            db_session.get_one(Scan, first_upload.scan_id).stats["secrets_scan"]["history_scanned"]
+            is True
+        )
 
 
 def test_rescanning_repo_updates_source_suppression_on_same_finding(db_session: Session) -> None:
@@ -1012,3 +1042,27 @@ def test_truncated_sast_scan_does_not_auto_fix_omitted_findings(db_session: Sess
     }
     assert by_loc_large["z.py:10"] is FindingStatus.OPEN
     assert by_loc_large["a.py:10"] is FindingStatus.OPEN
+
+
+def test_code_scan_requires_artifact_authorization_for_fetched_pack(db_session: Session) -> None:
+    org_id, store = _org(db_session), FakeArtifactStore()
+    upload, pipeline = _upload_sample(db_session, store, org_id, POLICY_KEEP)
+    scan = db_session.get_one(Scan, upload.scan_id)
+    scan.stats = {**scan.stats, "artifact_format": "git_pack", "commit_sha": "ab" * 20}
+    db_session.commit()
+    sandbox = _FakeSandbox(SandboxResult(0, _clean_payload()))
+
+    code_scans.run_code_scan(
+        db_session,
+        org_id,
+        pipeline["code.secrets"].id,
+        store=store,
+        policy=POLICY_KEEP,
+        registry=registry,
+        gate=_gate(sandbox),
+        events=_RecordingEvents(),
+        retry_allowed=False,
+    )
+
+    assert sandbox.calls == []
+    assert db_session.get_one(Scan, upload.scan_id).status is ScanStatus.FAILED

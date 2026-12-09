@@ -367,8 +367,9 @@ def test_detail_page_offers_a_rescan_only_with_a_live_snapshot(
     assert f'action="/repositories/{without_id}/rescan"' not in expired
 
 
+@pytest.mark.parametrize("history_scanned", [False, True], ids=["fetch-only", "analyzed"])
 def test_detail_page_hides_rescan_for_a_fetched_git_pack(
-    db_app: Flask, db_session: Session
+    db_app: Flask, db_session: Session, history_scanned: bool
 ) -> None:
     client = signup(db_app, "alice@example.com")
     org = _org_of(db_session, "alice@example.com")
@@ -392,19 +393,27 @@ def test_detail_page_hides_rescan_for_a_fetched_git_pack(
     )
     db_session.commit()
     _artifact(db_session, org, repo)
-    _scan(db_session, org, repo, revision=COMMIT)
+    scan = _scan(db_session, org, repo, revision=COMMIT)
     repo_id = repo.id
+    if history_scanned:
+        scan.stats = {
+            **scan.stats,
+            "history_depth": 17,
+            "secrets_scan": {"history_scanned": True, "suppressed": 0},
+        }
+        db_session.commit()
+        progress = client.get(f"/scans/{scan.id}").get_data(as_text=True)
+        assert "fetch depth of 17" in progress
+        assert "submodule contents and Git LFS objects" in progress
 
     html = client.get(f"/repositories/{repo_id}").get_data(as_text=True)
     detail = client.get(f"/api/v1/repositories/{repo_id}").get_json()
 
-    assert "Fetched repositories can" in html
-    assert "rescanned yet" in html
+    assert "Start a new fetch to scan this repository again" in html
     assert f'action="/repositories/{repo_id}/rescan"' not in html
-    # The fetch scan is `completed`, but no analysis ran: never claim a clean scan.
-    assert "Waiting for Git-pack analysis" in html
-    assert "No code findings yet" not in html
-    assert detail["awaiting_pack_analysis"] is True
+    assert ("No code analysis for this fetch" in html) is not history_scanned
+    assert ("No code findings yet" in html) is history_scanned
+    assert detail["awaiting_pack_analysis"] is not history_scanned
 
 
 def test_detail_page_has_no_inline_code(db_app: Flask, db_session: Session) -> None:
@@ -548,6 +557,7 @@ def test_json_api_lists_and_describes_a_repository(db_app: Flask, db_session: Se
         "line": 7,
         "test_path": False,
         "href": f"https://github.com/acme/checkout/blob/{COMMIT}/src/main.py#L7",
+        "commit_sha": None,
     }
     assert detail["scans"][0]["revision"]["short"] == COMMIT[:12]
     assert detail["manifest"] is None
@@ -607,7 +617,7 @@ def test_json_rescan_refuses_a_fetched_git_pack(
     )
 
     assert response.status_code == 422
-    assert "Fetched repositories" in response.get_json()["message"]
+    assert response.get_json()["message"] == "Start a new fetch to scan this repository again."
     assert queued.workflows == []
     assert db_session.scalars(select(Scan)).all() == []
 

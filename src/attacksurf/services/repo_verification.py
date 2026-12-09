@@ -23,7 +23,7 @@ from attacksurf.domain.artifacts import (
     ArtifactStore,
 )
 from attacksurf.domain.assets import UPLOAD_PREFIX, AssetType
-from attacksurf.domain.jobs import JobNotFound, TransientJobError
+from attacksurf.domain.jobs import JobNotFound, TaskQueue, TransientJobError
 from attacksurf.domain.sandbox import SandboxResult, SandboxRunner
 from attacksurf.domain.scanners import ScannerError
 from attacksurf.domain.scans import JobStatus, ScanStatus
@@ -152,6 +152,7 @@ def run_repo_verification(
     *,
     store: ArtifactStore,
     sandbox: SandboxRunner,
+    queue: TaskQueue,
     retry_allowed: bool,
 ) -> VerificationStatus | None:
     """Verify `.attacksurf-verify` on a fetched pack inside the sandbox and enforce ownership."""
@@ -189,7 +190,7 @@ def run_repo_verification(
         _fail_verify(session, store, prepared, exc)
         return None
 
-    return _commit_verify(session, store, prepared, payload)
+    return _commit_verify(session, store, prepared, payload, queue=queue)
 
 
 def _prepare_verify(session: Session, org_id: UUID, job_id: UUID) -> _PreparedVerify | None:
@@ -359,6 +360,8 @@ def _commit_verify(
     store: ArtifactStore,
     prepared: _PreparedVerify,
     payload: VerifyOkPayload,
+    *,
+    queue: TaskQueue,
 ) -> VerificationStatus | None:
     scan: Scan | None = None
     if prepared.scan_id is not None:
@@ -436,18 +439,13 @@ def _commit_verify(
         )
         status = new_status.value if new_status is not None else "stale"
         if scan is not None:
-            for scanner_name in repos.CODE_SCANNERS:
-                skipped = jobs.record_job(
-                    session,
-                    org_id=prepared.org_id,
-                    scan_id=scan.id,
-                    stage="analysis",
-                    scanner=scanner_name,
-                    asset_id=prepared.asset_id,
-                )
-                skipped.status = JobStatus.SKIPPED
-                skipped.error = instructions
-                skipped.finished_at = func.now()
+            _skip_code_workflow(
+                session,
+                prepared,
+                scan.id,
+                instructions,
+                chained=(job.parameters or {}).get("analysis_chained") is True,
+            )
             scan.stats = {**(scan.stats or {}), "ownership_skipped": True}
             scan.status = ScanStatus.COMPLETED
             scan.finished_at = func.now()
@@ -474,12 +472,15 @@ def _commit_verify(
         return new_status
 
     if scan is not None:
-        # Git-pack analysis (#216) chains here once pack-aware scanning lands; in #89 a verified
-        # fetch completes the scan while retaining the encrypted pack for retention/inspection.
-        scan.status = ScanStatus.COMPLETED
-        scan.finished_at = func.now()
-    session.commit()
-    if scan is None:
+        repos.authorize_fetched_repo_analysis(
+            scan, artifact_id=prepared.artifact_id, commit_sha=prepared.expected_commit_sha
+        )
+        if (job.parameters or {}).get("analysis_chained") is True:
+            session.commit()
+        else:
+            repos.enqueue_fetched_repo_analysis(session, queue, scan)
+    else:
+        session.commit()
         _quiet_delete(
             session, store, prepared.org_id, prepared.artifact_id, "verification_complete"
         )
@@ -490,6 +491,41 @@ def _commit_verify(
         commit_sha=prepared.expected_commit_sha,
     )
     return new_status
+
+
+def _skip_code_workflow(
+    session: Session,
+    prepared: _PreparedVerify,
+    scan_id: UUID,
+    instructions: str,
+    *,
+    chained: bool,
+) -> None:
+    if chained:
+        followup_jobs = session.scalars(
+            scoped(Job, prepared.org_id)
+            .where(
+                Job.scan_id == scan_id,
+                Job.stage.in_(("analysis", "diff", "finalize", "failure")),
+            )
+            .with_for_update()
+        ).all()
+    else:
+        followup_jobs = [
+            jobs.record_job(
+                session,
+                org_id=prepared.org_id,
+                scan_id=scan_id,
+                stage="analysis",
+                scanner=scanner_name,
+                asset_id=prepared.asset_id,
+            )
+            for scanner_name in repos.CODE_SCANNERS
+        ]
+    for skipped in followup_jobs:
+        skipped.status = JobStatus.SKIPPED
+        skipped.error = instructions
+        skipped.finished_at = func.now()
 
 
 def _quiet_delete(

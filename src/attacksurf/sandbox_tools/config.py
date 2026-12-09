@@ -23,7 +23,8 @@ from attacksurf.sandbox_tools.ci_checks import (
     scan_workflow,
 )
 from attacksurf.sandbox_tools.docker_checks import is_dockerfile_path, scan_dockerfile
-from attacksurf.sandbox_tools.extract import ArchiveRejected, Manifest, extract_archive
+from attacksurf.sandbox_tools.extract import ArchiveRejected, Manifest
+from attacksurf.sandbox_tools.git_pack import extract_repository
 
 CONTRACT_VERSION = 1
 MAX_FINDINGS_PER_RULE = 50
@@ -669,7 +670,7 @@ def scan_archive(
     try:
         src_dir.mkdir(parents=True, exist_ok=True)
         try:
-            manifest = extract_archive(artifact, tree_dir)
+            manifest, _ = extract_repository(artifact, tree_dir)
         except ArchiveRejected as rejected:
             raise _WrapperOutcome(EXIT_REJECTED, "rejected", rejected.reason) from rejected
         except OSError as exc:

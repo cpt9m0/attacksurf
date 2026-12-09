@@ -74,6 +74,9 @@
     <p class="muted"><code>.gitleaksignore</code> exceeded a limit and was not applied.</p>
     {%- endif %}
     {%- endif %}
+    {%- if detail.repo_history_depth %}
+    <p class="muted">Git history was scanned at a fetch depth of {{ detail.repo_history_depth }}. Older history, submodule contents and Git LFS objects were outside coverage.</p>
+    {%- endif %}
     {%- if detail.diff %}
     <h3>Changes since the last scan</h3>
     <div class="table-wrap">

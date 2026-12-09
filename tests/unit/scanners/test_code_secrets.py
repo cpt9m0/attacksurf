@@ -439,3 +439,18 @@ def test_code_secrets_scanner_requires_runtime_and_artifact() -> None:
     )
     with pytest.raises(ScannerError, match="no artifact"):
         scanner.run(ctx_no_art, TARGET)
+
+
+def test_fetched_secret_report_must_identify_the_authorized_commit() -> None:
+    result = _ok_result([])
+    payload = json.loads(result.stdout)
+    payload.update(version=3, head_commit="ab" * 20)
+    payload["extraction"]["format"] = "git_pack"
+    with pytest.raises(ScannerError, match="authorized revision"):
+        parse_secrets_output(
+            SandboxResult(0, json.dumps(payload).encode()),
+            org_id=uuid4(),
+            target=TARGET,
+            secret_hasher=HmacSecretHasher(b"k" * 32),
+            expected_commit="cd" * 20,
+        )

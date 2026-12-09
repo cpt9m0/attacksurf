@@ -29,6 +29,7 @@ from attacksurf.sandbox_proxy.policy import SandboxPolicy, load_images
 from attacksurf.sandbox_proxy.server import make_server as make_proxy
 from attacksurf.scanners.code.config import CodeConfig
 from tests.docker_fakes import serving
+from tests.git_pack_fixtures import single_commit_pack
 from tests.integration.sandbox.conftest import WALL_TIME_SECONDS, docker
 from tests.unit.infra.test_scope_guard import StubDns, StubHttp
 
@@ -210,3 +211,14 @@ def test_trivy_sandbox_clean_fixture_stays_silent(
     assert isinstance(details, dict)
     assert details["format"] == "zip"
     assert details["findings_truncated"] is False
+
+
+def test_trivy_scans_the_extracted_git_tree(
+    trivy_runner: LauncherSandboxRunner, stage_archive: Callable[[bytes], UUID]
+) -> None:
+    pack = single_commit_pack({"Dockerfile": b"FROM alpine:3.22\nUSER root\n"})
+    output = _run_code_config(trivy_runner, stage_archive(pack))
+    assert {finding.rule_id for finding in output.findings} == {"code.docker.root_user"}
+    details = output.observations[0].details["config_scan"]
+    assert isinstance(details, dict)
+    assert details["format"] == "git_pack"
