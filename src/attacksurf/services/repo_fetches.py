@@ -36,7 +36,7 @@ from attacksurf.domain.git_fetch import (
     RepoFetcher,
     RepoFetchGate,
 )
-from attacksurf.domain.jobs import JobError, JobNotFound, TransientJobError
+from attacksurf.domain.jobs import JobError, JobNotFound, TaskQueue, TransientJobError
 from attacksurf.domain.scanners import AssetRef
 from attacksurf.domain.scans import JobStatus, ScanStatus
 from attacksurf.domain.scope import ScopeError, ScopePolicyError
@@ -45,6 +45,7 @@ from attacksurf.infra.db.tenancy import get_scoped, scoped
 from attacksurf.services import jobs, scans
 from attacksurf.services.artifacts import check_quota, delete_artifact, store_artifact
 from attacksurf.services.audit import audit
+from attacksurf.services.github_app import is_repo_verified_by_installation
 from attacksurf.services.scans import TERMINAL
 
 log = structlog.get_logger(__name__)
@@ -68,10 +69,11 @@ class FetchRecord:
 class _PreparedFetch:
     org_id: UUID
     job_id: UUID
-    scan_id: UUID
+    scan_id: UUID | None
     asset_id: UUID
     asset_ref: AssetRef
     requested_ref: str | None
+    is_verify_only: bool = False
 
 
 class _StreamAborted(Exception):
@@ -164,11 +166,13 @@ def run_repo_fetch(
     timeout_seconds: float,
     retry_allowed: bool,
     authorization_provider: AuthorizationProvider | None = None,
+    queue: TaskQueue | None = None,
 ) -> FetchRecord | None:
     """Fetch one repository over smart HTTP, encrypt it as an `Artifact`, and record its SHA."""
     prepared = _prepare_fetch(session, org_id, job_id)
     if prepared is None:
         return None
+    effective_depth = 1 if prepared.is_verify_only else depth
 
     try:
         # Check quota before opening any outbound network connection.
@@ -203,7 +207,7 @@ def run_repo_fetch(
             fetcher,
             grant,
             prepared=prepared,
-            depth=depth,
+            depth=effective_depth,
         )
     except Exception as exc:
         session.rollback()
@@ -214,7 +218,15 @@ def run_repo_fetch(
 
     artifact_id = artifact.id
     try:
-        return _commit_fetch(session, store, prepared, artifact, fetched, depth=depth)
+        return _commit_fetch(
+            session,
+            store,
+            prepared,
+            artifact,
+            fetched,
+            depth=effective_depth,
+            queue=queue,
+        )
     except Exception as exc:
         session.rollback()
         try:
@@ -266,9 +278,7 @@ def _prepare_fetch(session: Session, org_id: UUID, job_id: UUID) -> _PreparedFet
     if job is None:
         raise JobNotFound(str(job_id))
     if job.scan_id is None:
-        session.rollback()
-        jobs.mark_job_skipped(session, org_id, job_id, "Scan is no longer running.")
-        return None
+        return _prepare_verify_fetch(session, org_id, job_id, job)
     # Lock in ADR 0021 order (scan, then job) so cancellation cannot interleave.
     scan = session.scalars(
         scoped(Scan, org_id).where(Scan.id == job.scan_id).with_for_update(),
@@ -282,17 +292,9 @@ def _prepare_fetch(session: Session, org_id: UUID, job_id: UUID) -> _PreparedFet
         session.rollback()
         jobs.mark_job_skipped(session, org_id, job_id, "Scan is no longer running.")
         return None
-    asset = (
-        session.scalars(
-            scoped(Asset, org_id).where(Asset.id == job.asset_id),
-            execution_options={"populate_existing": True},
-        ).one_or_none()
-        if job.asset_id is not None
-        else None
-    )
+    asset = _active_repo_asset(session, org_id, job.asset_id)
     if (
         asset is None
-        or asset.type is not AssetType.REPO
         or asset.id != scan.root_asset_id
         or not scans.root_is_active(session, org_id, scan)
     ):
@@ -319,6 +321,51 @@ def _prepare_fetch(session: Session, org_id: UUID, job_id: UUID) -> _PreparedFet
         asset_ref=asset_ref,
         requested_ref=requested_ref,
     )
+
+
+def _prepare_verify_fetch(
+    session: Session, org_id: UUID, job_id: UUID, job: Job
+) -> _PreparedFetch | None:
+    if job.stage != "verify":
+        session.rollback()
+        jobs.mark_job_skipped(session, org_id, job_id, "Scan is no longer running.")
+        return None
+    job = session.scalars(
+        scoped(Job, org_id).where(Job.id == job_id).with_for_update(),
+        execution_options={"populate_existing": True},
+    ).one()
+    if job.status in jobs.FINISHED:
+        session.rollback()
+        return None
+    asset = _active_repo_asset(session, org_id, job.asset_id)
+    if asset is None or asset.parent_id is not None:
+        session.rollback()
+        jobs.mark_job_skipped(session, org_id, job_id, "Asset no longer exists.")
+        return None
+    asset_id = asset.id
+    asset_ref = AssetRef(type=asset.type, value=asset.value)
+    session.commit()
+    return _PreparedFetch(
+        org_id=org_id,
+        job_id=job_id,
+        scan_id=None,
+        asset_id=asset_id,
+        asset_ref=asset_ref,
+        requested_ref=None,
+        is_verify_only=True,
+    )
+
+
+def _active_repo_asset(session: Session, org_id: UUID, asset_id: UUID | None) -> Asset | None:
+    if asset_id is None:
+        return None
+    asset = session.scalars(
+        scoped(Asset, org_id).where(Asset.id == asset_id),
+        execution_options={"populate_existing": True},
+    ).one_or_none()
+    if asset is None or asset.type is not AssetType.REPO or not asset.is_active:
+        return None
+    return asset
 
 
 def _stream_fetch_to_store(
@@ -390,19 +437,22 @@ def _commit_fetch(
     fetched: GitFetchResult,
     *,
     depth: int,
+    queue: TaskQueue | None = None,
 ) -> FetchRecord | None:
     artifact_id = artifact.id
     artifact_sha256 = artifact.sha256
     artifact_size = artifact.size_bytes
-    scan = session.scalars(
-        scoped(Scan, prepared.org_id).where(Scan.id == prepared.scan_id).with_for_update(),
-        execution_options={"populate_existing": True},
-    ).one_or_none()
+    scan: Scan | None = None
+    if prepared.scan_id is not None:
+        scan = session.scalars(
+            scoped(Scan, prepared.org_id).where(Scan.id == prepared.scan_id).with_for_update(),
+            execution_options={"populate_existing": True},
+        ).one_or_none()
     job = session.scalars(
         scoped(Job, prepared.org_id).where(Job.id == prepared.job_id).with_for_update(),
         execution_options={"populate_existing": True},
     ).one()
-    if (
+    if prepared.scan_id is not None and (
         scan is None
         or scan.status in TERMINAL
         or job.status in jobs.FINISHED
@@ -426,7 +476,109 @@ def _commit_fetch(
     asset = session.scalars(
         scoped(Asset, prepared.org_id).where(Asset.id == prepared.asset_id).with_for_update(),
         execution_options={"populate_existing": True},
-    ).one()
+    ).one_or_none()
+    if asset is None or not asset.is_active or job.status in jobs.FINISHED:
+        session.rollback()
+        with suppress(ArtifactError):
+            delete_artifact(
+                session,
+                store,
+                prepared.org_id,
+                artifact_id,
+                actor_id=None,
+                reason="verification_cancelled",
+            )
+        jobs.mark_job_skipped(session, prepared.org_id, prepared.job_id, "Asset no longer exists.")
+        return None
+
+    needs_verify = prepared.is_verify_only or not is_repo_verified_by_installation(
+        session, prepared.org_id, prepared.asset_id
+    )
+    if scan is not None:
+        _record_fetched_scan_metadata(
+            asset, scan, artifact_id=artifact_id, fetched=fetched, depth=depth
+        )
+
+    job.status = JobStatus.COMPLETED
+    job.error = None
+    job.finished_at = func.now()
+    verify_job_id: UUID | None = None
+    if needs_verify and queue is not None:
+        verify_job = jobs.record_job(
+            session,
+            org_id=prepared.org_id,
+            scan_id=prepared.scan_id,
+            stage="verify",
+            asset_id=prepared.asset_id,
+        )
+        if prepared.is_verify_only:
+            verify_job.parameters = {
+                "artifact_id": str(artifact_id),
+                "commit_sha": fetched.commit_sha,
+                "ref_observed_at": fetched.observed_at.isoformat(),
+                "is_default_branch": fetched.is_default_branch,
+            }
+        verify_job_id = verify_job.id
+    elif scan is not None:
+        # Without verification chaining (GitHub App repos in PR 1, or callers without a queue),
+        # the fetch stage remains the terminal stage of this scan.
+        scan.status = ScanStatus.COMPLETED
+        scan.finished_at = func.now()
+
+    audit(
+        session,
+        prepared.org_id,
+        "repo.fetched",
+        actor_id=None,
+        target_type="asset",
+        target_id=str(prepared.asset_id),
+        details={
+            "artifact_id": str(artifact_id),
+            "scan_id": str(prepared.scan_id) if prepared.scan_id else None,
+            "commit_sha": fetched.commit_sha,
+            "ref": fetched.resolved_ref,
+            "sha256": artifact_sha256,
+            "size_bytes": artifact_size,
+        },
+    )
+    session.commit()
+    if (
+        verify_job_id is not None
+        and queue is not None
+        and not _enqueue_verify_job(
+            session,
+            store,
+            prepared,
+            verify_job_id=verify_job_id,
+            artifact_id=artifact_id,
+            queue=queue,
+        )
+    ):
+        return None
+    log.info(
+        "repository fetched",
+        org_id=str(prepared.org_id),
+        scan_id=str(prepared.scan_id) if prepared.scan_id else None,
+        artifact_id=str(artifact_id),
+        commit_sha=fetched.commit_sha,
+        size_bytes=artifact_size,
+    )
+    return FetchRecord(
+        artifact_id=artifact_id,
+        commit_sha=fetched.commit_sha,
+        resolved_ref=fetched.resolved_ref,
+        size_bytes=artifact_size,
+    )
+
+
+def _record_fetched_scan_metadata(
+    asset: Asset,
+    scan: Scan,
+    *,
+    artifact_id: UUID,
+    fetched: GitFetchResult,
+    depth: int,
+) -> None:
     existing_repo = asset.details.get("repo") if isinstance(asset.details, dict) else None
     repo_meta = dict(existing_repo) if isinstance(existing_repo, dict) else {}
     repo_meta.update(
@@ -446,54 +598,54 @@ def _commit_fetch(
         "artifact_id": str(artifact_id),
         "artifact_format": "git_pack",
         "history_depth": depth,
+        "ref_observed_at": fetched.observed_at.isoformat(),
+        "is_default_branch": fetched.is_default_branch,
     }
-    job.status = JobStatus.COMPLETED
-    job.error = None
-    job.finished_at = func.now()
-    # Downstream ownership proof (#89) and git-pack sandbox analysis (#216) will chain after fetch;
-    # in #88 the fetch stage is the terminal stage of this scan.
-    scan.status = ScanStatus.COMPLETED
-    scan.finished_at = func.now()
-    audit(
-        session,
-        prepared.org_id,
-        "repo.fetched",
-        actor_id=None,
-        target_type="asset",
-        target_id=str(prepared.asset_id),
-        details={
-            "artifact_id": str(artifact_id),
-            "scan_id": str(prepared.scan_id),
-            "commit_sha": fetched.commit_sha,
-            "ref": fetched.resolved_ref,
-            "sha256": artifact_sha256,
-            "size_bytes": artifact_size,
-        },
-    )
-    session.commit()
-    log.info(
-        "repository fetched",
-        org_id=str(prepared.org_id),
-        scan_id=str(prepared.scan_id),
-        artifact_id=str(artifact_id),
-        commit_sha=fetched.commit_sha,
-        size_bytes=artifact_size,
-    )
-    return FetchRecord(
-        artifact_id=artifact_id,
-        commit_sha=fetched.commit_sha,
-        resolved_ref=fetched.resolved_ref,
-        size_bytes=artifact_size,
-    )
+
+
+def _enqueue_verify_job(
+    session: Session,
+    store: ArtifactStore,
+    prepared: _PreparedFetch,
+    *,
+    verify_job_id: UUID,
+    artifact_id: UUID,
+    queue: TaskQueue,
+) -> bool:
+    try:
+        queue.enqueue("analysis.verify_repo", org_id=prepared.org_id, job_id=verify_job_id)
+    except Exception as exc:
+        jobs.mark_job_failed(session, prepared.org_id, verify_job_id, exc)
+        if prepared.scan_id is not None:
+            scans.fail_scan(session, prepared.org_id, prepared.scan_id)
+        with suppress(ArtifactError, SQLAlchemyError):
+            delete_artifact(
+                session,
+                store,
+                prepared.org_id,
+                artifact_id,
+                actor_id=None,
+                reason="verify_enqueue_failed",
+            )
+        log.warning(
+            "repo verification not queued",
+            org_id=str(prepared.org_id),
+            job_id=str(verify_job_id),
+            scan_id=str(prepared.scan_id) if prepared.scan_id else None,
+            error=jobs.describe_error(exc),
+        )
+        return False
+    return True
 
 
 def _fail_fetch(session: Session, prepared: _PreparedFetch, exc: BaseException) -> None:
     jobs.mark_job_failed(session, prepared.org_id, prepared.job_id, exc)
-    scans.fail_scan(session, prepared.org_id, prepared.scan_id)
+    if prepared.scan_id is not None:
+        scans.fail_scan(session, prepared.org_id, prepared.scan_id)
     log.warning(
         "repository fetch failed",
         org_id=str(prepared.org_id),
         job_id=str(prepared.job_id),
-        scan_id=str(prepared.scan_id),
+        scan_id=str(prepared.scan_id) if prepared.scan_id else None,
         error=jobs.describe_error(exc),
     )

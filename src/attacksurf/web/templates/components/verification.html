@@ -25,7 +25,8 @@
     copy; `checking` means a check is running and the card polls until the result is in
     (DESIGN.md §6). `stalled_since` means the check waited past the grace with no consumer, so
     polling has stopped and the card names the queue instead (#174). -#}
-{% macro ownership_card(view_id, root_value, proof, manage, checking=false, stalled_since=none) -%}
+{% macro ownership_card(view_id, root_value, proof, manage, checking=false, stalled_since=none, asset_type="domain") -%}
+{% set is_repo_proof = (proof and proof.method == "repo_file") or asset_type == "repo" %}
 <section class="card card-body ownership" id="ownership" aria-labelledby="ownership-title"
          {%- if checking %} hx-get="{{ url_for('ui.ownership_card', asset_id=view_id) }}"
          hx-trigger="every 2s" hx-target="this" hx-swap="outerHTML" hx-sync="this:replace"{% endif %}
@@ -38,10 +39,23 @@
   </div>
   {%- if stalled_since %}
   <p class="form-error" role="alert">Queued {{ relative_time(stalled_since) }} and no worker has
-    picked it up, so the DNS lookup has not run. This is a queue problem, not a record problem.
+    picked it up, so {{ "the repository verification did not run. This is a queue problem, not a file problem." if is_repo_proof else "the DNS lookup has not run. This is a queue problem, not a record problem." }}
     The card stopped refreshing; run Verify now once workers are back.</p>
   {%- endif %}
   {%- if proof %}
+  {%- if proof.method == "repo_file" %}
+  <p class="muted">
+    Commit a file named <code>{{ proof.record_name }}</code> in the root of {{ root_value }}'s default branch
+    containing the line below, then run the check. Only someone with write access to the default branch can add it,
+    so a positive result proves control of {{ root_value }}.
+  </p>
+  <div class="copy-field" x-data="copyField">
+    <code x-ref="value">{{ proof.record_value }}</code>
+    <button type="button" class="btn btn-secondary" @click="copy" aria-pressed="false" :aria-pressed="pressed">
+      <span x-text="label">Copy token</span>
+    </button>
+  </div>
+  {%- else %}
   <p class="muted">
     Publish this TXT record at your DNS provider, then run the check. Only the zone's owners
     can add it, so a positive result proves control of {{ root_value }}.
@@ -52,13 +66,18 @@
       <span x-text="label">Copy record</span>
     </button>
   </div>
+  {%- endif %}
   <dl class="meta">
     <div><dt>Last checked</dt><dd>
       {%- if proof.last_checked_at %}{{ relative_time(proof.last_checked_at) }}{% else %}<span class="muted">Not yet</span>{% endif %}</dd></div>
     <div><dt>Verified</dt><dd>
       {%- if proof.verified_at %}{{ relative_time(proof.verified_at) }}{% else %}<span class="muted">—</span>{% endif %}</dd></div>
+    {%- if proof.method == "repo_file" %}
+    <div><dt>Re-checked</dt><dd>On every fetch</dd></div>
+    {%- else %}
     <div><dt>Rechecked by</dt><dd>
       {%- if proof.expires_at %}{{ relative_time(proof.expires_at) }}{% else %}<span class="muted">—</span>{% endif %}</dd></div>
+    {%- endif %}
   </dl>
   {%- if manage %}
   <div class="page-actions">
@@ -71,23 +90,30 @@
     </form>
     {%- if proof.state != "pending" %}
       {{ confirm_dialog("rotate", "Rotate token", "Rotate the verification token?",
-          "A new token replaces the old one: the domain drops back to unverified until the new record resolves, and any copy of the old value stops working.",
+          "A new token replaces the old one: the " ~ ("repository" if is_repo_proof else "domain") ~ " drops back to unverified until the new " ~ ("file" if is_repo_proof else "record") ~ " is verified, and any copy of the old value stops working.",
           url_for('ui.verify_asset', asset_id=view_id), "Rotate token",
           trigger_variant="secondary", confirm_variant="secondary") }}
     {%- endif %}
   </div>
   {%- endif %}
   {%- elif manage %}
-  <p class="muted">Issue a token to prove control of {{ root_value }}. Active checks, such as
-    HTTP and port scans, run only on verified domains.</p>
+  <p class="muted">
+    {%- if is_repo_proof %}
+    Issue a token to prove control of {{ root_value }}. Scans of a public repository run only after
+    <code>.attacksurf-verify</code> is verified on its default branch.
+    {%- else %}
+    Issue a token to prove control of {{ root_value }}. Active checks, such as
+    HTTP and port scans, run only on verified domains.
+    {%- endif %}
+  </p>
   <form method="post" action="{{ url_for('ui.verify_asset', asset_id=view_id) }}">
     {{ csrf_field() }}
     <input type="hidden" name="action" value="start">
     <button type="submit" class="btn btn-primary">Start verification</button>
   </form>
   {%- else %}
-  <p class="muted">Not verified yet. An administrator can prove control of this domain to unlock
-    active checks.</p>
+  <p class="muted">Not verified yet. An administrator can prove control of this {{ "repository" if is_repo_proof else "domain" }} to unlock
+    {{ "scans" if is_repo_proof else "active checks" }}.</p>
   {%- endif %}
 </section>
 {%- endmacro %}

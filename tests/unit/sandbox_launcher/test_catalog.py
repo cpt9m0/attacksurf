@@ -64,6 +64,7 @@ def test_catalog_contains_all_production_analyzers_with_bounded_wall_times() -> 
         "osv-scanner",
         "trivy",
         "opengrep",
+        "repo-verify",
     ]
     native = CATALOG[0]
     assert native.command == (

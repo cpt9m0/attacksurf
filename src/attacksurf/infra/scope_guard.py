@@ -14,7 +14,7 @@ from uuid import UUID
 
 import idna
 
-from attacksurf.domain.assets import MAX_URL_LENGTH, AssetType, InvalidAssetValue
+from attacksurf.domain.assets import MAX_URL_LENGTH, UPLOAD_PREFIX, AssetType, InvalidAssetValue
 from attacksurf.domain.cache import NullCache, ScanCache
 from attacksurf.domain.git_fetch import (
     ALLOWED_GIT_HOSTS,
@@ -153,6 +153,12 @@ class ScopeGuard(ScannerGate):
             raise ScopeError("Active scans are disabled on this instance.")
         if is_active and not self._ownership.is_verified(ctx.org_id, asset):
             raise ScopeError("Active checks need a verified asset.")
+        if (
+            asset.type is AssetType.REPO
+            and not asset.value.startswith(UPLOAD_PREFIX)
+            and not self._ownership.is_verified(ctx.org_id, asset)
+        ):
+            raise ScopeError("Repository ownership must be verified before analysis.")
         self._check_services(grant)
         target_host = self._target_host(asset)
         guarded_dns = _GuardedDns(self._dns, max_lookups=grant.dns_lookups)

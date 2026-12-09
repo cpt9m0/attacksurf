@@ -13,13 +13,14 @@ from uuid import UUID
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
-from attacksurf.domain.assets import AssetNotFound, AssetType
+from attacksurf.domain.assets import UPLOAD_PREFIX, AssetNotFound, AssetType
 from attacksurf.domain.jobs import TaskQueue
 from attacksurf.domain.scans import JobStatus
 from attacksurf.domain.verification import (
     GRACE_AFTER_FAILURE,
     PROOF_VALID_FOR,
     RECHECK_AFTER,
+    REPO_VERIFY_FILENAME,
     OwnershipState,
     VerificationMethod,
     VerificationStatus,
@@ -33,6 +34,7 @@ from attacksurf.infra.db.models import Asset, Job, Verification
 from attacksurf.infra.db.tenancy import get_scoped, scoped
 from attacksurf.services import jobs
 from attacksurf.services.audit import audit
+from attacksurf.services.github_app import is_repo_verified_by_installation
 
 # One re-verification run never queues more than this, so a mass expiry can't flood the queue.
 MAX_DUE_PER_RUN = 200
@@ -79,6 +81,42 @@ class VerificationView:
     expires_at: datetime | None
 
 
+def _verification_target(
+    session: Session, org_id: UUID, asset: Asset | None
+) -> tuple[VerificationMethod, str] | None:
+    """Return `(method, check_task_name)` for an active root eligible for explicit verification."""
+    if asset is None or not asset.is_active or asset.parent_id is not None:
+        return None
+    if asset.type is AssetType.DOMAIN:
+        return VerificationMethod.DNS_TXT, "passive.verify_ownership"
+    if (
+        asset.type is AssetType.REPO
+        and not asset.value.startswith(UPLOAD_PREFIX)
+        and not is_repo_verified_by_installation(session, org_id, asset.id)
+    ):
+        return VerificationMethod.REPO_FILE, "fetch.repository"
+    return None
+
+
+def ensure_repo_verification(session: Session, org_id: UUID, asset_id: UUID) -> Verification:
+    """Ensure a public-URL repository has a `repo_file` verification row. Does not commit."""
+    verification = session.scalars(
+        scoped(Verification, org_id).where(Verification.asset_id == asset_id).with_for_update()
+    ).one_or_none()
+    if verification is not None:
+        return verification
+    verification = Verification(
+        org_id=org_id,
+        asset_id=asset_id,
+        method=VerificationMethod.REPO_FILE,
+        token=new_token(),
+        status=VerificationStatus.PENDING,
+    )
+    session.add(verification)
+    session.flush()
+    return verification
+
+
 def start_verification(
     session: Session,
     queue: TaskQueue,
@@ -87,17 +125,19 @@ def start_verification(
     asset_id: UUID,
     actor_id: UUID | None,
 ) -> Verification:
-    """Issue (or re-issue) the TXT token for a root domain and queue its first check.
+    """Issue (or re-issue) the ownership token for a root domain or public repo and queue a check.
 
-    Re-issuing rotates the token and resets the proof to `pending`: the old record stops
-    counting the moment a new token exists, so a copied record can't be replayed.
-    Raises `AssetNotFound` unless `asset_id` is one of the org's active root domains.
+    Re-issuing rotates the token and resets the proof to `pending`: the old record or file stops
+    counting the moment a new token exists, so a copied value can't be replayed.
+    Raises `AssetNotFound` unless `asset_id` is an active root domain or public repository URL.
     """
     root = session.scalars(
         scoped(Asset, org_id).where(Asset.id == asset_id).with_for_update()
     ).one_or_none()
-    if root is None or root.type is not AssetType.DOMAIN or not root.is_active:
+    target = _verification_target(session, org_id, root)
+    if root is None or target is None:
         raise AssetNotFound("Asset not found.")
+    method, task_name = target
     verification = session.scalars(
         scoped(Verification, org_id).where(Verification.asset_id == root.id).with_for_update()
     ).one_or_none()
@@ -105,18 +145,21 @@ def start_verification(
         verification = Verification(
             org_id=org_id,
             asset_id=root.id,
-            method=VerificationMethod.DNS_TXT,
+            method=method,
             token=new_token(),
             status=VerificationStatus.PENDING,
         )
         session.add(verification)
     else:
+        verification.method = method
         verification.token = new_token()
         verification.status = VerificationStatus.PENDING
         verification.verified_at = None
         verification.expires_at = None
         verification.recheck_at = None
         verification.last_checked_at = None
+        verification.failed_attempts = 0
+        verification.retry_after = None
     session.flush()
     audit(
         session,
@@ -136,7 +179,7 @@ def start_verification(
         org_id=org_id,
         scan_id=None,
         stage="verify",
-        task_name="passive.verify_ownership",
+        task_name=task_name,
         asset_id=root.id,
     )
     session.refresh(verification)
@@ -162,15 +205,18 @@ def queue_check(
 ) -> Verification:
     """Queue another check of an existing proof, keeping its token ("Verify now").
 
-    The usual path is the scheduled re-check; this lets an admin trigger one right after
-    publishing the record, without rotating the token they just copied (`start_verification`
-    rotates). Raises `AssetNotFound` unless the asset is an active root with a proof.
+    The usual path is the scheduled re-check (for DNS) or scan fetch (for repos); this lets an
+    admin trigger one right after publishing the proof, without rotating the token they just
+    copied (`start_verification` rotates). Raises `AssetNotFound` unless the asset is an active
+    verifiable root with an existing proof.
     """
     root = session.scalars(
         scoped(Asset, org_id).where(Asset.id == asset_id).with_for_update()
     ).one_or_none()
-    if root is None or root.type is not AssetType.DOMAIN or not root.is_active:
+    target = _verification_target(session, org_id, root)
+    if root is None or target is None:
         raise AssetNotFound("Asset not found.")
+    _method, task_name = target
     verification = session.scalars(
         scoped(Verification, org_id).where(Verification.asset_id == root.id).with_for_update()
     ).one_or_none()
@@ -183,7 +229,7 @@ def queue_check(
         org_id=org_id,
         scan_id=None,
         stage="verify",
-        task_name="passive.verify_ownership",
+        task_name=task_name,
         asset_id=root.id,
     )
     return verification
@@ -246,12 +292,17 @@ def read_verification(session: Session, org_id: UUID, root_id: UUID) -> Verifica
     root = get_scoped(session, Asset, root_id, org_id)
     if root is None:
         return None
+    proof_name = (
+        REPO_VERIFY_FILENAME
+        if row.method is VerificationMethod.REPO_FILE
+        else record_name(root.value)
+    )
     return VerificationView(
         asset_id=root_id,
         status=row.status,
         state=ownership_state(row.status, row.expires_at, datetime.now(UTC)),
         method=row.method,
-        record_name=record_name(root.value),
+        record_name=proof_name,
         record_value=record_value(row.token),
         verified_at=row.verified_at,
         last_checked_at=row.last_checked_at,
@@ -292,6 +343,37 @@ def record_check(
     return verification.status
 
 
+def record_repo_check(
+    session: Session,
+    verification: Verification,
+    lines: tuple[str, ...],
+    *,
+    now: datetime | None = None,
+) -> VerificationStatus:
+    """Apply one fetched `.attacksurf-verify` check to a `repo_file` proof. Doesn't commit.
+
+    Unlike DNS TXT (which keeps a 1-day grace window across flaky nameservers), removing the file
+    from a freshly fetched default branch revokes a verified proof immediately.
+    """
+    del session  # matches `record_check`'s signature for caller symmetry
+    now = now or datetime.now(UTC)
+    found = matches(verification.token, lines)
+    verification.last_checked_at = now
+    verification.failed_attempts = 0
+    verification.retry_after = None
+    if found:
+        verification.status = VerificationStatus.VERIFIED
+        if verification.verified_at is None:
+            verification.verified_at = now
+        verification.recheck_at = None
+        verification.expires_at = now + PROOF_VALID_FOR
+    elif verification.status is VerificationStatus.VERIFIED:
+        verification.status = VerificationStatus.REVOKED
+        verification.expires_at = None
+        verification.recheck_at = None
+    return verification.status
+
+
 def record_failure(verification: Verification, *, now: datetime | None = None) -> None:
     """Count one failed lookup and push the next scheduled check back. Doesn't commit.
 
@@ -324,6 +406,7 @@ def due_verifications(
         .join(Asset, Asset.id == Verification.asset_id)
         .where(
             Asset.is_active.is_(True),
+            Verification.method == VerificationMethod.DNS_TXT,
             or_(
                 # Due at `recheck_at`, which is set well before `expires_at`, so a healthy
                 # proof is renewed while it still authorizes checks.

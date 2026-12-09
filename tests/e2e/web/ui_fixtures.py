@@ -1351,6 +1351,17 @@ def patch_populated_ui(  # noqa: PLR0915
         last_checked_at=two_hours_ago,
         expires_at=in_five_days,
     )
+    repo_proof_view = verifications.VerificationView(
+        asset_id=REPO_ID,
+        status=VerificationStatus.VERIFIED,
+        state=OwnershipState.VERIFIED,
+        method=VerificationMethod.REPO_FILE,
+        record_name=".attacksurf-verify",
+        record_value="attacksurf-verification=repo-token-9f2c8d1e4a7b6c5d",
+        verified_at=three_days_ago,
+        last_checked_at=two_hours_ago,
+        expires_at=in_five_days,
+    )
 
     finding_total = 10_500 if export_warning else len(finding_rows)
 
@@ -1420,7 +1431,7 @@ def patch_populated_ui(  # noqa: PLR0915
             patch.object(
                 verifications,
                 "read_verification",
-                lambda *_a, **_kw: proof_view,
+                lambda _s, _o, aid: repo_proof_view if aid == REPO_ID else proof_view,
             )
         )
         stack.enter_context(

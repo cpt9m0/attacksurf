@@ -45,9 +45,10 @@ from attacksurf.infra import public_suffix
 from attacksurf.infra.db.models import Artifact, Asset, Org, Scan
 from attacksurf.infra.db.tenancy import scoped
 from attacksurf.scanners.profiles import CODE_PROFILE
-from attacksurf.services import jobs
+from attacksurf.services import jobs, verifications
 from attacksurf.services.assets import record_asset
 from attacksurf.services.audit import audit
+from attacksurf.services.github_app import is_repo_verified_by_installation
 from attacksurf.services.scans import fail_scan
 from attacksurf.services.uploads import (
     AnalysisRequest,
@@ -160,6 +161,8 @@ def add_repo_url(
     asset.details = {**(asset.details or {}), "repo": repo_meta}
     session.flush()
     asset_id = asset.id
+    if not is_repo_verified_by_installation(session, org_id, asset_id):
+        verifications.ensure_repo_verification(session, org_id, asset_id)
 
     scan_id = uuid7()
     fetch_stats: dict[str, object] = {"source": "url"}
