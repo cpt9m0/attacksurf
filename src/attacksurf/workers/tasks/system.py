@@ -7,7 +7,7 @@ import structlog
 
 from attacksurf.infra.queue import CeleryTaskQueue
 from attacksurf.scanners.registry import registry
-from attacksurf.services import artifacts, osv, scan_schedules, vulnintel
+from attacksurf.services import artifacts, github_webhooks, osv, scan_schedules, vulnintel
 from attacksurf.workers import runtime
 from attacksurf.workers.app import app
 from attacksurf.workers.base import TrackedTask
@@ -55,6 +55,22 @@ def enqueue_due_scans() -> None:
         raise RuntimeError("Scan schedule tick failed.") from None
     if count:
         log.info("scheduled scans queued", count=count)
+
+
+@app.task(name="passive.dispatch_github_rescans")
+def dispatch_github_rescans() -> None:
+    """Beat entry point for eligible GitHub pushes and interrupted publications."""
+    try:
+        with runtime.session_factory()() as session:
+            github_webhooks.dispatch_due_rescans(
+                session,
+                CeleryTaskQueue(app),
+                now=datetime.now(UTC),
+                max_starts_per_hour=runtime.settings().scan_max_starts_per_hour,
+            )
+    except Exception as exc:
+        log.error("GitHub rescan tick failed", error=type(exc).__name__)
+        raise RuntimeError("GitHub rescan tick failed.") from None
 
 
 @app.task(name="passive.vulnintel_sync")

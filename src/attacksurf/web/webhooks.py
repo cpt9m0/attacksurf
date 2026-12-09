@@ -1,23 +1,23 @@
 """Public webhook endpoints authenticated by HMAC-SHA256 signatures (no session cookie)."""
 
 import json
+from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 
-import structlog
 from flask import Blueprint, Response, jsonify, request
 
 from attacksurf.domain.github_app import verify_webhook_signature
-from attacksurf.services import github_app as github_app_service
+from attacksurf.services import github_webhooks
 from attacksurf.web.auth import get_settings
 from attacksurf.web.db import get_session
 
 bp = Blueprint("webhooks", __name__, url_prefix="/webhooks")
-log = structlog.get_logger(__name__)
 
 
 @bp.post("/github")
 def github() -> Response:
-    """Receive signed GitHub App webhooks (`installation` events; `push` follows in #91)."""
+    """Receive signed GitHub App push and installation webhooks."""
     secret = get_settings().github_webhook_secret
     if secret is None:
         return _json_error(503, "Service Unavailable", "GitHub webhooks are not configured.")
@@ -32,9 +32,30 @@ def github() -> Response:
         return _json_error(400, "Bad Request", "Webhook payload must be a JSON object.")
 
     event = request.headers.get("X-GitHub-Event", "").strip().lower()
-    if event == "installation":
-        return _handle_installation_webhook(body)
-    return jsonify(ok=True, event=event or "unknown", handled=event == "ping")
+    if event not in github_webhooks.HANDLED_EVENTS:
+        return jsonify(ok=True, event=event or "unknown", handled=event == "ping")
+
+    return _receive(event, body)
+
+
+def _receive(event: str, body: dict[str, Any]) -> Response:
+    delivery = request.headers.get("X-GitHub-Delivery", "")
+    try:
+        delivery_id = UUID(delivery)
+        if str(delivery_id) != delivery.lower():
+            raise ValueError
+    except ValueError:
+        return _json_error(400, "Bad Request", "Invalid GitHub delivery ID.")
+    try:
+        handled = github_webhooks.receive_event(
+            get_session(), event, delivery_id, body, now=datetime.now(UTC)
+        )
+    except github_webhooks.InvalidWebhook as exc:
+        return _json_error(400, "Bad Request", str(exc))
+    result = {"ok": True, "event": event, "handled": handled}
+    if isinstance(action := body.get("action"), str) and event != "push":
+        result["action"] = action
+    return jsonify(result)
 
 
 def _parse_json_object(payload: bytes) -> dict[str, Any] | None:
@@ -43,39 +64,6 @@ def _parse_json_object(payload: bytes) -> dict[str, Any] | None:
     except ValueError:
         return None
     return parsed if isinstance(parsed, dict) else None
-
-
-def _handle_installation_webhook(body: dict[str, Any]) -> Response:
-    action = body.get("action")
-    installation = body.get("installation")
-    if not isinstance(action, str) or not action.strip() or not isinstance(installation, dict):
-        return _json_error(400, "Bad Request", "Invalid installation event payload.")
-    raw_id = installation.get("id")
-    if not isinstance(raw_id, int) or isinstance(raw_id, bool) or raw_id <= 0:
-        return _json_error(400, "Bad Request", "Invalid installation ID.")
-    account_obj = installation.get("account")
-    account_login = account_obj.get("login") if isinstance(account_obj, dict) else None
-    account_type = account_obj.get("type") if isinstance(account_obj, dict) else None
-
-    updated = github_app_service.handle_installation_event(
-        get_session(),
-        action=action.strip().lower(),
-        installation_id=raw_id,
-        account=account_login if isinstance(account_login, str) else None,
-        account_type=account_type if isinstance(account_type, str) else None,
-    )
-    log.info(
-        "github_webhook_installation",
-        action=action.strip().lower(),
-        installation_id=raw_id,
-        handled=updated is not None,
-    )
-    return jsonify(
-        ok=True,
-        event="installation",
-        action=action.strip().lower(),
-        handled=updated is not None,
-    )
 
 
 def _json_error(status: int, error: str, message: str) -> Response:

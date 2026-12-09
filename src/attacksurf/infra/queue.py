@@ -90,6 +90,11 @@ def celery_config(settings: Settings) -> dict[str, Any]:
                 "schedule": crontab(),
                 "options": {"expires": 60},
             },
+            "dispatch-github-rescans": {
+                "task": "passive.dispatch_github_rescans",
+                "schedule": crontab(),
+                "options": {"expires": 60},
+            },
             # Daily vulnerability intelligence sync (#74: NVD, CISA KEV, FIRST EPSS).
             "sync-vuln-intel": {
                 "task": "passive.vulnintel_sync",

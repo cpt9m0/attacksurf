@@ -215,11 +215,11 @@ def test_http_client_replays_recorded_fixtures_for_app_installation_token_and_re
     assert inst.suspended is False
 
     token = client.mint_installation_token(
-        424242, repositories=("payments-api",), permissions={"contents": "read"}
+        424242, repository_ids=(50001,), permissions={"contents": "read"}
     )
     assert token.token == "fixture-ephemeral-installation-token-do-not-store"
     post_body = json.loads(http.requests[2][2].decode("utf-8"))
-    assert post_body == {"repositories": ["payments-api"], "permissions": {"contents": "read"}}
+    assert post_body == {"repository_ids": [50001], "permissions": {"contents": "read"}}
 
     repos = client.list_installation_repositories(token)
     assert [r.full_name for r in repos] == [

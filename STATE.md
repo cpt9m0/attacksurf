@@ -2,30 +2,27 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-09 · **Branch:** `216-git-history-secrets` · **Issue:** #216
+**Updated:** 2026-12-09 · **Branch:** `91-github-push-rescans` · **Issue:** #91
 
 ## Status
 
-Implemented locally. The PostgreSQL suite passed with 4,997 tests and 91.22% coverage. All 49
-real sandbox tests passed under runc, and all 16 Chromium repository layout tests passed.
-Ruff, Pyright, import-linter, pre-commit and the production analyzer lock check passed.
+GitHub App push rescans are implemented locally. The PostgreSQL suite passed with 5,011 tests
+and 91.17% coverage (155 skipped). Ruff, Pyright, import-linter, pre-commit and the Alembic
+upgrade/downgrade round trip passed.
 
 ## Last task
 
-- A verified fetch releases its exact Git pack to the four code analyzers in one workflow.
-- Gitleaks scans the tip tree and fetched history, groups identical credentials, and records
-  historical commit SHAs. A later clean shallow scan leaves previously exposed keys open.
-- The scan page shows the requested fetch depth and coverage gaps. Updated ADR 0039 and the
-  multi-platform analyzer digests. A clean gitleaks build reproduced its locked digest.
+- Signed GitHub deliveries are deduplicated and default-branch pushes coalesce for 60 seconds.
+- The minute dispatcher recovers interrupted publication with the committed fetch job ID.
+- The fetch worker mints repository-scoped installation tokens and records the fetched SHA.
+- Installation access removal cancels pending work and prevents fetched packs from entering analysis.
 
 ## Next step
 
-Review the #216 draft PR and its CI checks. The main-branch CI workflow publishes the locked
-images to GHCR after its checks pass.
+Review the #91 draft PR and check CI before marking it ready.
 
 ## Notes for the next agent
 
-- Use `SCALE_BUDGET_SECONDS=180` for the full suite on a 2-core dev machine. Set
-  `TEST_DATABASE_URL` to a disposable PostgreSQL `*_test` database outside `make test`.
-- Authenticated GitHub App fetches can use installation proof. The production fetch task still
-  needs the existing authorization-provider wiring before it can use that path.
+- Deploy migration `0022` with the web and worker changes. Enable GitHub App Push events and run
+  Beat and the passive, fetch and sandbox analysis workers.
+- Use `SCALE_BUDGET_SECONDS=180` and a disposable PostgreSQL `*_test` database for the full suite.

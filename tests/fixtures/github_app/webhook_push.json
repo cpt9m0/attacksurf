@@ -1,0 +1,8 @@
+{
+  "ref": "refs/heads/main",
+  "before": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "after": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "deleted": false,
+  "installation": {"id": 424242},
+  "repository": {"id": 50001, "full_name": "acme-corp/payments-api", "default_branch": "main"}
+}

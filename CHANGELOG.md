@@ -6,6 +6,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
 ## [Unreleased]
 
 ### Added
+- Default-branch pushes to imported GitHub App repositories queue a fresh code scan after a
+  60-second quiet period (#91). Each scan uses a repository-scoped read token and records the
+  fetched commit SHA. Signed webhook deliveries are deduplicated in PostgreSQL.
 - Code analysis for verified Git fetches (`#216`, ADR 0039). Gitleaks scans shallow history
   as well as the tip tree, reports removed credentials with their commit SHA, and merges
   tree and history occurrences of the same credential. Scan results show the fetch depth

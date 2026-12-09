@@ -1,8 +1,10 @@
 """Integration tests for add_repo_url, run_repo_fetch, and fetch.repository (#88)."""
 
 import secrets
+from base64 import b64encode
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 import pytest
@@ -24,7 +26,16 @@ from attacksurf.domain.jobs import JobTask, TransientJobError
 from attacksurf.domain.scanners import AssetRef
 from attacksurf.domain.scans import JobStatus, ScanNotQueued, ScanStatus
 from attacksurf.infra.crypto import EnvelopeCipher
-from attacksurf.infra.db.models import Artifact, Asset, AuditLog, Job, Org, Scan, User
+from attacksurf.infra.db.models import (
+    Artifact,
+    Asset,
+    AuditLog,
+    GitHubInstallation,
+    Job,
+    Org,
+    Scan,
+    User,
+)
 from attacksurf.infra.git_fetcher import DulwichGitFetcher
 from attacksurf.infra.storage import LocalArtifactStore
 from attacksurf.services import repo_fetches, repos
@@ -32,6 +43,7 @@ from attacksurf.workers import runtime
 from attacksurf.workers.tasks import fetch as fetch_task
 from tests.fakes import FakeQueue
 from tests.helpers import make_settings
+from tests.integration.services.test_github_app import FakeGitHubAppClient
 from tests.unit.infra.test_git_fetcher import (
     FIXTURES,
     GITHUB_SHA,
@@ -380,51 +392,113 @@ def test_run_repo_fetch_retries_transient_stall_and_cleans_partial_data(
     assert leftover == []
 
 
-def test_run_repo_fetch_passes_authorization_seam_without_persisting_it(
-    db_session: Session, tmp_path: Path
+def _link_repo_for_fetch(db_session: Session, org_id: UUID, asset_id: UUID) -> None:
+    installation = GitHubInstallation(
+        org_id=org_id, installation_id=424242, account="octocat", account_type="User"
+    )
+    db_session.add(installation)
+    db_session.flush()
+    asset = db_session.get_one(Asset, asset_id)
+    asset.details = {
+        **asset.details,
+        "github": {
+            "installation_db_id": str(installation.id),
+            "installation_id": 424242,
+            "full_name": "octocat/Hello-World",
+            "repo_id": 50001,
+            "default_branch": "master",
+            "verified_by_installation": True,
+        },
+    }
+    db_session.commit()
+
+
+def _revoke_installation_at(
+    db_session: Session, asset_id: UUID, monkeypatch: pytest.MonkeyPatch, when: str | None
+) -> None:
+    def revoke() -> None:
+        current = db_session.get_one(Asset, asset_id)
+        current.details = {
+            **current.details,
+            "github": {**current.details["github"], "verified_by_installation": False},
+        }
+        db_session.commit()
+
+    if when == "before_fetch":
+        revoke()
+    elif when == "after_fetch":
+        commit_fetch = repo_fetches._commit_fetch
+
+        def revoke_then_commit(*args: Any, **kwargs: Any) -> repo_fetches.FetchRecord | None:
+            revoke()
+            return commit_fetch(*args, **kwargs)
+
+        monkeypatch.setattr(repo_fetches, "_commit_fetch", revoke_then_commit)
+
+
+@pytest.mark.parametrize("revoked", [None, "before_fetch", "after_fetch"])
+def test_fetch_worker_mints_repository_token_and_requires_access(
+    db_session: Session,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    revoked: str | None,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     org, user = _org_and_user(db_session)
+    org_id = org.id
+    queue = FakeQueue(db_session)
     added = repos.add_repo_url(
         db_session,
-        FakeQueue(db_session),
-        org_id=org.id,
+        queue,
+        org_id=org_id,
         raw_url="https://github.com/octocat/Hello-World",
         actor_id=user.id,
     )
+    _link_repo_for_fetch(db_session, org_id, added.asset_id)
+
+    _revoke_installation_at(db_session, added.asset_id, monkeypatch, revoked)
     store, _ = _make_store(tmp_path)
     gate = _FixtureFetchGate(_github_v2_responses())
-    secret_header = "Basic eC1hY2Nlc3MtdG9rZW46Z2hzX3NlY3JldA=="
+    client = FakeGitHubAppClient()
+    monkeypatch.setattr(fetch_task, "build_github_app_client", lambda *_: client)
+    monkeypatch.setattr(runtime, "settings", make_settings)
+    monkeypatch.setattr(runtime, "session_factory", lambda: lambda: db_session)
+    monkeypatch.setattr(runtime, "dns_resolver", lambda: None)
+    monkeypatch.setattr(runtime, "repo_fetch_gate", lambda: gate)
+    monkeypatch.setattr(runtime, "artifact_store", lambda: store)
+    monkeypatch.setattr(runtime, "artifact_policy", _policy)
+    monkeypatch.setattr(fetch_task, "CeleryTaskQueue", lambda _: queue)
 
-    def _auth_provider(org_id: UUID, asset: AssetRef) -> str | None:
-        del org_id, asset
-        return secret_header
+    fetch_task.repository.run(org_id=str(org_id), job_id=str(added.job_id))
 
-    record = repo_fetches.run_repo_fetch(
-        db_session,
-        org.id,
-        added.job_id,
-        gate=gate,
-        store=store,
-        policy=_policy(),
-        fetcher=DulwichGitFetcher(),
-        depth=50,
-        timeout_seconds=180.0,
-        retry_allowed=False,
-        authorization_provider=_auth_provider,
-    )
+    scan = db_session.get_one(Scan, added.scan_id)
+    job = db_session.get_one(Job, added.job_id)
+    if revoked is not None:
+        assert scan.status is ScanStatus.FAILED
+        assert job.status is JobStatus.FAILED
+        assert queue.workflows == []
+        if revoked == "before_fetch":
+            assert gate.calls == []
+        else:
+            artifact = db_session.scalars(select(Artifact).where(Artifact.org_id == org_id)).one()
+            assert artifact.deleted_at is not None
+        return
 
-    assert record is not None
-    assert gate.calls[0][1] == secret_header
-    # Ensure secret header never landed in Asset, Scan, Job, or AuditLog.
-    scan = db_session.get(Scan, added.scan_id)
-    asset = db_session.get(Asset, added.asset_id)
-    audits = db_session.scalars(select(AuditLog).where(AuditLog.org_id == org.id)).all()
-    persisted = (
-        scan.stats if scan else None,
-        asset.details if asset else None,
-        [a.details for a in audits],
-    )
-    assert secret_header not in repr(persisted)
+    token = "ephemeral-token-424242-1"
+    header = "Basic " + b64encode(f"x-access-token:{token}".encode()).decode()
+    assert client.minted_calls == [(424242, (50001,), {"contents": "read"})]
+    assert gate.calls == [(AssetRef(type=AssetType.REPO, value=added.asset_value), header)]
+    assert scan.stats["commit_sha"] == GITHUB_SHA
+    assert scan.stats["repo_installation_auth"] is True
+    assert job.status is JobStatus.COMPLETED
+    assert len(queue.workflows) == 1
+    audits = db_session.scalars(select(AuditLog).where(AuditLog.org_id == org_id)).all()
+    details = db_session.get_one(Asset, added.asset_id).details
+    persisted = repr((scan.stats, details, job.error, [a.details for a in audits]))
+    assert token not in persisted
+    assert header not in persisted
+    assert token not in caplog.text
+    assert header not in caplog.text
 
 
 def test_run_repo_fetch_fails_scan_and_deletes_artifact_on_commit_error(

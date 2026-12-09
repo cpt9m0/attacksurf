@@ -753,9 +753,11 @@ Server-rendered Jinja templates + HTMX for partial updates (polling for job prog
   on provider failure. Admins also connect a GitHub App installation (#90) using a single-use
   session-bound `state` token, list accessible repositories, import selected ones as verified
   `repo` assets (`Asset.details["github"]`), and disconnect installations; `POST /webhooks/github`
-  (`web/webhooks.py`, HMAC-SHA256 verified) processes `installation` lifecycle events (`deleted`,
-  `suspend`, `unsuspend`). `/api/v1/github/installations` and its repository/disconnect subroutes
-  expose the same tenant-scoped services over JSON.
+  verifies HMAC-SHA256, deduplicates deliveries in PostgreSQL and handles installation lifecycle,
+  repository access removal and default-branch pushes (#91, ADR 0040). Celery Beat dispatches
+  debounced pushes to `fetch.repository`, where a repository-scoped installation token authorizes
+  a fresh Git pack for code analysis. `/api/v1/github/installations` and its repository/disconnect
+  subroutes expose the tenant-scoped installation services over JSON.
 - `/api/v1/assets` (session auth, writes need `X-CSRFToken`): `GET` list, `POST {"value"}` adds a
   root domain (201 / 422 / 409), `GET /<id>` detail with relations, `GET /<id>/findings`,
   `GET /<id>/scans`, `POST /<id>/archive` (admin). Errors are `{"error", "message"}`.

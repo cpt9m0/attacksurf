@@ -12,7 +12,8 @@ Per-job fetch seam for #91:
     updated in the database and `GitHubInstallationRevoked` is raised.
 """
 
-from collections.abc import Sequence
+from base64 import b64encode
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -21,10 +22,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from attacksurf.domain.assets import AssetError, AssetSource, AssetType
+from attacksurf.domain.git_fetch import GitFetchError, GitFetchTransientError
 from attacksurf.domain.github_app import (
     MAX_GITHUB_ACCOUNT_LENGTH,
     MAX_GITHUB_ACCOUNT_TYPE_LENGTH,
     MAX_SELECTED_REPOS_PER_IMPORT,
+    GitHubApiError,
     GitHubAppClient,
     GitHubAppError,
     GitHubInstallationConflict,
@@ -39,6 +42,7 @@ from attacksurf.domain.github_app import (
     github_install_url,
     github_repo_asset_value,
 )
+from attacksurf.domain.scanners import AssetRef
 from attacksurf.infra.db.models import Asset, GitHubInstallation
 from attacksurf.infra.db.tenancy import get_scoped, scoped
 from attacksurf.services.assets import record_asset
@@ -330,11 +334,16 @@ def mint_repo_fetch_token(
         raise GitHubInstallationNotFound("Repository is not linked to a GitHub App installation.")
     gh_installation_id = gh_meta.get("installation_id")
     full_name = gh_meta.get("full_name")
+    repo_id = gh_meta.get("repo_id")
     default_branch = gh_meta.get("default_branch") or "main"
     if (
         not isinstance(gh_installation_id, int)
         or isinstance(gh_installation_id, bool)
         or gh_installation_id <= 0
+        or not isinstance(repo_id, int)
+        or isinstance(repo_id, bool)
+        or repo_id <= 0
+        or gh_meta.get("verified_by_installation") is not True
         or not isinstance(full_name, str)
         or "/" not in full_name
         or not isinstance(default_branch, str)
@@ -354,13 +363,12 @@ def mint_repo_fetch_token(
             suspended=installation.status is InstallationStatus.SUSPENDED,
         )
     installation_pk = installation.id
-    repo_name = full_name.split("/", 1)[1]
     # Release DB transaction before network call.
     session.rollback()
     try:
         token = client.mint_installation_token(
             gh_installation_id,
-            repositories=(repo_name,),
+            repository_ids=(repo_id,),
             permissions=_REPO_FETCH_PERMISSIONS,
         )
     except GitHubInstallationRevoked as exc:
@@ -447,10 +455,25 @@ def handle_installation_event(
     if row is None:
         return None
 
-    changed = _sync_installation_account(row, account=account, account_type=account_type)
+    apply_installation_event(
+        session, row, action=action, account=account, account_type=account_type
+    )
+    session.commit()
+    return _to_view(row)
+
+
+def apply_installation_event(
+    session: Session,
+    row: GitHubInstallation,
+    *,
+    action: str,
+    account: str | None,
+    account_type: str | None,
+) -> None:
+    """Apply a lifecycle event without committing the caller's delivery claim."""
+    _sync_installation_account(row, account=account, account_type=account_type)
     audit_action = _apply_installation_action(row, action)
     if audit_action is not None:
-        changed = True
         audit(
             session,
             row.org_id,
@@ -460,10 +483,6 @@ def handle_installation_event(
             target_id=str(row.id),
             details={"installation_id": row.installation_id, "account": row.account},
         )
-    if changed:
-        session.commit()
-        session.refresh(row)
-    return _to_view(row)
 
 
 def _sync_installation_account(
@@ -570,3 +589,38 @@ def _to_view(row: GitHubInstallation) -> InstallationView:
         updated_at=row.updated_at,
         uninstalled_at=row.uninstalled_at,
     )
+
+
+def repo_fetch_authorization(
+    session: Session,
+    build_client: Callable[[], GitHubAppClient],
+    org_id: UUID,
+    asset_id: UUID,
+    target: AssetRef,
+) -> str | None:
+    """Supply credentials for a linked asset, checking the path before minting."""
+    asset = get_scoped(session, Asset, asset_id, org_id)
+    if asset is None or asset.value != target.value or not asset.is_active:
+        raise GitFetchError("Repository asset is unavailable.")
+    metadata = asset.details.get("github")
+    if metadata is None:
+        session.rollback()
+        return None
+    try:
+        if (
+            not isinstance(metadata, dict)
+            or not isinstance(full_name := metadata.get("full_name"), str)
+            or github_repo_asset_value(full_name) != target.value
+        ):
+            raise GitFetchError("GitHub App repository path does not match the fetch target.")
+        client = build_client()
+        try:
+            credentials = mint_repo_fetch_token(session, client, org_id=org_id, asset_id=asset_id)
+        finally:
+            client.close()
+    except GitHubApiError:
+        raise GitFetchTransientError("GitHub App token request failed.") from None
+    except (AssetError, GitHubAppError):
+        raise GitFetchError("GitHub App repository access is unavailable.") from None
+    encoded = b64encode(f"x-access-token:{credentials.token.token}".encode()).decode("ascii")
+    return f"Basic {encoded}"

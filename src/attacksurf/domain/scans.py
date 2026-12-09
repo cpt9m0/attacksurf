@@ -44,6 +44,7 @@ class ScanStatus(StrEnum):
 class ScanTrigger(StrEnum):
     USER = "user"
     SCHEDULE = "schedule"
+    WEBHOOK = "webhook"
 
 
 class ScheduleFrequency(StrEnum):

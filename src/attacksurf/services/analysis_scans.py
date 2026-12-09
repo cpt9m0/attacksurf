@@ -39,6 +39,7 @@ from attacksurf.infra.scanner_runner import run_scanner
 from attacksurf.scanners.registry import ScannerRegistry
 from attacksurf.services import jobs, scans
 from attacksurf.services.artifacts import delete_artifact, stage_artifact
+from attacksurf.services.github_app import is_repo_verified_by_installation
 from attacksurf.services.scan_results import persist_scan_output
 from attacksurf.services.scans import TERMINAL, load_job_scan
 
@@ -159,6 +160,10 @@ def _prepare_run(
         if (
             isinstance(commit, str)
             and is_valid_commit_sha(commit)
+            and (
+                not stats.get("repo_installation_auth")
+                or is_repo_verified_by_installation(session, org_id, asset.id)
+            )
             and stats.get("repo_analysis")
             == {"artifact_id": str(artifact_id), "commit_sha": commit}
         ):
