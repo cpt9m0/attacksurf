@@ -370,14 +370,14 @@ class HttpGitHubAppClient:
         self,
         installation_id: int,
         *,
-        repositories: Sequence[str] | None = None,
+        repository_ids: Sequence[int] | None = None,
         permissions: Mapping[str, str] | None = None,
     ) -> InstallationToken:
         if installation_id <= 0:
             raise GitHubApiError("Invalid GitHub installation ID.")
         payload: dict[str, Any] = {}
-        if repositories is not None:
-            payload["repositories"] = list(repositories)
+        if repository_ids is not None:
+            payload["repository_ids"] = list(repository_ids)
         if permissions is not None:
             payload["permissions"] = dict(permissions)
         raw_body = json.dumps(payload).encode("utf-8") if payload else b""

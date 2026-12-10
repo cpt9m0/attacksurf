@@ -56,6 +56,9 @@ own key) **triages, prioritizes, and explains** them in plain language with fix 
 - **Verified Git repositories** use `.attacksurf-verify` on the default branch to prove ownership.
   The code profile scans the fetched tree, and gitleaks checks the
   shallow history for removed credentials. Historical evidence includes the commit SHA.
+- **GitHub App repositories** automatically scan after a default-branch push. Rapid pushes
+  coalesce into one scan, which records the commit fetched with a repository-scoped installation
+  token.
 - **Binary and mobile app upload** (early): upload an ELF, PE or Mach-O executable, an APK or an IPA; it is identified by its SHA-256, stored encrypted, never run, and queued for analysis (analyzers are coming)
 - **Asset inventory**: add the domains you own, then browse everything discovered under them
   (filters, search, open findings per asset) and the asset graph: domain → subdomain → CNAME → IP

@@ -38,7 +38,7 @@ from attacksurf.domain.git_fetch import (
 )
 from attacksurf.domain.jobs import JobError, JobNotFound, JobTask, TaskQueue, TransientJobError
 from attacksurf.domain.scanners import AssetRef
-from attacksurf.domain.scans import JobStatus, ScanStatus
+from attacksurf.domain.scans import JobStatus, ScanStatus, ScanTrigger
 from attacksurf.domain.scope import ScopeError, ScopePolicyError
 from attacksurf.infra.db.models import Artifact, Asset, Job, Scan
 from attacksurf.infra.db.tenancy import get_scoped, scoped
@@ -74,6 +74,7 @@ class _PreparedFetch:
     asset_ref: AssetRef
     requested_ref: str | None
     is_verify_only: bool = False
+    requires_installation: bool = False
 
 
 class _StreamAborted(Exception):
@@ -185,10 +186,12 @@ def run_repo_fetch(
 
     try:
         authorization = (
-            authorization_provider(org_id, prepared.asset_ref)
+            authorization_provider(org_id, prepared.asset_id, prepared.asset_ref)
             if authorization_provider is not None
             else None
         )
+        if prepared.requires_installation and authorization is None:
+            raise GitFetchError("GitHub App repository access is unavailable.")
         grant = gate.check_fetch(
             prepared.asset_ref,
             authorization=authorization,
@@ -196,7 +199,8 @@ def run_repo_fetch(
             total_timeout_seconds=timeout_seconds,
         )
     except (ScopeError, ScopePolicyError, JobError) as exc:
-        _fail_fetch(session, prepared, exc)
+        session.rollback()
+        _handle_stream_error(session, prepared, exc, retry_allowed=retry_allowed)
         return None
 
     try:
@@ -310,6 +314,7 @@ def _prepare_fetch(session: Session, org_id: UUID, job_id: UUID) -> _PreparedFet
     asset_id = asset.id
     asset_ref = AssetRef(type=asset.type, value=asset.value)
 
+    requires_installation = scan.triggered_by is ScanTrigger.WEBHOOK
     scan.status = ScanStatus.RUNNING
     if scan.started_at is None:
         scan.started_at = func.now()
@@ -321,6 +326,7 @@ def _prepare_fetch(session: Session, org_id: UUID, job_id: UUID) -> _PreparedFet
         asset_id=asset_id,
         asset_ref=asset_ref,
         requested_ref=requested_ref,
+        requires_installation=requires_installation,
     )
 
 
@@ -493,12 +499,15 @@ def _commit_fetch(
         jobs.mark_job_skipped(session, prepared.org_id, prepared.job_id, "Asset no longer exists.")
         return None
 
-    needs_verify = prepared.is_verify_only or not is_repo_verified_by_installation(
-        session, prepared.org_id, prepared.asset_id
-    )
+    needs_verify = _fetched_pack_needs_verification(session, prepared, authenticated)
     if scan is not None:
         _record_fetched_scan_metadata(
-            asset, scan, artifact_id=artifact_id, fetched=fetched, depth=depth
+            asset,
+            scan,
+            artifact_id=artifact_id,
+            fetched=fetched,
+            depth=depth,
+            authenticated=authenticated,
         )
 
     job.status = JobStatus.COMPLETED
@@ -585,6 +594,15 @@ def _commit_fetch(
     )
 
 
+def _fetched_pack_needs_verification(
+    session: Session, prepared: _PreparedFetch, authenticated: bool
+) -> bool:
+    verified = is_repo_verified_by_installation(session, prepared.org_id, prepared.asset_id)
+    if authenticated and not verified:
+        raise GitFetchError("GitHub App repository access is unavailable.")
+    return prepared.is_verify_only or not verified
+
+
 def _publish_fetched_workflow(
     session: Session,
     store: ArtifactStore,
@@ -619,6 +637,7 @@ def _record_fetched_scan_metadata(
     artifact_id: UUID,
     fetched: GitFetchResult,
     depth: int,
+    authenticated: bool,
 ) -> None:
     existing_repo = asset.details.get("repo") if isinstance(asset.details, dict) else None
     repo_meta = dict(existing_repo) if isinstance(existing_repo, dict) else {}
@@ -632,6 +651,7 @@ def _record_fetched_scan_metadata(
     )
     asset.details = {**(asset.details or {}), "repo": repo_meta}
     scan.stats = {
+        **({"repo_installation_auth": True} if authenticated else {}),
         **(scan.stats or {}),
         "revision": fetched.commit_sha,
         "commit_sha": fetched.commit_sha,

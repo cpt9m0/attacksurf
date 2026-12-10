@@ -551,6 +551,31 @@ class GitHubInstallation(TenantScoped, Timestamps, Base):
     uninstalled_at: Mapped[datetime | None]
 
 
+class GitHubWebhookDelivery(TenantScoped, Timestamps, Base):
+    """A delivery claimed atomically with its state change."""
+
+    __tablename__ = "github_webhook_deliveries"
+    __table_args__ = (UniqueConstraint("org_id", "delivery_id"),)
+
+    delivery_id: Mapped[UUID]
+
+
+class GitHubPendingRescan(TenantScoped, Timestamps, Base):
+    """The next eligible push and any committed fetch awaiting broker publication."""
+
+    __tablename__ = "github_pending_rescans"
+    __table_args__ = (
+        UniqueConstraint("org_id", "asset_id"),
+        Index("ix_github_pending_rescans_due_at", "due_at"),
+    )
+
+    asset_id: Mapped[UUID] = mapped_column(ForeignKey("assets.id", ondelete="CASCADE"))
+    installation_id: Mapped[int] = mapped_column(BigInteger)
+    ref: Mapped[str] = mapped_column(Text)
+    due_at: Mapped[datetime | None]
+    publish_job_id: Mapped[UUID | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"))
+
+
 class VulnCve(Timestamps, Base):
     """Global CVE reference catalog synced from NVD, CISA KEV, and FIRST EPSS (#74).
 

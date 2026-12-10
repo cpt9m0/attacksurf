@@ -77,7 +77,7 @@ class FakeGitHubAppClient:
             else self.user_installations_by_code
         )
         self.rate_limited_installations = rate_limited_installations or set()
-        self.minted_calls: list[tuple[int, tuple[str, ...] | None, dict[str, str] | None]] = []
+        self.minted_calls: list[tuple[int, tuple[int, ...] | None, dict[str, str] | None]] = []
         self._counter = 0
 
     def get_app(self) -> GitHubAppInfo:
@@ -112,13 +112,13 @@ class FakeGitHubAppClient:
         self,
         installation_id: int,
         *,
-        repositories: Sequence[str] | None = None,
+        repository_ids: Sequence[int] | None = None,
         permissions: Mapping[str, str] | None = None,
     ) -> InstallationToken:
         self.minted_calls.append(
             (
                 installation_id,
-                tuple(repositories) if repositories is not None else None,
+                tuple(repository_ids) if repository_ids is not None else None,
                 dict(permissions) if permissions is not None else None,
             )
         )
@@ -325,7 +325,7 @@ def test_mint_repo_fetch_token_mints_scoped_ephemeral_token_per_job_and_never_st
     assert creds_1.default_branch == "main"
     # Fresh token minted per job, scoped to one repository with read-only contents permission.
     assert creds_1.token.token != creds_2.token.token
-    assert client.minted_calls[-1] == (424242, ("payments-api",), {"contents": "read"})
+    assert client.minted_calls[-1] == (424242, (50001,), {"contents": "read"})
     # Never stored in audit logs or asset details.
     audits = db_session.scalars(scoped(AuditLog, acme.id)).all()
     assert creds_1.token.token not in str([a.details for a in audits])

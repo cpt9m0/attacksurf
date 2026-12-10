@@ -156,7 +156,7 @@ class RepoFetchGate(Protocol):
 class AuthorizationProvider(Protocol):
     """Optional per-job auth-header supplier seam for authenticated forges (#91)."""
 
-    def __call__(self, org_id: UUID, asset: AssetRef) -> str | None: ...
+    def __call__(self, org_id: UUID, asset_id: UUID, asset: AssetRef, /) -> str | None: ...
 
 
 class RepoFetcher(Protocol):

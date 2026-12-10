@@ -42,7 +42,7 @@ from attacksurf.domain.scans import (
 )
 from attacksurf.domain.scope import ScopeError, check_public_hostname
 from attacksurf.infra import public_suffix
-from attacksurf.infra.db.models import Artifact, Asset, Org, Scan
+from attacksurf.infra.db.models import Artifact, Asset, Job, Org, Scan
 from attacksurf.infra.db.tenancy import scoped
 from attacksurf.scanners.profiles import CODE_PROFILE
 from attacksurf.services import jobs, verifications
@@ -164,21 +164,8 @@ def add_repo_url(
     if not is_repo_verified_by_installation(session, org_id, asset_id):
         verifications.ensure_repo_verification(session, org_id, asset_id)
 
-    scan_id = uuid7()
-    fetch_stats: dict[str, object] = {"source": "url"}
-    if clean_ref is not None:
-        fetch_stats["ref"] = clean_ref
-    scan = Scan(
-        id=scan_id,
-        org_id=org_id,
-        root_asset_id=asset_id,
-        profile=CODE_PROFILE,
-        status=ScanStatus.QUEUED,
-        triggered_by=ScanTrigger.USER,
-        stats={"repo_fetch": fetch_stats},
-    )
-    session.add(scan)
-    session.flush()
+    scan, job = record_repo_fetch(session, asset, ref=clean_ref, trigger=ScanTrigger.USER)
+    scan_id, job_id = scan.id, job.id
     audit_details: dict[str, object] = {
         "value": target.canonical,
         "scan_id": str(scan_id),
@@ -194,17 +181,11 @@ def add_repo_url(
         target_id=str(asset_id),
         details=audit_details,
     )
+    session.commit()
     try:
-        job = jobs.create_job(
-            session,
-            queue,
-            org_id=org_id,
-            scan_id=scan_id,
-            stage="fetch",
-            task_name=REPO_FETCH_TASK,
-            asset_id=asset_id,
-        )
+        queue.enqueue(REPO_FETCH_TASK, org_id=org_id, job_id=job_id)
     except Exception as exc:
+        jobs.mark_job_failed(session, org_id, job_id, exc)
         log.warning(
             "repo fetch not queued",
             org_id=str(org_id),
@@ -219,8 +200,32 @@ def add_repo_url(
         asset_id=asset_id,
         asset_value=target.canonical,
         scan_id=scan_id,
-        job_id=job.id,
+        job_id=job_id,
     )
+
+
+def record_repo_fetch(
+    session: Session, asset: Asset, *, ref: str | None, trigger: ScanTrigger
+) -> tuple[Scan, Job]:
+    """Record a scan and its initial fetch job without committing or publishing."""
+    fetch_stats = {"source": "github" if trigger is ScanTrigger.WEBHOOK else "url"}
+    if ref is not None:
+        fetch_stats["ref"] = ref
+    scan = Scan(
+        id=uuid7(),
+        org_id=asset.org_id,
+        root_asset_id=asset.id,
+        profile=CODE_PROFILE,
+        status=ScanStatus.QUEUED,
+        triggered_by=trigger,
+        stats={"repo_fetch": fetch_stats},
+    )
+    session.add(scan)
+    session.flush()
+    job = jobs.record_job(
+        session, org_id=asset.org_id, scan_id=scan.id, stage="fetch", asset_id=asset.id
+    )
+    return scan, job
 
 
 def authorize_fetched_repo_analysis(scan: Scan, *, artifact_id: UUID, commit_sha: str) -> None:

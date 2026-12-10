@@ -210,7 +210,7 @@ class GitHubAppClient(Protocol):
         self,
         installation_id: int,
         *,
-        repositories: Sequence[str] | None = None,
+        repository_ids: Sequence[int] | None = None,
         permissions: Mapping[str, str] | None = None,
     ) -> InstallationToken: ...
 

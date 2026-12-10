@@ -226,6 +226,12 @@ You can also create the App manually under **GitHub → Settings → Developer s
 
 Once configured, an organization admin opens `/settings`, clicks **Connect GitHub** (which binds a single-use `state` token to the session), installs the App on a GitHub account or organization, and selects repositories to import as `repo` assets. During the callback, attacksurf exchanges GitHub's one-time OAuth `code` for an ephemeral user token (never stored), verifies via `GET /user/installations` that the caller can access `installation_id`, and requires installation-wide authority (`GET /user` account ownership for personal installations; active `admin` membership via `GET /user/memberships/orgs/{org}` for organization installations) before binding it to the organization. Installation access tokens are minted on demand per job via `services.github_app.mint_repo_fetch_token` and are never stored.
 
+Enable the GitHub App webhook and subscribe to **Push**. GitHub Apps also receive installation
+and repository-access events. Keep Celery Beat, the passive worker, the fetch worker and the
+sandbox analysis worker running. After 60 seconds without another default-branch push, the
+next minute tick can queue one scan for an imported repository. An active scan or exhausted scan
+quota delays dispatch. The scan page records the commit fetched when the worker runs.
+
 ### AI provider (instance key)
 
 `LLM_PROVIDER` (`anthropic` or `openai_compat`), `LLM_MODEL`, `LLM_BASE_URL` and `LLM_API_KEY`

@@ -1066,3 +1066,37 @@ def test_code_scan_requires_artifact_authorization_for_fetched_pack(db_session: 
 
     assert sandbox.calls == []
     assert db_session.get_one(Scan, upload.scan_id).status is ScanStatus.FAILED
+
+
+def test_code_scan_requires_current_installation_access_for_authenticated_pack(
+    db_session: Session,
+) -> None:
+    org_id, store = _org(db_session), FakeArtifactStore()
+    upload, pipeline = _upload_sample(db_session, store, org_id, POLICY_KEEP)
+    scan = db_session.get_one(Scan, upload.scan_id)
+    scan.stats = {
+        **scan.stats,
+        "artifact_format": "git_pack",
+        "commit_sha": "ab" * 20,
+        "repo_installation_auth": True,
+    }
+    repos.authorize_fetched_repo_analysis(
+        scan, artifact_id=upload.artifact_id, commit_sha="ab" * 20
+    )
+    db_session.commit()
+    sandbox = _FakeSandbox(SandboxResult(0, _clean_payload()))
+
+    code_scans.run_code_scan(
+        db_session,
+        org_id,
+        pipeline["code.secrets"].id,
+        store=store,
+        policy=POLICY_KEEP,
+        registry=registry,
+        gate=_gate(sandbox),
+        events=_RecordingEvents(),
+        retry_allowed=False,
+    )
+
+    assert sandbox.calls == []
+    assert db_session.get_one(Scan, upload.scan_id).status is ScanStatus.FAILED
