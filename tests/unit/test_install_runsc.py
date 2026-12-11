@@ -45,7 +45,13 @@ done""",
     )
     work = tmp_path / "work"
     work.mkdir()
-    env = {"PATH": f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin", "TMPDIR": str(work)}
+    base_path = f"/usr/bin{os.pathsep}/bin"
+    if shutil.which("sha512sum", path=base_path) is None:
+        shasum = shutil.which("shasum", path=base_path)
+        if shasum is not None:
+            # macOS has no `sha512sum` in /usr/bin:/bin (and /sbin/sha512sum lacks --check).
+            write_executable(bin_dir / "sha512sum", f'exec "{shasum}" -a 512 -c -s')
+    env = {"PATH": f"{bin_dir}{os.pathsep}{base_path}", "TMPDIR": str(work)}
     command = [BASH, str(SCRIPT)]
     result = subprocess.run(command, capture_output=True, text=True, check=False, env=env)  # noqa: S603
     assert list(work.iterdir()) == [], "the download folder must be removed"
