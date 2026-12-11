@@ -33,6 +33,7 @@ from attacksurf.services.org_settings import (
     OrgSettingsError,
     check_llm_budget,
     clear_org_api_key,
+    code_snippets_enabled,
     enforce_triage_budget,
     get_ai_test_status,
     get_org_budget_overview,
@@ -90,6 +91,8 @@ def test_get_org_settings_returns_defaults_when_unset(
     assert view.has_api_key is False
     assert view.api_key_last4 is None
     assert view.monthly_token_budget is None
+    assert view.ai_code_snippets is False
+    assert code_snippets_enabled(db_session, org.id) is False
 
 
 def test_update_org_settings_encrypts_api_key_at_rest_and_audits(
@@ -826,3 +829,86 @@ def test_enforce_triage_budget_allows_valid_and_skips_errors(db_session: Session
     assert err_row is not None
     assert err_row.status is JobStatus.SKIPPED
     assert "APP_ENCRYPTION_KEY" in (err_row.error or "")
+
+
+def test_ai_code_snippets_opt_in_is_audited_and_gated_by_ai_enabled(
+    db_session: Session, actor: tuple[Org, User]
+) -> None:
+    org, user = actor
+    settings = make_settings()
+
+    # Enabling without changing snippets records no snippet-toggle audit entry.
+    update_org_settings(
+        db_session,
+        org.id,
+        ai_enabled=True,
+        provider=ProviderKind.ANTHROPIC,
+        model=None,
+        base_url=None,
+        actor_id=user.id,
+        settings=settings,
+        resolver=FakeDns(),
+    )
+    assert (
+        db_session.scalars(
+            scoped(AuditLog, org.id).where(
+                AuditLog.action.in_(("ai.code_snippets_enabled", "ai.code_snippets_disabled"))
+            )
+        ).all()
+        == []
+    )
+
+    # Turning snippets on writes ai.code_snippets_enabled with old/new.
+    view = update_org_settings(
+        db_session,
+        org.id,
+        ai_enabled=True,
+        provider=ProviderKind.ANTHROPIC,
+        model=None,
+        base_url=None,
+        ai_code_snippets=True,
+        actor_id=user.id,
+        settings=settings,
+        resolver=FakeDns(),
+    )
+    assert view.ai_code_snippets is True
+    assert code_snippets_enabled(db_session, org.id) is True
+    enabled_row = db_session.scalars(
+        scoped(AuditLog, org.id).where(AuditLog.action == "ai.code_snippets_enabled")
+    ).one()
+    assert enabled_row.actor_user_id == user.id
+    assert enabled_row.details == {"old": False, "new": True}
+
+    # Turning AI off disables snippets in practice without losing the stored toggle.
+    update_org_settings(
+        db_session,
+        org.id,
+        ai_enabled=False,
+        provider=ProviderKind.ANTHROPIC,
+        model=None,
+        base_url=None,
+        actor_id=user.id,
+        settings=settings,
+        resolver=FakeDns(),
+    )
+    assert get_org_settings(db_session, org.id).ai_code_snippets is True
+    assert code_snippets_enabled(db_session, org.id) is False
+
+    # Turning snippets back off writes ai.code_snippets_disabled.
+    update_org_settings(
+        db_session,
+        org.id,
+        ai_enabled=True,
+        provider=ProviderKind.ANTHROPIC,
+        model=None,
+        base_url=None,
+        ai_code_snippets=False,
+        actor_id=user.id,
+        settings=settings,
+        resolver=FakeDns(),
+    )
+    assert code_snippets_enabled(db_session, org.id) is False
+    disabled_row = db_session.scalars(
+        scoped(AuditLog, org.id).where(AuditLog.action == "ai.code_snippets_disabled")
+    ).one()
+    assert disabled_row.details == {"old": True, "new": False}

@@ -441,6 +441,17 @@ class LLMUsage(TenantScoped, Base):
         CheckConstraint("estimated_cost_usd >= 0", name="estimated_cost_not_negative"),
         CheckConstraint("latency_ms >= 0", name="latency_ms_not_negative"),
         CheckConstraint("success = (error_type IS NULL)", name="error_type_matches"),
+        CheckConstraint(
+            "code_snippet_count IS NULL OR code_snippet_count >= 0",
+            name="code_snippet_count_not_negative",
+        ),
+        CheckConstraint(
+            "code_snippet_chars IS NULL OR code_snippet_chars >= 0",
+            name="code_snippet_chars_not_negative",
+        ),
+        CheckConstraint(
+            "redaction_count IS NULL OR redaction_count >= 0", name="redaction_count_not_negative"
+        ),
         Index("ix_llm_usage_org_id_created_at", "org_id", "created_at"),  # monthly sums
     )
 
@@ -457,6 +468,11 @@ class LLMUsage(TenantScoped, Base):
     latency_ms: Mapped[int | None]  # NULL for failed calls
     success: Mapped[bool]
     error_type: Mapped[str | None] = mapped_column(String(50))  # error class name, no message
+    # Code triage only (ADR 0037): counts of what left the process, never the content. NULL for
+    # calls that sent no code-derived data.
+    code_snippet_count: Mapped[int | None]
+    code_snippet_chars: Mapped[int | None]
+    redaction_count: Mapped[int | None]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
@@ -492,6 +508,8 @@ class OrgSettings(TenantScoped, Timestamps, Base):
     api_key_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary(512))
     api_key_last4: Mapped[str | None] = mapped_column(String(4))
     monthly_token_budget: Mapped[int | None] = mapped_column(BigInteger)
+    # ADR 0037: send redacted code snippets with code findings. Off unless an admin opts in.
+    ai_code_snippets: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
 
 
 class NotificationPreference(TenantScoped, Timestamps, Base):

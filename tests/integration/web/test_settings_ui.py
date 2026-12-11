@@ -410,3 +410,72 @@ def test_invalid_provider_renders_error_inside_field_div(alice: FlaskClient) -> 
     assert '<p class="field-error" id="f-provider-error">' in html
     assert not any(pattern.search(html) for pattern in _INLINE_CODE)
     assert not _ALPINE_EXPRESSION.search(html)
+
+
+def test_admin_toggles_code_snippets_and_non_admin_cannot(
+    alice: FlaskClient, db_app: Flask, db_session: Session
+) -> None:
+    initial = alice.get("/settings").get_data(as_text=True)
+    assert 'name="ai_code_snippets"' in initial
+    assert 'id="f-ai_code_snippets"' in initial
+    assert 'name="ai_code_snippets" type="checkbox" value="1"' in initial
+    assert "checked" not in initial.split('id="f-ai_code_snippets"')[1].split(">")[0]
+
+    response = alice.post(
+        "/settings/ai",
+        data={
+            "ai_enabled": "1",
+            "ai_code_snippets": "1",
+            "provider": "anthropic",
+            "model": "",
+            "base_url": "",
+            "api_key": "",
+            "monthly_token_budget": "",
+            "csrf_token": _csrf(alice),
+        },
+    )
+    assert response.status_code == 303
+
+    after = alice.get("/settings").get_data(as_text=True)
+    assert "checked" in after.split('id="f-ai_code_snippets"')[1].split(">")[0]
+
+    # A non-admin member in the same org sees read-only status and gets 403 on POST.
+    org_id = _org_id(db_session, "alice@example.com")
+    member_user = User(
+        email="member@example.com",
+        password_hash=db_session.scalars(select(User).where(User.email == "alice@example.com"))
+        .one()
+        .password_hash,
+    )
+    db_session.add(member_user)
+    db_session.flush()
+    db_session.add(Membership(org_id=org_id, user_id=member_user.id, role=Role.MEMBER))
+    db_session.commit()
+
+    member = db_app.test_client()
+    login_page = member.get("/login").get_data(as_text=True)
+    login_csrf = _CSRF.search(login_page)
+    assert login_csrf is not None
+    login_resp = member.post(
+        "/login",
+        data={
+            "email": "member@example.com",
+            "password": "correct horse battery",
+            "csrf_token": login_csrf.group(1),
+        },
+    )
+    assert login_resp.status_code == 302
+
+    member_html = member.get("/settings").get_data(as_text=True)
+    assert "Sent (redacted)" in member_html
+    assert 'id="ai-settings-form"' not in member_html
+
+    forbidden = member.post(
+        "/settings/ai",
+        data={
+            "ai_enabled": "1",
+            "provider": "anthropic",
+            "csrf_token": _csrf(member),
+        },
+    )
+    assert forbidden.status_code == 403

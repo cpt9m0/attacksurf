@@ -54,6 +54,10 @@
       <dd>{% if current.monthly_token_budget is not none %}{{ "{:,}".format(current.monthly_token_budget) }}{% else
         %}<span class="muted">No org limit</span>{% endif %}</dd>
     </div>
+    <div>
+      <dt>Code snippets</dt>
+      <dd>{{ "Sent (redacted)" if current.ai_code_snippets else "Not sent" }}</dd>
+    </div>
   </dl>
   <p class="muted">Only organization administrators can modify AI settings or test connections.</p>
   {%- endif %}
@@ -65,6 +69,8 @@
     <li><strong>Sent for triage and summaries:</strong> normalized findings only (rule ID, severity, asset hostname or
       identifier, trimmed evidence snippets) and aggregate scan counts. Connection tests send a minimal prompt with no
       scan data.</li>
+    <li><strong>Code findings:</strong> rule, file path, line range and the scanner's masked evidence, redacted
+      before sending. Short code snippets (10 lines at most) are added only when an administrator turns them on.</li>
     <li><strong>Never sent:</strong> credentials, saved API keys, passwords, or raw uploaded archives and binaries.</li>
     <li><strong>What we record:</strong> token counts, estimated cost, latency, model, purpose, key source, and failure
       error type only — never prompts, replies, keys, or base URLs.</li>
