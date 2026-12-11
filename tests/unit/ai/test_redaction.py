@@ -201,3 +201,95 @@ def test_commit_shas_and_uuids_are_treated_as_secrets() -> None:
     sha = secrets.token_hex(20)
 
     assert sha not in redact_text(f"commit {sha}").text
+
+
+@pytest.mark.parametrize(
+    ("code", "secret", "expected_snippet"),
+    [
+        (
+            'token = """orange-horse-battery-staple"""',
+            "orange-horse-battery-staple",
+            'token = """<redacted:assignment>"""',
+        ),
+        (
+            "secret = '''lineone-secret\nlinetwo-secret'''",
+            "linetwo-secret",
+            "secret = '''<redacted:assignment>'''",
+        ),
+        (
+            'api_key = r"""raw-secret-phrase"""',
+            "raw-secret-phrase",
+            'api_key = r"""<redacted:assignment>"""',
+        ),
+        (
+            'token = """truncated-at-snippet-eof\nnextline',
+            "truncated-at-snippet-eof",
+            'token = """<redacted:assignment>"""',
+        ),
+        (
+            r'secret = "foo\"bar-secret"',
+            "bar-secret",
+            'secret = "<redacted:assignment>"',
+        ),
+        (
+            r"password = 'baz\'qux-secret'",
+            "qux-secret",
+            "password = '<redacted:assignment>'",
+        ),
+        (
+            r"api_key = `tic\`secret-val`",
+            "secret-val",
+            "api_key = `<redacted:assignment>`",
+        ),
+        (
+            r'token = """with\"\"\"escaped-triple"""',
+            "escaped-triple",
+            'token = """<redacted:assignment>"""',
+        ),
+        (
+            'token: str = "typed-python-secret"',
+            "typed-python-secret",
+            'token: str = "<redacted:assignment>"',
+        ),
+        (
+            'const token: string = "typed-ts-secret";',
+            "typed-ts-secret",
+            'const token: string = "<redacted:assignment>";',
+        ),
+        (
+            'var token string = "typed-go-secret"',
+            "typed-go-secret",
+            'var token string = "<redacted:assignment>"',
+        ),
+    ],
+)
+def test_redact_text_masks_triple_quoted_escaped_and_typed_assignments(
+    code: str, secret: str, expected_snippet: str
+) -> None:
+    result = redact_text(code)
+
+    assert secret not in result.text
+    assert result.text == expected_snippet
+    assert result.count == 1
+
+
+def test_short_triple_quoted_assignment_does_not_swallow_following_literal() -> None:
+    code = 'token = """ab"""\nother = """keep me"""'
+
+    assert redact_text(code).text == code
+
+
+def test_typed_optional_none_assignment_is_not_redacted() -> None:
+    code = "password: str | None = None"
+
+    assert redact_text(code).text == code
+
+
+def test_literal_with_redacted_prefix_and_extra_secret_is_still_redacted() -> None:
+    code = 'token = """<redacted:token>-extra-secret"""'
+
+    result = redact_text(code)
+
+    assert "extra-secret" not in result.text
+    assert result.text == 'token = """<redacted:assignment>"""'
+    assert result.count == 1

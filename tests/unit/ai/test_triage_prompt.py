@@ -585,3 +585,30 @@ def test_code_triage_batch_validates_against_code_triage_reply() -> None:
 
     assert provider.calls[0].schema is CodeTriageReply
     assert result.parsed.findings[0].ref == "F1"
+
+
+def test_code_triage_redacts_triple_quoted_and_escaped_credentials_in_snippet() -> None:
+    triple_secret = "orange-horse-battery-staple"
+    escaped_secret = r"foo\"bar-baz"
+    finding = _code_finding(
+        evidence=(
+            TriageEvidence(
+                EvidenceKind.RAW,
+                {
+                    "snippet": (
+                        f'token = """{triple_secret}"""\n'
+                        f'secret = "{escaped_secret}"\n'
+                        'cur.execute("SELECT 1")'
+                    )
+                },
+            ),
+        )
+    )
+
+    prepared = prepare_triage(_code_batch(finding, code_snippets=True))
+    sent = prepared.messages[1].content
+
+    assert triple_secret not in sent
+    assert "bar-baz" not in sent
+    assert prepared.stats is not None
+    assert prepared.stats.redactions >= 2

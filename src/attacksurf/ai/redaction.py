@@ -76,11 +76,30 @@ _AUTH_VALUE = re.compile(r"(?P<keep>\b(?:Bearer|Basic|Token)\s+)[A-Za-z0-9._~+/=
 _ASSIGNMENT = re.compile(
     r"(?P<keep>(?i:\b[a-z0-9_.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key"
     r"|auth|credential|private[_-]?key|client[_-]?secret|db[_-]?pass)[a-z0-9_.-]*)"
-    r"['\"`]?\s*(?::=|=>|[:=])\s*[rRbBuU]{0,2})"
-    r"(?:\"(?P<dq>[^\"\n]{4,})\"|'(?P<sq>[^'\n]{4,})'|`(?P<bq>[^`\n]{4,})`"
+    r"['\"`]?"
+    # Optional type annotation (`token: str = ...` in Python/TS, `var token string = ...` in Go).
+    r"(?::\s*[A-Za-z_][\w.\[\]*<>| ?]{0,40}\s*="
+    r"|(?:[ \t]+[A-Za-z_][\w.\[\]*<>]{0,40})?\s*(?::=|=>|[:=]))\s*)"
+    r"(?:(?P<prefix>[rRbBuUfF]{0,2})(?:"
+    # Triple-quoted and backtick literals may span lines or be truncated at snippet EOF (`\Z`).
+    # Disjoint branches (`\\[\s\S]` vs non-backslash) prevent exponential backtracking.
+    r'"""(?P<tdq>(?:\\[\s\S]|(?!""")[^\\]){4,})(?:"""|\Z)'
+    r"|'''(?P<tsq>(?:\\[\s\S]|(?!''')[^\\]){4,})(?:'''|\Z)"
+    r'|"(?P<dq>(?:\\.|[^"\\\n]){4,})"'
+    r"|'(?P<sq>(?:\\.|[^'\\\n]){4,})'"
+    r"|`(?P<bq>(?:\\[\s\S]|[^`\\]){4,})(?:`|\Z)"
+    r")"
     # Unquoted (YAML, .env, shell): a call, index or attribute read is code, not a value.
     r"|(?P<bare>[^\s'\"`,;()\[\]{}<>]{4,})(?![(\[.\w]))"
 )
+_QUOTE_GROUPS: tuple[tuple[str, str], ...] = (
+    ("tdq", '"""'),
+    ("tsq", "'''"),
+    ("dq", '"'),
+    ("sq", "'"),
+    ("bq", "`"),
+)
+_ALREADY_REDACTED = re.compile(r"^(?:\[redacted\]|<redacted:[a-z_]+>|[^…\s]{0,6}…[^…\s]{2,6})$")
 _HOME_PATH = re.compile(r"(?P<keep>/home/|/Users/|\b[A-Za-z]:\\Users\\)[^/\\\s'\"`]+")
 _EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b")
 
@@ -144,14 +163,20 @@ def _redact_patterns(text: str) -> tuple[str, int]:
         def replace(match: re.Match[str]) -> str:
             nonlocal total
             bare = match.group("bare")
-            if bare is not None and (bare.lower() in _BARE_NON_SECRETS or bare.startswith("<")):
-                return match.group(0)
-            quoted = match.group("dq") or match.group("sq") or match.group("bq") or ""
-            if bare is None and _is_redacted(quoted):
-                return match.group(0)
-            total += 1
-            quote = "" if bare is not None else match.group(0)[len(match.group("keep"))]
-            return f"{match.group('keep')}{quote}{mark('assignment')}{quote}"
+            if bare is not None:
+                if bare.lower() in _BARE_NON_SECRETS or bare.startswith("<"):
+                    return match.group(0)
+                total += 1
+                return f"{match.group('keep')}{mark('assignment')}"
+            for group_name, quote in _QUOTE_GROUPS:
+                quoted = match.group(group_name)
+                if quoted is not None:
+                    if _is_redacted(quoted):
+                        return match.group(0)
+                    total += 1
+                    prefix = match.group("prefix") or ""
+                    return f"{match.group('keep')}{prefix}{quote}{mark('assignment')}{quote}"
+            return match.group(0)
 
         return _ASSIGNMENT.sub(replace, value)
 
@@ -216,5 +241,5 @@ def _is_wordlike(part: str) -> bool:
 
 def _is_redacted(value: str) -> bool:
     # Scanner evidence is already masked (`AKIA…WXYZ`, `[redacted]`); masking it again hides
-    # nothing and costs the model the hint.
-    return "…" in value or value.startswith(("[redacted", "<redacted"))
+    # nothing and costs the model the hint. Anything with extra unmasked text is still redacted.
+    return bool(_ALREADY_REDACTED.fullmatch(value.strip()))

@@ -6,10 +6,11 @@
 
 ## Status
 
-Code finding AI triage (#99, ADR 0037, ADR 0041) is implemented locally on `99-code-triage`,
+Code finding AI triage (#99, ADR 0037, ADR 0041) is open in PR #251 on `99-code-triage`,
 covering the `ai_code_snippets` org opt-in and migration `0023`, `ai/redaction.py`, prompt
 `triage/v3` with `CodeTriageReply`, repo triage selection and `ai.code_snippets_sent` audit logs,
-finding detail UI fields, and four code eval fixtures.
+finding detail UI fields, and four code eval fixtures. Codex's triple-quoted literal redaction
+review feedback has been addressed.
 
 ## Last task
 
@@ -24,8 +25,8 @@ finding detail UI fields, and four code eval fixtures.
 
 ## Next step
 
-Split/push the changes (or open PRs per the two-part split) and run `make eval` against a configured
-LLM key in `.env` before marking ready.
+Check CI and Codex re-review on PR #251, run `make eval` against a configured LLM key in `.env`,
+and merge PR #251.
 
 ## Notes for the next agent
 
