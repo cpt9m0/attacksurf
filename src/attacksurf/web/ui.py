@@ -720,6 +720,7 @@ def save_ai_settings() -> BaseResponse:
     api_key = request.form.get("api_key", "")
     clear_api_key = request.form.get("clear_api_key") in {"1", "true", "on"}
     monthly_token_budget = request.form.get("monthly_token_budget", "")
+    ai_code_snippets = "ai_code_snippets" in request.form
 
     submitted = {
         "ai_enabled": ai_enabled,
@@ -727,6 +728,7 @@ def save_ai_settings() -> BaseResponse:
         "model": model,
         "base_url": base_url,
         "monthly_token_budget": monthly_token_budget,
+        "ai_code_snippets": ai_code_snippets,
     }
     session = get_session()
     try:
@@ -740,6 +742,7 @@ def save_ai_settings() -> BaseResponse:
             api_key=api_key,
             clear_api_key=clear_api_key,
             monthly_token_budget=monthly_token_budget,
+            ai_code_snippets=ai_code_snippets,
             actor_id=current_user.session_user.user_id,
             settings=get_settings(),
             resolver=get_dns_resolver(),
@@ -1261,6 +1264,7 @@ def _ai_settings_context(
         "monthly_token_budget": ""
         if current.monthly_token_budget is None
         else str(current.monthly_token_budget),
+        "ai_code_snippets": current.ai_code_snippets,
     }
     return {
         "current": current,

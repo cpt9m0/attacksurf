@@ -9,13 +9,19 @@ from flask.testing import FlaskClient
 from pydantic import SecretStr
 from sqlalchemy.orm import Session
 
-from attacksurf.ai.schemas import FindingTriage, StoredTriage
-from attacksurf.ai.triage import TRIAGE_PROMPT_VERSION
+from attacksurf.ai.schemas import CodeFindingTriage, FindingTriage, StoredTriage
+from attacksurf.ai.triage import (
+    TRIAGE_CODE_PROMPT_VERSION,
+    TRIAGE_PROMPT_VERSION,
+    code_context_digest,
+)
+from attacksurf.domain.assets import AssetSource, AssetType
 from attacksurf.domain.findings import Severity
 from attacksurf.domain.llm import KeySource, LLMConfig, ProviderKind
 from attacksurf.domain.scans import JobStatus, ScanStatus, ScanTrigger
 from attacksurf.infra.db.models import Finding, FindingObservation, Job, Scan
 from attacksurf.services import jobs
+from attacksurf.services.assets import record_asset
 from attacksurf.services.triage import finding_cache_key
 from tests.integration.web.test_findings_ui import _asset, _finding, _org_id, _signup
 
@@ -277,3 +283,57 @@ def test_another_orgs_triage_section_is_not_found(
 
     assert bob.get(f"/scans/{scan_id}/triage", headers=HTMX).status_code == 404
     assert bob.get(f"/scans/{scan_id}", headers=HTMX).status_code == 404
+
+
+def test_finding_page_renders_and_escapes_code_triage_fields(
+    alice: FlaskClient, db_session: Session, org_id: UUID
+) -> None:
+    repo = record_asset(
+        db_session, org_id, AssetType.REPO, "github.com/acme/app", source=AssetSource.USER
+    )
+    finding = _finding(
+        db_session,
+        org_id,
+        repo.id,
+        title="Vulnerable dev package",
+    )
+    judgment = CodeFindingTriage.model_validate(
+        {
+            "ref": "F1",
+            "adjusted_severity": "low",
+            "confidence": "high",
+            "false_positive_likelihood": "low",
+            "priority": "P4",
+            "rationale": "Only used in pytest.",
+            "exploitability": "",
+            "remediation_steps": ["Upgrade pytest-httpbin to 2.0.0."],
+            "likely_test_or_example": True,
+            "reachability": f"Unreachable in prod {XSS}",
+            "dev_dependency_only": True,
+            "fix_suggestion": f"Bump version {XSS}",
+        }
+    )
+    finding.ai_triage = StoredTriage.from_judgment(
+        judgment,
+        prompt_version=TRIAGE_CODE_PROMPT_VERSION,
+        config=_CONFIG,
+        cache_key=finding_cache_key(
+            finding,
+            _CONFIG.model,
+            context_digest=code_context_digest(False),
+            prompt_version=TRIAGE_CODE_PROMPT_VERSION,
+        ),
+        triaged_at=datetime(2026, 12, 11, tzinfo=UTC),
+        code_snippets=False,
+    ).model_dump(mode="json")
+    db_session.commit()
+
+    body = _body(alice, f"/findings/{finding.id}")
+
+    assert "Likely test/example code" in body
+    assert "Dev dependency only" in body
+    assert "Reachability" in body
+    assert "Suggested fix" in body
+    assert "advisory, never applied" in body
+    assert "&lt;script&gt;alert(&#39;ai&#39;)&lt;/script&gt;" in body
+    assert XSS not in body

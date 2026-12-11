@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from attacksurf.ai.triage import prepare_triage
 from attacksurf.domain.artifacts import ArtifactKind, ArtifactPolicy
 from attacksurf.domain.assets import AssetSource, AssetType
 from attacksurf.domain.events import DomainEvent
@@ -840,7 +841,7 @@ def test_timeout_oversized_and_sandbox_error_fail_job_and_scan_and_unstage(
     assert db_session.get_one(Scan, upload.scan_id).status == ScanStatus.FAILED
 
 
-def test_repo_findings_and_scans_are_excluded_from_ai_triage_and_summary(
+def test_repo_scans_stay_excluded_from_ai_summary_and_triage_drops_hashes(
     db_session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     org_id, store = _org(db_session), FakeArtifactStore()
@@ -872,12 +873,22 @@ def test_repo_findings_and_scans_are_excluded_from_ai_triage_and_summary(
         db_session, FakeQueue(db_session), org_id, jobs_by_stage["finalize"].id, _RecordingEvents()
     )
 
-    assert (
-        triage.assets_to_triage(
-            db_session, org_id, upload.scan_id, model="claude-sonnet-4-6", include_info=True
-        )
-        == []
+    assert triage.assets_to_triage(
+        db_session, org_id, upload.scan_id, model="claude-sonnet-4-6", include_info=True
+    ) == [upload.asset_id]
+    planned = triage.build_asset_batch(
+        db_session,
+        org_id,
+        upload.scan_id,
+        upload.asset_id,
+        model="claude-sonnet-4-6",
+        include_info=True,
+        code_snippets=True,
     )
+    assert planned is not None
+    prepared_text = "\n".join(m.content for m in prepare_triage(planned.batch).messages)
+    assert raw_sha not in prepared_text
+    assert "secret_hash" not in prepared_text
     assert summary.build_summary_input(db_session, org_id, upload.scan_id).findings == ()
 
     notified: list[tuple[UUID, UUID]] = []

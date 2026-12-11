@@ -9,7 +9,7 @@ import pytest
 
 from attacksurf.ai.config import resolve_llm_config
 from attacksurf.ai.factory import build_provider
-from attacksurf.ai.triage import TRIAGE_PROMPT_VERSION, triage_batch
+from attacksurf.ai.triage import prompt_version_for, triage_batch
 from attacksurf.config import Settings
 from tests.eval.triage_cases import EvalCase, check, load_cases
 
@@ -25,5 +25,6 @@ def test_the_model_judges_the_case_as_expected(case: EvalCase) -> None:
 
     problems = check(case, result.parsed)
     outcome = "pass" if not problems else "FAIL: " + "; ".join(problems)
-    print(f"\n{case.name} [{config.model}, {TRIAGE_PROMPT_VERSION}]: {outcome}")
+    prompt_version = prompt_version_for(case.batch.asset_type)
+    print(f"\n{case.name} [{config.model}, {prompt_version}]: {outcome}")
     assert not problems, case.why

@@ -89,6 +89,7 @@ class OrgSettingsView:
     has_api_key: bool
     api_key_last4: str | None
     monthly_token_budget: int | None
+    ai_code_snippets: bool = False
 
 
 @dataclass(frozen=True)
@@ -153,6 +154,15 @@ def get_org_settings(session: Session, org_id: UUID) -> OrgSettingsView:
     return _to_view(row)
 
 
+def code_snippets_enabled(session: Session, org_id: UUID) -> bool:
+    """Whether code triage may send redacted snippets: AI on and the admin opt-in set.
+
+    The opt-in never enables AI on its own (ADR 0037); with no settings row it is off.
+    """
+    row = session.scalars(scoped(OrgSettings, org_id)).one_or_none()
+    return row is not None and row.ai_enabled and row.ai_code_snippets
+
+
 def update_org_settings(
     session: Session,
     org_id: UUID,
@@ -164,11 +174,15 @@ def update_org_settings(
     api_key: str | None = None,
     clear_api_key: bool = False,
     monthly_token_budget: int | str | None = None,
+    ai_code_snippets: bool | None = None,
     actor_id: UUID | None,
     settings: Settings,
     resolver: DnsResolver | None = None,
 ) -> OrgSettingsView:
-    """Validate and persist org AI settings, encrypting any new API key at rest."""
+    """Validate and persist org AI settings, encrypting any new API key at rest.
+
+    `ai_code_snippets=None` keeps the stored opt-in; a change is audited on its own (ADR 0037).
+    """
     parsed_provider = _parse_provider(provider)
     clean_model = _clean_model(model)
     parsed_budget = _parse_budget(monthly_token_budget)
@@ -203,6 +217,9 @@ def update_org_settings(
     row.model = clean_model
     row.base_url = clean_base_url
     row.monthly_token_budget = parsed_budget
+    old_snippets = bool(row.ai_code_snippets)
+    if ai_code_snippets is not None:
+        row.ai_code_snippets = ai_code_snippets
     key_action = _apply_api_key_update(
         row,
         org_id=org_id,
@@ -214,6 +231,16 @@ def update_org_settings(
 
     session.flush()
     _audit_settings_updated(session, org_id, row, actor_id=actor_id, key_action=key_action)
+    if ai_code_snippets is not None and ai_code_snippets != old_snippets:
+        audit(
+            session,
+            org_id,
+            "ai.code_snippets_enabled" if ai_code_snippets else "ai.code_snippets_disabled",
+            actor_id=actor_id,
+            target_type="org_settings",
+            target_id=str(row.id),
+            details={"old": old_snippets, "new": ai_code_snippets},
+        )
     session.commit()
     log.info(
         "org ai settings updated",
@@ -711,6 +738,7 @@ def _to_view(row: OrgSettings | None) -> OrgSettingsView:
         has_api_key=row.api_key_ciphertext is not None,
         api_key_last4=row.api_key_last4,
         monthly_token_budget=row.monthly_token_budget,
+        ai_code_snippets=row.ai_code_snippets,
     )
 
 

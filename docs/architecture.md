@@ -525,27 +525,30 @@ flowchart LR
 - Without an instance key and model, `create_app` logs once that AI is off for orgs without
   their own key.
 - AI consumes **normalized findings only**; scan-derived text is treated as untrusted data.
-- Code and binary content follow ADR 0037: `ai/redaction.py` runs over every snippet before the
-  prompt (secret patterns, `key = value` assignments, high-entropy tokens, home paths, e-mails;
-  an ambiguous token drops the snippet), snippets are capped (≤10 lines / 2,000 chars each, ≤5 per
-  finding, ≤40,000 chars per call), and they are only sent when the org's
-  `OrgSettings.ai_code_snippets` is on (default off, admin-only, audited). Binary findings never
-  carry bytes or disassembly. Each such call records snippet counts on `llm_usage` and an
-  `ai.code_snippets_sent` audit row with finding IDs and a SHA-256 of the `<scan_data>` block.
+- Code and binary content follow ADRs 0037 and 0041: `ai/redaction.py` runs over every string in
+  a repository batch before the prompt (secret patterns, `key = value` assignments, mixed
+  letter/digit non-identifier high-entropy tokens, home paths, e-mails; an ambiguous token drops
+  its snippet), stored SAST `snippet` entries are stripped unless `OrgSettings.ai_code_snippets`
+  is on (default off, admin-only, audited via `ai.code_snippets_enabled`/`disabled`) and capped
+  (≤10 lines / 2,000 chars each, ≤5 per finding, ≤40,000 chars per call), and `secret_hash` /
+  `commit_sha` / `sha256` keys are dropped. Binary findings (#109) remain excluded and never
+  carry bytes or disassembly. Each code batch records `redaction_count` (and `code_snippet_count`,
+  `code_snippet_chars` plus an `ai.code_snippets_sent` audit row with finding IDs and a SHA-256 of
+  the `<scan_data>` block when snippets are sent) on `llm_usage`, on failure as well as success.
 - AI output is advisory: adjusted severity is shown next to the scanner's severity and never
   auto-closes findings.
-- Triage (#25, #81, ADR 0029): its reply models live in `ai/schemas.py`
-  (`TriageReply` of `FindingTriage`, P1 to P4; stored in `Finding.ai_triage` as `StoredTriage`)
-  and its calls in `ai/triage.py`: `TriageBatch` (one asset's findings under batch-local refs
-  `F1` to `F99`, never database IDs, plus optional `WebContext` for `url` assets with host hints,
-  response metadata, tech stack, and sibling active findings), `triage_batch(provider, batch)`
-  (one call with prompt `triage/v2`, keeping `triage/v1` pinned for cache keys;
-  `build_triage_messages` puts the batch in one `scan_data_block`), `match_results` (drops refs
-  outside the batch and refs judged twice) and `triage_cache_key`.
+- Triage (#25, #81, #99, ADR 0029, ADR 0041): its reply models live in `ai/schemas.py`
+  (`TriageReply` of `FindingTriage` for `triage/v2`, and `CodeTriageReply` of `CodeFindingTriage`
+  adding `likely_test_or_example`, `reachability`, `dev_dependency_only`, and advisory
+  `fix_suggestion` for `triage/v3`; both stored in `Finding.ai_triage` as `StoredTriage`) and its
+  calls in `ai/triage.py`: `TriageBatch` (one asset's findings under batch-local refs `F1` to
+  `F99`, never database IDs, optional `WebContext` for `url` assets, and `code_snippets` opt-in
+  for `repo` assets), `prepare_triage` / `send_prepared` / `triage_batch` (choosing `triage/v2` or
+  `triage/v3` via `prompt_version_for`), `match_results`, and `triage_cache_key`.
   Reply models' docstrings and field descriptions are sent to the model with the schema, so they
   are written for it. `services/triage.py` picks what a scan sends: `assets_to_triage` and
-  `build_asset_batch` (active findings this scan observed, from `finding_observations`; `info`
-  only with `LLM_TRIAGE_INCLUDE_INFO`; current cache keys skipped; at most 20 per asset per
+  `build_asset_batch` (active non-binary findings this scan observed, from `finding_observations`;
+  `info` only with `LLM_TRIAGE_INCLUDE_INFO`; current cache keys skipped; at most 20 per asset per
   scan, most severe first, 5 latest evidence items each). `store_triage` writes judgments to
   `Finding.ai_triage` and nothing else.
 - A triage run (`workers/tasks/ai.py`, use cases in `services/triage.py`): `ai.triage`

@@ -26,19 +26,25 @@ from attacksurf.ai.triage import (
     MAX_WEB_CONTEXT_DIGEST_FINDINGS,
     MAX_WEB_CONTEXT_HEADERS,
     MAX_WEB_CONTEXT_TECHNOLOGIES,
+    TRIAGE_CODE_PROMPT_VERSION,
     TRIAGE_PROMPT_VERSION,
     TRIAGE_PURPOSE,
     RelatedFinding,
+    SnippetStats,
     TriageBatch,
     TriageCacheInput,
     TriageEvidence,
     TriageFinding,
     WebContext,
     WebTechnology,
+    code_context_digest,
     extract_host_hints,
+    is_code_asset,
     is_excluded_context_header,
     match_results,
-    triage_batch,
+    prepare_triage,
+    prompt_version_for,
+    send_prepared,
     triage_cache_key,
     web_context_digest,
 )
@@ -49,9 +55,17 @@ from attacksurf.domain.jobs import AIQueue, JobNotFound, JobTask, TaskQueue
 from attacksurf.domain.llm import LLMConfig, LLMError, LLMUnavailable
 from attacksurf.domain.net import DnsResolver
 from attacksurf.domain.scans import JobStatus
-from attacksurf.infra.db.models import Asset, Evidence, Finding, FindingObservation, Job
+from attacksurf.infra.db.models import (
+    Asset,
+    Evidence,
+    Finding,
+    FindingObservation,
+    Job,
+    LLMUsage,
+)
 from attacksurf.infra.db.tenancy import get_scoped, scoped
 from attacksurf.services import jobs, notifications, org_settings
+from attacksurf.services.audit import audit
 from attacksurf.services.llm_usage import record_llm_usage
 from attacksurf.services.scans import load_job_scan, root_is_active
 
@@ -75,6 +89,10 @@ class AssetTriage:
     batch: TriageBatch
     finding_ids: Mapping[str, UUID]  # batch ref -> finding
     cache_keys: Mapping[str, str]  # batch ref -> the cache key its judgment answers
+    prompt_version: str = TRIAGE_PROMPT_VERSION
+
+
+CODE_SNIPPETS_SENT = "ai.code_snippets_sent"  # audit action (ADR 0037)
 
 
 def run_triage(
@@ -108,7 +126,12 @@ def run_triage(
         return
     scan_id = scan.id
     asset_ids = assets_to_triage(
-        session, org_id, scan_id, model=config.model, include_info=settings.llm_triage_include_info
+        session,
+        org_id,
+        scan_id,
+        model=config.model,
+        include_info=settings.llm_triage_include_info,
+        code_snippets=org_settings.code_snippets_enabled(session, org_id),
     )
     if not asset_ids:
         session.rollback()
@@ -160,14 +183,20 @@ def run_triage_batch(
         job.asset_id,
         model=config.model,
         include_info=settings.llm_triage_include_info,
+        code_snippets=org_settings.code_snippets_enabled(session, org_id),
     )
+    scan_id = job.scan_id
     session.rollback()  # no transaction stays open during a call that can take minutes
     if planned is None:
         return  # nothing left: a redelivery after success, or another run got there first
+    # Redaction happens here, before anything leaves the process (ADR 0037).
+    prepared = prepare_triage(planned.batch)
     try:
-        result = triage_batch(build_provider(config), planned.batch)
+        result = send_prepared(build_provider(config), prepared)
     except LLMError as exc:
-        record_llm_usage(session, org_id, config, purpose=TRIAGE_PURPOSE, outcome=exc)
+        usage = record_llm_usage(session, org_id, config, purpose=TRIAGE_PURPOSE, outcome=exc)
+        # The payload left the process even though the call failed: it is audited all the same.
+        record_code_egress(session, org_id, usage, planned, prepared.stats, scan_id=scan_id)
         session.commit()  # tokens a failed call spent still count against the budget
         if isinstance(exc, LLMUnavailable) and retry_allowed:
             raise
@@ -179,7 +208,8 @@ def run_triage_batch(
             error=jobs.describe_error(exc),
         )
         return
-    record_llm_usage(session, org_id, config, purpose=TRIAGE_PURPOSE, outcome=result)
+    usage = record_llm_usage(session, org_id, config, purpose=TRIAGE_PURPOSE, outcome=result)
+    record_code_egress(session, org_id, usage, planned, prepared.stats, scan_id=scan_id)
     store_triage(
         session,
         org_id,
@@ -246,10 +276,27 @@ def fail_triage(
 
 
 def assets_to_triage(
-    session: Session, org_id: UUID, scan_id: UUID, *, model: str, include_info: bool
+    session: Session,
+    org_id: UUID,
+    scan_id: UUID,
+    *,
+    model: str,
+    include_info: bool,
+    code_snippets: bool = False,
 ) -> list[UUID]:
-    """Assets with at least one finding this scan observed and `model` hasn't judged yet."""
-    findings = _untriaged(session, org_id, scan_id, model=model, include_info=include_info)
+    """Assets with at least one finding this scan observed and `model` hasn't judged yet.
+
+    `code_snippets` is the org's current opt-in: a repository judgment made with the other
+    setting is not current (ADR 0037).
+    """
+    findings = _untriaged(
+        session,
+        org_id,
+        scan_id,
+        model=model,
+        include_info=include_info,
+        code_snippets=code_snippets,
+    )
     return sorted({finding.asset_id for finding in findings})
 
 
@@ -261,20 +308,31 @@ def build_asset_batch(
     *,
     model: str,
     include_info: bool,
+    code_snippets: bool = False,
 ) -> AssetTriage | None:
     """The asset's most severe untriaged findings, at most `MAX_FINDINGS_PER_BATCH`, or None.
 
     One call per asset per scan keeps every job inside Celery's time limit; findings past the
     cap are sent by a later scan, when the ones judged now are cache hits (ADR 0029).
+    Repository batches carry `code_snippets`; other assets ignore it.
     """
     findings = _untriaged(
-        session, org_id, scan_id, model=model, include_info=include_info, asset_id=asset_id
+        session,
+        org_id,
+        scan_id,
+        model=model,
+        include_info=include_info,
+        asset_id=asset_id,
+        code_snippets=code_snippets,
     )[:MAX_FINDINGS_PER_BATCH]
     asset = get_scoped(session, Asset, asset_id, org_id)
     if not findings or asset is None:
         return None
     evidence = _latest_evidence(session, org_id, [finding.id for finding in findings])
     refs = [f"F{index}" for index in range(1, len(findings) + 1)]
+    is_code = is_code_asset(asset.type)
+    web_context: WebContext | None = None
+    context_digest: str | None = None
     if asset.type is AssetType.URL:
         active_findings = session.scalars(
             scoped(Finding, org_id).where(
@@ -287,7 +345,7 @@ def build_asset_batch(
             active_findings,
             exclude_ids={finding.id for finding in findings},
         )
-        context_digest: str | None = web_context_digest(
+        context_digest = web_context_digest(
             _web_context_from_rows(
                 asset,
                 active_findings,
@@ -295,9 +353,9 @@ def build_asset_batch(
                 max_other_findings=MAX_WEB_CONTEXT_DIGEST_FINDINGS,
             )
         )
-    else:
-        web_context = None
-        context_digest = None
+    elif is_code:
+        context_digest = code_context_digest(code_snippets)
+    prompt_version = prompt_version_for(asset.type)
     batch = TriageBatch(
         asset_value=asset.value,
         asset_type=asset.type,
@@ -315,14 +373,57 @@ def build_asset_batch(
             for ref, finding in zip(refs, findings, strict=True)
         ),
         web_context=web_context,
+        code_snippets=is_code and code_snippets,
     )
     return AssetTriage(
         asset_id=asset_id,
         batch=batch,
         finding_ids={ref: finding.id for ref, finding in zip(refs, findings, strict=True)},
         cache_keys={
-            ref: finding_cache_key(finding, model, context_digest=context_digest)
+            ref: finding_cache_key(
+                finding, model, context_digest=context_digest, prompt_version=prompt_version
+            )
             for ref, finding in zip(refs, findings, strict=True)
+        },
+        prompt_version=prompt_version,
+    )
+
+
+def record_code_egress(
+    session: Session,
+    org_id: UUID,
+    usage: LLMUsage,
+    planned: AssetTriage,
+    stats: SnippetStats | None,
+    *,
+    scan_id: UUID,
+) -> None:
+    """Record what a code batch sent, on its usage row and, with snippets, in the audit log.
+
+    Building block: doesn't commit; the caller commits with the usage row (ADR 0037). Counts
+    and a hash of the `<scan_data>` block only: no snippet content is ever stored.
+    """
+    if stats is None:
+        return
+    usage.redaction_count = stats.redactions
+    if stats.snippet_count == 0:
+        return
+    usage.code_snippet_count = stats.snippet_count
+    usage.code_snippet_chars = stats.snippet_chars
+    audit(
+        session,
+        org_id,
+        CODE_SNIPPETS_SENT,
+        target_type="scan",
+        target_id=str(scan_id),
+        details={
+            "purpose": TRIAGE_PURPOSE,
+            "scan_id": str(scan_id),
+            "finding_ids": [str(planned.finding_ids[ref]) for ref in stats.refs_with_snippets],
+            "snippet_count": stats.snippet_count,
+            "chars": stats.snippet_chars,
+            "redactions": stats.redactions,
+            "payload_sha256": stats.payload_sha256,
         },
     )
 
@@ -349,10 +450,13 @@ def store_triage(
             continue
         finding.ai_triage = StoredTriage.from_judgment(
             judgment,
-            prompt_version=TRIAGE_PROMPT_VERSION,
+            prompt_version=planned.prompt_version,
             config=config,
             cache_key=planned.cache_keys[ref],
             triaged_at=triaged_at,
+            code_snippets=(
+                planned.batch.code_snippets if is_code_asset(planned.batch.asset_type) else None
+            ),
         ).model_dump(mode="json")
         written += 1
     return written
@@ -424,9 +528,10 @@ def _untriaged(
     model: str,
     include_info: bool,
     asset_id: UUID | None = None,
+    code_snippets: bool = False,
 ) -> list[Finding]:
     # "This scan observed it" is its observation row, never `Finding.last_seen_scan_id`, which
-    # overlapping scans move (ADR 0027).
+    # overlapping scans move (ADR 0027). Binary findings wait for #109.
     query = (
         scoped(Finding, org_id)
         .join(
@@ -440,19 +545,28 @@ def _untriaged(
             FindingObservation.suppressed.is_(False),
             Finding.status.in_(ACTIVE_STATUSES),
             Finding.suppressed.is_(False),
-            ~Asset.type.in_((AssetType.BINARY, AssetType.REPO)),
+            Asset.type != AssetType.BINARY,
         )
+        .add_columns(Asset.type)
     )
     if not include_info:
         query = query.where(Finding.severity != Severity.INFO)
     if asset_id is not None:
         query = query.where(Finding.asset_id == asset_id)
-    candidates = session.scalars(query).all()
-    digests = url_context_digests(session, org_id, [finding.asset_id for finding in candidates])
+    candidates = [(finding, asset_type) for finding, asset_type in session.execute(query).all()]
+    digests = url_context_digests(session, org_id, [finding.asset_id for finding, _ in candidates])
+    code_digest = code_context_digest(code_snippets)
     findings = [
         finding
-        for finding in candidates
-        if not _is_current(finding, model, context_digest=digests.get(finding.asset_id))
+        for finding, asset_type in candidates
+        if not _is_current(
+            finding,
+            model,
+            context_digest=code_digest
+            if is_code_asset(asset_type)
+            else digests.get(finding.asset_id),
+            prompt_version=prompt_version_for(asset_type),
+        )
     ]
     return sorted(
         findings,
@@ -460,20 +574,33 @@ def _untriaged(
     )
 
 
-def _is_current(finding: Finding, model: str, *, context_digest: str | None = None) -> bool:
+def _is_current(
+    finding: Finding,
+    model: str,
+    *,
+    context_digest: str | None = None,
+    prompt_version: str = TRIAGE_PROMPT_VERSION,
+) -> bool:
     stored = stored_triage(finding)
     return stored is not None and stored.cache_key == finding_cache_key(
-        finding, model, context_digest=context_digest
+        finding, model, context_digest=context_digest, prompt_version=prompt_version
     )
 
 
-def finding_cache_key(finding: Finding, model: str, *, context_digest: str | None = None) -> str:
-    """The cache key a judgment of `finding` by `model` with the current prompt answers.
+def finding_cache_key(
+    finding: Finding,
+    model: str,
+    *,
+    context_digest: str | None = None,
+    prompt_version: str = TRIAGE_PROMPT_VERSION,
+) -> str:
+    """The cache key a judgment of `finding` by `model` with `prompt_version` answers.
 
-    Read from the finding's own columns (plus optional normalized URL context digest).
+    Read from the finding's own columns (plus the optional URL website or repository code
+    context digest). Repository findings use `triage/v3`, everything else `triage/v2`.
     """
     return triage_cache_key(
-        TRIAGE_PROMPT_VERSION, model, _cache_input(finding, context_digest=context_digest)
+        prompt_version, model, _cache_input(finding, context_digest=context_digest)
     )
 
 
@@ -486,9 +613,16 @@ def triage_is_stale(
     model schedules a new judgment but doesn't make this one wrong about the finding. Historical
     `triage/v1` judgments did not incorporate `web_context`, so `context_digest` is ignored for
     `triage/v1`. A stale judgment is shown marked as outdated until a new run replaces it, since
-    that run may be skipped or fail.
+    that run may be skipped or fail. A `triage/v3` (repository) judgment is rebuilt with the
+    snippet setting it was made with: the org changing that setting schedules a new judgment
+    but doesn't make this one wrong about the finding.
     """
-    effective_digest = None if stored.prompt_version == "triage/v1" else context_digest
+    if stored.prompt_version == TRIAGE_CODE_PROMPT_VERSION:
+        effective_digest: str | None = code_context_digest(bool(stored.code_snippets))
+    elif stored.prompt_version == "triage/v1":
+        effective_digest = None
+    else:
+        effective_digest = context_digest
     current = triage_cache_key(
         stored.prompt_version, stored.model, _cache_input(finding, context_digest=effective_digest)
     )

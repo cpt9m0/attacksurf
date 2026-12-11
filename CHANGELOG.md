@@ -6,6 +6,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
 ## [Unreleased]
 
 ### Added
+- AI triage for repository code findings (`#99`, ADR 0037, ADR 0041): added `OrgSettings.ai_code_snippets`
+  (admin-only, default off, audited via `ai.code_snippets_enabled`/`disabled`, migration `0023`),
+  mandatory payload redaction (`ai/redaction.py`), prompt `triage/v3` and `CodeTriageReply`
+  (`likely_test_or_example`, `reachability`, `dev_dependency_only`, advisory `fix_suggestion`),
+  `LLMUsage` snippet/redaction counts + `ai.code_snippets_sent` audit records, finding UI fields,
+  and four code triage eval cases (`tests/fixtures/ai/triage_eval/code_*.json`).
 - Default-branch pushes to imported GitHub App repositories queue a fresh code scan after a
   60-second quiet period (#91). Each scan uses a repository-scoped read token and records the
   fetched commit SHA. Signed webhook deliveries are deduplicated in PostgreSQL.

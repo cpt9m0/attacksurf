@@ -11,8 +11,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from attacksurf.ai.schemas import FalsePositiveLikelihood, TriagePriority, TriageReply
+from attacksurf.ai.schemas import (
+    CodeFindingTriage,
+    FalsePositiveLikelihood,
+    TriagePriority,
+)
 from attacksurf.ai.triage import (
+    AnyTriageReply,
     RelatedFinding,
     TriageBatch,
     TriageEvidence,
@@ -34,6 +39,8 @@ class Expectation:
     false_positive: frozenset[FalsePositiveLikelihood]
     severity_at_least: Severity = Severity.INFO
     severity_at_most: Severity = Severity.CRITICAL
+    likely_test_or_example: bool | None = None
+    dev_dependency_only: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -49,7 +56,7 @@ def load_cases() -> list[EvalCase]:
     return [_case(path) for path in sorted(CASES_DIR.glob("*.json"))]
 
 
-def check(case: EvalCase, reply: TriageReply) -> list[str]:
+def check(case: EvalCase, reply: AnyTriageReply) -> list[str]:
     """Every way `reply` misses the case's expectations; empty when it passes."""
     judgments = match_results(case.batch, reply)
     problems: list[str] = []
@@ -77,6 +84,23 @@ def check(case: EvalCase, reply: TriageReply) -> list[str]:
                 f"{ref}: severity {judgment.adjusted_severity}, expected "
                 f"{expect.severity_at_least} to {expect.severity_at_most}"
             )
+        if isinstance(judgment, CodeFindingTriage):
+            if (
+                expect.likely_test_or_example is not None
+                and judgment.likely_test_or_example != expect.likely_test_or_example
+            ):
+                problems.append(
+                    f"{ref}: likely_test_or_example {judgment.likely_test_or_example}, "
+                    f"expected {expect.likely_test_or_example}"
+                )
+            if (
+                expect.dev_dependency_only is not None
+                and judgment.dev_dependency_only != expect.dev_dependency_only
+            ):
+                problems.append(
+                    f"{ref}: dev_dependency_only {judgment.dev_dependency_only}, "
+                    f"expected {expect.dev_dependency_only}"
+                )
     return problems
 
 
@@ -125,6 +149,7 @@ def _case(path: Path) -> EvalCase:
         asset_type=AssetType(data["asset"]["type"]),
         findings=tuple(_finding(item) for item in data["findings"]),
         web_context=_web_context(data.get("web_context")),
+        code_snippets=bool(data.get("code_snippets", False)),
     )
     return EvalCase(
         name=path.stem,
@@ -158,6 +183,8 @@ def _expectation(item: Mapping[str, Any]) -> Expectation:
         ),
         severity_at_least=Severity(item.get("severity_at_least", Severity.INFO)),
         severity_at_most=Severity(item.get("severity_at_most", Severity.CRITICAL)),
+        likely_test_or_example=item.get("likely_test_or_example"),
+        dev_dependency_only=item.get("dev_dependency_only"),
     )
 
 

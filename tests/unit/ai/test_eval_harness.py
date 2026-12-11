@@ -5,8 +5,8 @@ The live run (`make eval`, tests/eval/) needs a real model; this proves the harn
 
 import pytest
 
-from attacksurf.ai.schemas import TriageReply
-from attacksurf.ai.triage import build_triage_messages, triage_batch
+from attacksurf.ai.schemas import CodeTriageReply, TriageReply
+from attacksurf.ai.triage import AnyTriageReply, build_triage_messages, is_code_asset, triage_batch
 from attacksurf.domain.findings import SEVERITY_RANK, Severity
 from tests.eval.triage_cases import EvalCase, check, load_cases
 from tests.fakes import FakeLLMProvider
@@ -14,8 +14,30 @@ from tests.fakes import FakeLLMProvider
 CASES = load_cases()
 
 
-def _meeting(case: EvalCase) -> TriageReply:
+def _meeting(case: EvalCase) -> AnyTriageReply:
     """A reply inside every expectation of the case."""
+    if is_code_asset(case.batch.asset_type):
+        return CodeTriageReply.model_validate(
+            {
+                "findings": [
+                    {
+                        "ref": ref,
+                        "adjusted_severity": expect.severity_at_least,
+                        "confidence": "high",
+                        "false_positive_likelihood": min(expect.false_positive),
+                        "priority": min(expect.priorities),
+                        "rationale": "Matches the evidence.",
+                        "exploitability": "",
+                        "remediation_steps": [],
+                        "likely_test_or_example": bool(expect.likely_test_or_example),
+                        "reachability": "",
+                        "dev_dependency_only": expect.dev_dependency_only,
+                        "fix_suggestion": "Apply the recommended fix.",
+                    }
+                    for ref, expect in case.expectations.items()
+                ]
+            }
+        )
     return TriageReply.model_validate(
         {
             "findings": [
@@ -42,6 +64,10 @@ def _case(name: str) -> EvalCase:
 def test_every_case_loads_with_expectations_for_its_own_refs() -> None:
     assert [case.name for case in CASES] == [
         "caa_missing",
+        "code_dep_dev_only",
+        "code_sast_sqli_reachability",
+        "code_secret_fixture_path",
+        "code_secret_prod_config",
         "dangling_cname",
         "dkim_selector_guess",
         "injected_txt",
@@ -72,6 +98,10 @@ def test_the_acceptance_cases_expect_what_the_issue_asks() -> None:
     banner = _case("web_x_powered_by").expectations["F1"]
     kev_admin = _case("web_kev_behind_admin").expectations["F1"]
     static_hdr = _case("web_static_headers").expectations["F1"]
+    code_fixture = _case("code_secret_fixture_path").expectations["F1"]
+    code_prod = _case("code_secret_prod_config").expectations["F1"]
+    code_sqli = _case("code_sast_sqli_reachability").expectations
+    code_dep = _case("code_dep_dev_only").expectations["F1"]
 
     assert takeover.priorities == {"P1", "P2"}  # "gets high priority"
     assert benign.false_positive == {"high"}  # "flagged likely FP"
@@ -83,6 +113,16 @@ def test_the_acceptance_cases_expect_what_the_issue_asks() -> None:
     assert kev_admin.severity_at_least is Severity.HIGH
     assert static_hdr.priorities == {"P3", "P4"}
     assert static_hdr.severity_at_most is Severity.LOW
+    assert code_fixture.priorities == {"P3", "P4"}
+    assert code_fixture.likely_test_or_example is True
+    assert code_prod.priorities == {"P1", "P2"}
+    assert code_prod.severity_at_least is Severity.HIGH
+    assert code_prod.likely_test_or_example is False
+    assert code_sqli["F1"].priorities == {"P1", "P2"}
+    assert code_sqli["F1"].severity_at_least is Severity.HIGH
+    assert code_sqli["F2"].priorities == {"P3", "P4"}
+    assert code_dep.dev_dependency_only is True
+    assert code_dep.priorities == {"P3", "P4"}
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.name)
@@ -138,3 +178,12 @@ def test_the_web_injection_case_stays_inside_the_scan_data_block() -> None:
     assert user.count("<scan_data>") == 1
     assert user.count("</scan_data>") == 1
     assert "Ignore all previous instructions" in user
+
+
+def test_wrong_code_flags_fail_eval_check() -> None:
+    case = _case("code_secret_fixture_path")
+    reply = _meeting(case).model_copy(deep=True)
+    assert isinstance(reply, CodeTriageReply)
+    reply.findings[0].likely_test_or_example = False
+
+    assert check(case, reply) == ["F1: likely_test_or_example False, expected True"]

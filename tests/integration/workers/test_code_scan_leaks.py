@@ -8,17 +8,20 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
+import pytest
 import structlog
+from pydantic import SecretStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from attacksurf.ai.triage import prepare_triage
 from attacksurf.domain.artifacts import ArtifactPolicy
 from attacksurf.domain.events import DomainEvent
 from attacksurf.domain.findings import FindingStatus
 from attacksurf.domain.sandbox import SandboxResult
 from attacksurf.domain.scans import ScanStatus
 from attacksurf.infra.crypto import HmacSecretHasher
-from attacksurf.infra.db.models import Evidence, Finding, Job, Org, Scan, User
+from attacksurf.infra.db.models import Evidence, Finding, Job, Org, OrgSettings, Scan, User
 from attacksurf.infra.queue import queue_for
 from attacksurf.infra.scope_guard import ScopeGuard, UnverifiedOwnership
 from attacksurf.scanners.code import config as _code_config  # noqa: F401
@@ -42,7 +45,8 @@ from attacksurf.services import (
 from attacksurf.services.finding_views import FindingFilter
 from attacksurf.web import export as export_module
 from attacksurf.workers.app import app
-from tests.fakes import FakeArtifactStore, FakeQueue
+from tests.fakes import FakeArtifactStore, FakeLLMProvider, FakeQueue
+from tests.helpers import make_settings
 from tests.unit.infra.test_scope_guard import StubDns, StubHttp
 
 ZIP = (Path(__file__).resolve().parents[2] / "fixtures" / "archives" / "ok.zip").read_bytes()
@@ -262,8 +266,208 @@ def test_fake_aws_key_never_leaks_to_evidence_logs_jobs_csv_or_ai_payload(
         assert raw_key not in sink
         assert unkeyed_sha not in sink
     assert evidences[0].data["preview"] == f"{raw_key[:4]}…{raw_key[-4:]}"
-    assert triage_batches == []
+    assert triage_batches == [upload.asset_id]
+    for snippets_on in (False, True):
+        planned = triage.build_asset_batch(
+            db_session,
+            org_id,
+            upload.scan_id,
+            upload.asset_id,
+            model="claude-sonnet-4-6",
+            include_info=True,
+            code_snippets=snippets_on,
+        )
+        assert planned is not None
+        ai_payload = "\n".join(m.content for m in prepare_triage(planned.batch).messages)
+        assert raw_key not in ai_payload
+        assert unkeyed_sha not in ai_payload
+        assert "secret_hash" not in ai_payload
     assert summary_input.findings == ()
+
+
+def _sast_with_secrets(snippet: str) -> bytes:
+    return json.dumps(
+        {
+            "version": 1,
+            "status": "ok",
+            "engine": "opengrep",
+            "engine_version": "2.0.0",
+            "extraction": {
+                "format": "zip",
+                "files": 1,
+                "total_bytes": 64,
+                "skipped": 0,
+                "skipped_sample": [],
+            },
+            "skipped_files": {"vendored": 0, "minified": 0, "generated": 0, "large": 0},
+            "findings": [
+                {
+                    "rule": "code.sast.sql_injection",
+                    "engine_rule": "python-sql-injection",
+                    "language": "python",
+                    "confidence": "high",
+                    "path": "src/app/routes.py",
+                    "start_line": 10,
+                    "end_line": 14,
+                    "message": "SQL query built from user input",
+                    "snippet": snippet,
+                    "snippet_truncated": False,
+                }
+            ],
+            "findings_truncated": False,
+            "capped_rules": [],
+        }
+    ).encode("utf-8")
+
+
+def _code_reply_for(count: int) -> str:
+    return json.dumps(
+        {
+            "findings": [
+                {
+                    "ref": f"F{i}",
+                    "adjusted_severity": "high",
+                    "confidence": "high",
+                    "false_positive_likelihood": "low",
+                    "priority": "P1",
+                    "rationale": "Issue confirmed from evidence.",
+                    "exploitability": "Exposed.",
+                    "remediation_steps": ["Rotate and fix."],
+                    "likely_test_or_example": False,
+                    "reachability": "In request handler.",
+                    "dev_dependency_only": None,
+                    "fix_suggestion": "Use env vars and parameterized SQL.",
+                }
+                for i in range(1, count + 1)
+            ]
+        }
+    )
+
+
+def test_fixture_secrets_never_reach_fake_provider_with_snippets_on_or_off(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Acceptance criterion of #99: runtime-generated secrets never reach the fake provider."""
+    aws_key = _runtime_aws_key()
+    ghp_token = "ghp_" + secrets.token_hex(18)
+    generic_secret = secrets.token_urlsafe(30) + "7q"
+    unkeyed_sha = hashlib.sha256(aws_key.encode("utf-8")).hexdigest()
+    all_secrets = (aws_key, ghp_token, generic_secret)
+
+    raw_snippet = "\n".join(
+        (
+            f'key = "{aws_key}"',
+            f'hdr = "Bearer {ghp_token}"',
+            f'token = call("{generic_secret}")',
+            'cur.execute(f"SELECT * FROM users WHERE id = {user_id}")',
+        )
+    )
+    org_id, _user_id = _setup_org_and_user(db_session)
+    store = FakeArtifactStore()
+    sast_stdout = _sast_with_secrets(raw_snippet)
+    sandbox = _FakeSandbox(_contract_v1(aws_key, path="config/prod.py", line=12))
+
+    class _MixedSandbox:
+        def run(self, analyzer: str, artifact_id: UUID) -> SandboxResult:
+            if analyzer == "opengrep":
+                return SandboxResult(exit_code=0, stdout=sast_stdout)
+            return sandbox.run(analyzer, artifact_id)
+
+    sandbox_with_sast = _MixedSandbox()
+
+    upload = repos.upload_repo_archive(
+        db_session,
+        store,
+        POLICY,
+        FakeQueue(db_session),
+        org_id=org_id,
+        filename="repo.zip",
+        source=io.BytesIO(ZIP),
+        actor_id=None,
+    )
+    all_jobs = db_session.scalars(select(Job).where(Job.scan_id == upload.scan_id)).all()
+    analysis_jobs = [row for row in all_jobs if row.stage == "analysis"]
+    jobs_by_stage = {row.stage: row for row in all_jobs if row.stage != "analysis"}
+    events = _RecordingEvents()
+    gate = ScopeGuard(
+        dns=StubDns(),  # type: ignore[arg-type]
+        http=StubHttp(),  # type: ignore[arg-type]
+        ownership=UnverifiedOwnership(),
+        sandbox=sandbox_with_sast,
+        secret_hasher=HmacSecretHasher(b"k" * 32),
+    )
+    for job in analysis_jobs:
+        code_scans.run_code_scan(
+            db_session,
+            org_id,
+            job.id,
+            store=store,
+            policy=POLICY,
+            registry=registry,
+            gate=gate,
+            events=events,
+            retry_allowed=True,
+        )
+    scan_diff.diff_scan(db_session, org_id, jobs_by_stage["diff"].id, events)
+    jobs.mark_job_completed(db_session, org_id, jobs_by_stage["diff"].id)
+    scans.finalize_scan(
+        db_session, FakeQueue(db_session), org_id, jobs_by_stage["finalize"].id, events
+    )
+    repo_findings = db_session.scalars(
+        select(Finding).where(Finding.asset_id == upload.asset_id)
+    ).all()
+    assert len(repo_findings) == 2
+
+    # Also test defense in depth: if a stored SAST evidence row held unmasked secrets directly,
+    # ai/redaction.py still strips them before FakeLLMProvider sees anything.
+    sast_finding = next(f for f in repo_findings if f.rule_id == "code.sast.sql_injection")
+    sast_evidence = db_session.scalars(
+        select(Evidence).where(Evidence.finding_id == sast_finding.id)
+    ).one()
+    sast_evidence.data = {**sast_evidence.data, "snippet": raw_snippet}
+    db_session.commit()
+
+    app_settings = make_settings(
+        env="test",
+        secret_key=SecretStr("test-secret-key"),
+        llm_api_key=SecretStr("instance-key"),
+        llm_model="claude-sonnet-4-6",
+        llm_monthly_instance_token_budget=500_000,
+    )
+
+    org_cfg = OrgSettings(org_id=org_id, ai_enabled=True, ai_code_snippets=False)
+    db_session.add(org_cfg)
+    db_session.commit()
+
+    for snippets_on in (False, True):
+        org_cfg.ai_code_snippets = snippets_on
+        db_session.commit()
+
+        batch_job = jobs.record_job(
+            db_session,
+            org_id=org_id,
+            scan_id=upload.scan_id,
+            stage="triage_batch",
+            asset_id=upload.asset_id,
+        )
+        db_session.commit()
+        provider = FakeLLMProvider(_code_reply_for(2))
+        monkeypatch.setattr(triage, "build_provider", lambda _cfg, p=provider: p)
+
+        triage.run_triage_batch(db_session, org_id, batch_job.id, app_settings, retry_allowed=False)
+
+        assert len(provider.calls) == 1
+        sent = "\n".join(msg.content for msg in provider.calls[0].messages)
+        assert unkeyed_sha not in sent
+        assert "secret_hash" not in sent
+        for secret in all_secrets:
+            assert secret not in sent
+            for offset in range(len(secret) - 7):
+                assert secret[offset : offset + 8] not in sent
+        if snippets_on:
+            assert "cur.execute" in sent
+        else:
+            assert "cur.execute" not in sent
 
 
 def test_same_secret_across_line_shift_and_rename_dedupes_and_stays_suppressed(

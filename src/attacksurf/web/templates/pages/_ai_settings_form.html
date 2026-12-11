@@ -33,6 +33,16 @@
                 value=form.monthly_token_budget, error=errors.get("monthly_token_budget"),
                 required=false, autocomplete="off", autofocus=focus_field == "monthly_token_budget",
                 hint="Optional monthly UTC token cap for this organization (leave blank for no org limit).") }}
+  <div class="field-check">
+    <input id="f-ai_code_snippets" name="ai_code_snippets" type="checkbox" value="1"
+           aria-describedby="f-ai_code_snippets-hint"{% if form.ai_code_snippets %} checked{% endif %}>
+    <label for="f-ai_code_snippets">Send short, redacted code snippets with code findings</label>
+  </div>
+  <p id="f-ai_code_snippets-hint" class="field-hint">
+    Off by default. When on, triage of repository findings includes up to 10 lines of code around
+    each match, with secrets, emails and home paths redacted first, sent to the provider above.
+    Every call that sends snippets is recorded in the audit log.
+  </p>
   <div class="form-actions">
     <button type="submit" class="btn btn-primary">Save AI settings</button>
   </div>

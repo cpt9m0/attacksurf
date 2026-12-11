@@ -24,6 +24,8 @@ MAX_RATIONALE_LENGTH = 600
 MAX_EXPLOITABILITY_LENGTH = 600
 MAX_REMEDIATION_STEPS = 5
 MAX_REMEDIATION_STEP_LENGTH = 300
+MAX_REACHABILITY_LENGTH = 600
+MAX_FIX_SUGGESTION_LENGTH = 1500
 MAX_HEADLINE_LENGTH = 200
 MAX_KEY_RISKS = 5
 MAX_KEY_RISK_WHY_LENGTH = 300
@@ -134,6 +136,70 @@ class TriageReply(BaseModel):
     )
 
 
+# Code triage (`triage/v3`, ADR 0037). Separate models, so the schema `triage/v2` sends for DNS
+# and web findings stays byte for byte what it was.
+LikelyTestOrExample = Annotated[
+    bool,
+    Field(
+        description=(
+            "True when the flagged code is a test, fixture, mock, example or documentation sample "
+            "rather than code or configuration that ships."
+        )
+    ),
+]
+Reachability = Annotated[
+    str,
+    Field(
+        max_length=MAX_REACHABILITY_LENGTH,
+        description=(
+            "Whether attacker-controlled input or a deployed entry point reaches the flagged code "
+            "or package, based on the evidence, or an empty string if the evidence does not say."
+        ),
+    ),
+]
+DevDependencyOnly = Annotated[
+    bool | None,
+    Field(
+        description=(
+            "For dependency findings: true when only development, build or test tooling uses the "
+            "package, false when it ships at runtime. Null for other findings or when unknown."
+        )
+    ),
+]
+FixSuggestion = Annotated[
+    str,
+    Field(
+        max_length=MAX_FIX_SUGGESTION_LENGTH,
+        description=(
+            "Advisory description of the code or configuration change that fixes the issue. It "
+            "is shown to a developer as text and never applied automatically."
+        ),
+    ),
+]
+
+
+class CodeFindingTriage(FindingTriage):
+    """Your judgment of one code finding."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    likely_test_or_example: LikelyTestOrExample
+    reachability: Reachability
+    dev_dependency_only: DevDependencyOnly
+    fix_suggestion: FixSuggestion
+
+
+class CodeTriageReply(BaseModel):
+    """Your judgments of the code findings in the input."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    findings: list[CodeFindingTriage] = Field(
+        max_length=MAX_FINDINGS_PER_BATCH,
+        description="One judgment per finding in the input.",
+    )
+
+
 class StoredTriage(BaseModel):
     """`Finding.ai_triage`: one judgment, with what produced it and the cache key it answers.
 
@@ -149,6 +215,13 @@ class StoredTriage(BaseModel):
     rationale: Rationale
     exploitability: Exploitability
     remediation_steps: RemediationSteps
+    # Code triage only (`triage/v3`); defaults keep `v1`/`v2` rows valid.
+    likely_test_or_example: bool | None = None
+    reachability: str = Field(default="", max_length=MAX_REACHABILITY_LENGTH)
+    dev_dependency_only: bool | None = None
+    fix_suggestion: str = Field(default="", max_length=MAX_FIX_SUGGESTION_LENGTH)
+    # Whether the judged payload carried code snippets: part of what the cache key answers.
+    code_snippets: bool | None = None
     prompt_version: str = Field(min_length=1, max_length=50)
     provider: ProviderKind
     model: str = Field(min_length=1, max_length=200)  # as long as `LLMUsage.model`
@@ -164,10 +237,12 @@ class StoredTriage(BaseModel):
         config: LLMConfig,
         cache_key: str,
         triaged_at: datetime,
+        code_snippets: bool | None = None,
     ) -> Self:
         """The record to store for `judgment`; the batch-local `ref` is dropped."""
         return cls(
             **judgment.model_dump(exclude={"ref"}),
+            code_snippets=code_snippets,
             prompt_version=prompt_version,
             provider=config.provider,
             model=config.model,

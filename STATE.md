@@ -2,27 +2,36 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-09 · **Branch:** `91-github-push-rescans` · **Issue:** #91
+**Updated:** 2026-12-11 · **Branch:** `99-code-triage` · **Issue:** #99
 
 ## Status
 
-GitHub App push rescans are implemented locally. The PostgreSQL suite passed with 5,011 tests
-and 91.17% coverage (155 skipped). Ruff, Pyright, import-linter, pre-commit and the Alembic
-upgrade/downgrade round trip passed.
+Code finding AI triage (#99, ADR 0037, ADR 0041) is open in PR #251 on `99-code-triage`,
+covering the `ai_code_snippets` org opt-in and migration `0023`, `ai/redaction.py`, prompt
+`triage/v3` with `CodeTriageReply`, repo triage selection and `ai.code_snippets_sent` audit logs,
+finding detail UI fields, and four code eval fixtures. Codex's triple-quoted literal redaction
+review feedback has been addressed.
 
 ## Last task
 
-- Signed GitHub deliveries are deduplicated and default-branch pushes coalesce for 60 seconds.
-- The minute dispatcher recovers interrupted publication with the committed fetch job ID.
-- The fetch worker mints repository-scoped installation tokens and records the fetched SHA.
-- Installation access removal cancels pending work and prevents fetched packs from entering analysis.
+- Added `OrgSettings.ai_code_snippets` (default off, admin-only, audited via
+  `ai.code_snippets_enabled` / `ai.code_snippets_disabled`) and nullable `LLMUsage` snippet/redaction
+  counts in migration `0023`.
+- Implemented `attacksurf.ai.redaction` (`redact_text`, `redact_snippet`) and ADR 0041 documenting
+  stored-evidence snippet sourcing and mixed-class entropy candidate rules.
+- Added `triage/v3` (`CodeTriageReply`, `CodeFindingTriage`, `StoredTriage` code fields), payload
+  caps/allowlisting, `ai.code_snippets_sent` auditing, finding panel UI fields, and unit,
+  integration, leak-prevention, and eval harness tests.
 
 ## Next step
 
-Review the #91 draft PR and check CI before marking it ready.
+Check CI and Codex re-review on PR #251, run `make eval` against a configured LLM key in `.env`,
+and merge PR #251.
 
 ## Notes for the next agent
 
-- Deploy migration `0022` with the web and worker changes. Enable GitHub App Push events and run
-  Beat and the passive, fetch and sandbox analysis workers.
-- Use `SCALE_BUDGET_SECONDS=180` and a disposable PostgreSQL `*_test` database for the full suite.
+- Deploy migration `0023` with the web and `ai` worker changes.
+- `make eval` (`RUN_LLM_TESTS=1`) is opt-in and was not run without an active LLM key in `.env`;
+  record the model and results in the PR.
+- Use `SCALE_BUDGET_SECONDS=180` and a disposable `*_test` PostgreSQL database for the full test
+  suite.

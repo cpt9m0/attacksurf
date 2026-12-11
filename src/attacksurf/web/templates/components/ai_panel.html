@@ -43,14 +43,30 @@
       <span class="muted">scanner:</span> {{ severity_badge(scanner_severity) }}</dd></div>
     <div><dt>False positive</dt><dd>{{ triage.false_positive_likelihood }} likelihood</dd></div>
     <div><dt>AI confidence</dt><dd>{{ triage.confidence }}</dd></div>
+    {%- if triage.likely_test_or_example %}
+    <div><dt>Code context</dt><dd><span class="pill pill-neutral">Likely test/example code</span></dd></div>
+    {%- endif %}
+    {%- if triage.dev_dependency_only is true %}
+    <div><dt>Dependency scope</dt><dd><span class="pill pill-neutral">Dev dependency only</span></dd></div>
+    {%- elif triage.dev_dependency_only is false %}
+    <div><dt>Dependency scope</dt><dd>Runtime dependency</dd></div>
+    {%- endif %}
   </dl>
   <p class="prose">{{ triage.rationale }}</p>
   {%- if triage.exploitability %}
   <h3>How it could be exploited</h3>
   <p class="prose">{{ triage.exploitability }}</p>
   {%- endif %}
+  {%- if triage.reachability %}
+  <h3>Reachability</h3>
+  <p class="prose">{{ triage.reachability }}</p>
+  {%- endif %}
+  {%- if triage.fix_suggestion %}
+  <h3>Suggested fix <span class="muted">(advisory, never applied)</span></h3>
+  <p class="prose">{{ triage.fix_suggestion }}</p>
+  {%- endif %}
   {%- if triage.remediation_steps %}
-  <h3>Suggested fix</h3>
+  <h3>{{ "Remediation steps" if triage.fix_suggestion else "Suggested fix" }}</h3>
   <ol class="ai-steps">
     {%- for step in triage.remediation_steps %}
     <li>{{ step }}</li>
