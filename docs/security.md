@@ -328,17 +328,21 @@ Each AI feature documents its payload here as it is added:
   optional known asset ref; chains with unknown refs are dropped before storage). All input goes
   inside one escaped `<scan_data>` block. Never sent: raw evidence, HTTP headers/cookies, database
   IDs, org or user data, other roots' assets, or other organizations' data.
-- **Code triage** (#99, ADR 0037, prompt `triage/v3`), per asset batch like triage: with the org's
-  `ai_code_snippets` **off** (default) the same payload as triage v2 — rule, title, severity,
-  confidence, location and the scanner's redacted evidence. With it on, each finding may add up to
-  5 snippets of at most 10 lines and 2,000 characters (the matched range plus ≤3 context lines
-  each side), at most 20 findings and 40,000 snippet characters per call, every snippet passed
-  through `ai/redaction.py` first: known secret patterns, `key = value` assignments, bearer tokens
-  and private-key blocks, tokens of ≥20 characters with Shannon entropy ≥3.5 bits/char, home paths
-  and email addresses are replaced with `<redacted:kind>`, and an ambiguous-entropy token drops the
-  whole snippet. Binary findings never carry bytes, disassembly or decompiled output — only the
-  analyzer's metadata, library versions, bounded banner strings and findings (ADR 0036). All of it
-  goes inside one escaped `<scan_data>` block, delimited as untrusted data.
+- **Code triage** (#99, [ADR 0037](adr/0037-code-content-to-llms.md),
+  [ADR 0041](adr/0041-code-triage-payload.md), prompt `triage/v3`), per repository asset batch
+  like triage: paths are capped at 200 characters, `secret_hash`, `commit_sha`, and `sha256` fields
+  are dropped, and every string (paths, titles, descriptions, scanner evidence) passes through
+  `ai/redaction.py`. With `ai_code_snippets` **off** (default), `snippet` and `snippet_truncated`
+  fields are stripped so only normalized finding metadata and the scanner's masked previews leave
+  the process. With it on, stored SAST evidence snippets are included (up to 5 per finding, ≤10
+  lines and ≤2,000 characters each, ≤40,000 snippet characters per call) after passing through
+  `ai/redaction.py`: known secret patterns, `key = value` assignments, bearer tokens, private-key
+  blocks, mixed letter/digit non-identifier tokens of ≥20 characters with Shannon entropy ≥3.5
+  bits/char, home paths, and email addresses are replaced with `<redacted:kind>`, and an ambiguous
+  token (3.0–3.5 bits/char) drops the whole snippet. Binary findings never carry bytes, disassembly
+  or decompiled output — only the analyzer's metadata, library versions, bounded banner strings and
+  findings (ADR 0036). All of it goes inside one escaped `<scan_data>` block, delimited as
+  untrusted data.
 - **Repository summary** (#100, ADR 0037): scanner facts only — manifests/languages, frameworks,
   entrypoints, deploy targets from CI, and the scan's findings under `F1..Fn` refs; it cites
   finding refs and adds no new code content beyond what code triage already sends.

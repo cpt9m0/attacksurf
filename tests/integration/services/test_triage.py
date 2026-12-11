@@ -8,8 +8,14 @@ import pytest
 from pydantic import SecretStr
 from sqlalchemy.orm import Session
 
-from attacksurf.ai.schemas import FindingTriage, StoredTriage
-from attacksurf.ai.triage import TRIAGE_PROMPT_VERSION, TriageCacheInput, triage_cache_key
+from attacksurf.ai.schemas import CodeFindingTriage, FindingTriage, StoredTriage
+from attacksurf.ai.triage import (
+    TRIAGE_CODE_PROMPT_VERSION,
+    TRIAGE_PROMPT_VERSION,
+    TriageCacheInput,
+    code_context_digest,
+    triage_cache_key,
+)
 from attacksurf.domain.assets import AssetSource, AssetType
 from attacksurf.domain.findings import Confidence, EvidenceKind, FindingStatus, Severity
 from attacksurf.domain.llm import KeySource, LLMConfig, ProviderKind
@@ -697,3 +703,118 @@ def test_url_triage_cache_invalidates_when_sibling_finding_is_added_or_fixed(
     stored_v1 = stored_triage(vuln)
     assert stored_v1 is not None
     assert triage_is_stale(vuln, stored_v1, context_digest=digests_after_fix[url.id]) is False
+
+
+# --- Repository code triage (#99, ADR 0037) ------------------------------------------------
+
+
+def test_repo_findings_are_selected_while_binary_stays_excluded(db_session: Session) -> None:
+    scan = make_scan(db_session)
+    repo = record_asset(
+        db_session, scan.org_id, AssetType.REPO, "github.com/acme/app", source=AssetSource.USER
+    )
+    binary = record_asset(
+        db_session,
+        scan.org_id,
+        AssetType.BINARY,
+        "sha256:" + "0" * 64,
+        source=AssetSource.USER,
+    )
+    _observed(
+        db_session,
+        scan,
+        repo.id,
+        rule_id="code.sast.sqli",
+        title="SQLi",
+        location="src/app.py:10",
+    )
+    _observed(
+        db_session,
+        scan,
+        binary.id,
+        rule_id="binary.elf.no_pie",
+        title="No PIE",
+        location="app",
+    )
+
+    assert assets_to_triage(db_session, scan.org_id, scan.id, model=MODEL, include_info=False) == [
+        repo.id
+    ]
+    planned = build_asset_batch(
+        db_session, scan.org_id, scan.id, repo.id, model=MODEL, include_info=False
+    )
+    assert planned is not None
+    assert planned.prompt_version == TRIAGE_CODE_PROMPT_VERSION
+    assert planned.batch.code_snippets is False
+
+
+def test_toggling_code_snippets_reschedules_triage_without_marking_stale(
+    db_session: Session,
+) -> None:
+    scan = make_scan(db_session)
+    repo = record_asset(
+        db_session, scan.org_id, AssetType.REPO, "github.com/acme/app", source=AssetSource.USER
+    )
+    finding = _observed(
+        db_session,
+        scan,
+        repo.id,
+        rule_id="code.sast.sqli",
+        title="SQLi",
+        location="src/app.py:10",
+    )
+    planned_off = build_asset_batch(
+        db_session,
+        scan.org_id,
+        scan.id,
+        repo.id,
+        model=MODEL,
+        include_info=False,
+        code_snippets=False,
+    )
+    assert planned_off is not None
+    code_judgment = CodeFindingTriage.model_validate(
+        {
+            **_judgment().model_dump(),
+            "likely_test_or_example": False,
+            "reachability": "Unknown without snippet.",
+            "dev_dependency_only": None,
+            "fix_suggestion": "Parameterize query.",
+        }
+    )
+    store_triage(
+        db_session,
+        scan.org_id,
+        planned_off,
+        {"F1": code_judgment},
+        config=_config(),
+        triaged_at=NOW,
+    )
+    db_session.flush()
+
+    assert (
+        assets_to_triage(
+            db_session, scan.org_id, scan.id, model=MODEL, include_info=False, code_snippets=False
+        )
+        == []
+    )
+    # Turning snippets on schedules a new triage call...
+    assert assets_to_triage(
+        db_session, scan.org_id, scan.id, model=MODEL, include_info=False, code_snippets=True
+    ) == [repo.id]
+    # ...without marking the metadata-only judgment as "Outdated" on the finding.
+    stored = stored_triage(finding)
+    assert stored is not None
+    assert stored.code_snippets is False
+    assert stored.cache_key == finding_cache_key(
+        finding,
+        MODEL,
+        context_digest=code_context_digest(False),
+        prompt_version=TRIAGE_CODE_PROMPT_VERSION,
+    )
+    assert triage_is_stale(finding, stored) is False
+
+    # Changing the finding itself still marks the triage/v3 judgment stale.
+    finding.severity = Severity.CRITICAL
+    db_session.flush()
+    assert triage_is_stale(finding, stored) is True

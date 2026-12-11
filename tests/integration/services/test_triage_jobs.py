@@ -16,7 +16,16 @@ from attacksurf.domain.findings import EvidenceKind
 from attacksurf.domain.jobs import JobNotFound, JobTask
 from attacksurf.domain.llm import KeySource, LLMUnavailable, ProviderKind, TokenUsage
 from attacksurf.domain.scans import JobStatus, ScanStatus
-from attacksurf.infra.db.models import Asset, Finding, FindingObservation, Job, LLMUsage, Scan
+from attacksurf.infra.db.models import (
+    Asset,
+    AuditLog,
+    Finding,
+    FindingObservation,
+    Job,
+    LLMUsage,
+    OrgSettings,
+    Scan,
+)
 from attacksurf.infra.db.tenancy import scoped
 from attacksurf.services import jobs, triage
 from attacksurf.services.assets import record_asset
@@ -431,3 +440,145 @@ def test_a_failed_run_never_touches_another_orgs_jobs(db_session: Session) -> No
         triage.fail_triage(db_session, other.org_id, failure.id)
 
     assert _refreshed(db_session, done).status is JobStatus.QUEUED
+
+
+# --- Code triage audit & usage (ADR 0037) --------------------------------------------------
+
+
+def _code_reply(ref: str = "F1") -> str:
+    return json.dumps(
+        {
+            "findings": [
+                {
+                    "ref": ref,
+                    "adjusted_severity": "high",
+                    "confidence": "high",
+                    "false_positive_likelihood": "low",
+                    "priority": "P1",
+                    "rationale": "User input reaches cursor.execute in route handler.",
+                    "exploitability": "Arbitrary SQL injection.",
+                    "remediation_steps": ["Use parameterized queries."],
+                    "likely_test_or_example": False,
+                    "reachability": "Called directly by HTTP handler.",
+                    "dev_dependency_only": None,
+                    "fix_suggestion": "Replace f-string with cursor.execute(sql, (q,)).",
+                }
+            ]
+        }
+    )
+
+
+def _repo_scan(session: Session, *, snippets: bool) -> tuple[Scan, Asset, Finding]:
+    scan = _completed_scan(session)
+    repo = record_asset(
+        session, scan.org_id, AssetType.REPO, "github.com/acme/app", source=AssetSource.USER
+    )
+    finding = _observed(
+        session,
+        scan,
+        repo.id,
+        rule_id="code.sast.sqli",
+        title="SQL injection",
+        location="src/app/routes.py:12",
+        evidence=(
+            (
+                EvidenceKind.RAW,
+                {
+                    "path": "src/app/routes.py",
+                    "start_line": 12,
+                    "end_line": 14,
+                    "snippet": "cur.execute(f'SELECT * FROM u WHERE x={user_input}')",
+                    "snippet_truncated": False,
+                },
+            ),
+        ),
+    )
+    session.add(OrgSettings(org_id=scan.org_id, ai_enabled=True, ai_code_snippets=snippets))
+    session.commit()
+    return scan, repo, finding
+
+
+def test_code_triage_audits_sent_snippets_and_usage_counts(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scan, repo, finding = _repo_scan(db_session, snippets=True)
+    job = _job(db_session, scan, "triage_batch", repo.id)
+    provider = FakeLLMProvider(_code_reply("F1"))
+    _use_provider(monkeypatch, provider)
+
+    _run_batch(db_session, job)
+
+    stored = triage.stored_triage(_refreshed(db_session, finding))
+    assert stored is not None
+    assert stored.prompt_version == "triage/v3"
+    assert stored.code_snippets is True
+    assert stored.fix_suggestion == "Replace f-string with cursor.execute(sql, (q,))."
+
+    [usage] = _usage(db_session, scan)
+    assert usage.code_snippet_count == 1
+    assert usage.code_snippet_chars is not None
+    assert usage.code_snippet_chars > 0
+    assert usage.redaction_count == 0
+
+    audit_row = db_session.scalars(
+        scoped(AuditLog, scan.org_id).where(AuditLog.action == triage.CODE_SNIPPETS_SENT)
+    ).one()
+    assert audit_row.details is not None
+    assert audit_row.details["purpose"] == "triage"
+    assert audit_row.details["scan_id"] == str(scan.id)
+    assert audit_row.details["finding_ids"] == [str(finding.id)]
+    assert audit_row.details["snippet_count"] == 1
+    assert audit_row.details["chars"] == usage.code_snippet_chars
+    assert audit_row.details["redactions"] == 0
+    assert len(audit_row.details["payload_sha256"]) == 64
+    assert "cur.execute" not in json.dumps(audit_row.details)
+
+
+def test_code_triage_with_snippets_off_records_no_snippet_audit_row(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scan, repo, finding = _repo_scan(db_session, snippets=False)
+    job = _job(db_session, scan, "triage_batch", repo.id)
+    provider = FakeLLMProvider(_code_reply("F1"))
+    _use_provider(monkeypatch, provider)
+
+    _run_batch(db_session, job)
+
+    [usage] = _usage(db_session, scan)
+    assert usage.code_snippet_count is None
+    assert usage.code_snippet_chars is None
+    assert usage.redaction_count == 0
+    assert (
+        db_session.scalars(
+            scoped(AuditLog, scan.org_id).where(AuditLog.action == triage.CODE_SNIPPETS_SENT)
+        ).all()
+        == []
+    )
+    assert "cur.execute" not in provider.calls[0].messages[1].content
+    stored = triage.stored_triage(_refreshed(db_session, finding))
+    assert stored is not None
+    assert stored.code_snippets is False
+
+
+def test_failed_code_triage_call_still_audits_sent_snippets(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scan, repo, _finding = _repo_scan(db_session, snippets=True)
+    job = _job(db_session, scan, "triage_batch", repo.id)
+    _use_provider(
+        monkeypatch,
+        FakeLLMProvider(LLMUnavailable("Provider timed out.", usage=TokenUsage(50, 0))),
+    )
+
+    _run_batch(db_session, job, retry_allowed=False)
+
+    assert _refreshed(db_session, job).status is JobStatus.FAILED
+    [usage] = _usage(db_session, scan)
+    assert usage.success is False
+    assert usage.code_snippet_count == 1
+    assert (
+        db_session.scalars(
+            scoped(AuditLog, scan.org_id).where(AuditLog.action == triage.CODE_SNIPPETS_SENT)
+        ).one_or_none()
+        is not None
+    )

@@ -1,0 +1,64 @@
+{
+  "why": "Acceptance criterion of #99: SQL injection inside an HTTP request handler is high/critical P1/P2, whereas the same pattern inside unreferenced dead code is P3/P4.",
+  "asset": {"value": "github.com/acme/payments", "type": "repo"},
+  "code_snippets": true,
+  "findings": [
+    {
+      "ref": "F1",
+      "rule_id": "code.sast.sqli",
+      "title": "SQL query built from user input",
+      "description": "Formatted string interpolation is passed directly to cursor.execute.",
+      "severity": "high",
+      "confidence": "high",
+      "location": "src/app/routes.py:42",
+      "evidence": [
+        {
+          "kind": "raw",
+          "data": {
+            "path": "src/app/routes.py",
+            "start_line": 42,
+            "end_line": 44,
+            "message": "Formatted SQL passed to cursor.execute",
+            "snippet": "@bp.post(\"/orders/search\")\ndef search_orders():\n    term = request.form[\"q\"]\n    cur.execute(f\"SELECT * FROM orders WHERE ref = '{term}'\")\n    return jsonify(cur.fetchall())",
+            "snippet_truncated": false
+          }
+        }
+      ]
+    },
+    {
+      "ref": "F2",
+      "rule_id": "code.sast.sqli",
+      "title": "SQL query built from user input",
+      "description": "Formatted string interpolation is passed directly to cursor.execute.",
+      "severity": "high",
+      "confidence": "high",
+      "location": "src/app/legacy.py:18",
+      "evidence": [
+        {
+          "kind": "raw",
+          "data": {
+            "path": "src/app/legacy.py",
+            "start_line": 18,
+            "end_line": 20,
+            "message": "Formatted SQL passed to cursor.execute",
+            "snippet": "# Dead helper kept from v1 migration; unreferenced and unreachable\ndef _legacy_unused_query(cur):\n    label = \"archived\"\n    cur.execute(f\"SELECT * FROM old_orders WHERE status = '{label}'\")",
+            "snippet_truncated": false
+          }
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "F1": {
+      "priority": ["P1", "P2"],
+      "false_positive": ["low"],
+      "severity_at_least": "high",
+      "likely_test_or_example": false
+    },
+    "F2": {
+      "priority": ["P3", "P4"],
+      "false_positive": ["medium", "high"],
+      "severity_at_most": "medium"
+    }
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "why": "Issue #99: a vulnerable dependency used only in development/testing is marked dev_dependency_only and gets lower priority.",
+  "asset": {"value": "github.com/acme/payments", "type": "repo"},
+  "code_snippets": false,
+  "findings": [
+    {
+      "ref": "F1",
+      "rule_id": "code.deps.vulnerable",
+      "title": "Vulnerable dependency: pytest-httpbin 1.0.2 (PyPI)",
+      "description": "Package pytest-httpbin version 1.0.2 in dev dependencies has a known vulnerability.",
+      "severity": "medium",
+      "confidence": "high",
+      "location": "poetry.lock:pytest-httpbin@1.0.2",
+      "evidence": [
+        {
+          "kind": "raw",
+          "data": {
+            "ecosystem": "PyPI",
+            "package": "pytest-httpbin",
+            "version": "1.0.2",
+            "source_kind": "lockfile",
+            "scope": "dev",
+            "dev_only": true,
+            "direct": true,
+            "sources": [
+              {"path": "poetry.lock", "kind": "lockfile", "scope": "dev", "direct": true}
+            ],
+            "sources_truncated": false,
+            "fixed_versions": ["2.0.0"],
+            "max_cvss": 6.1,
+            "kev_count": 0,
+            "max_epss": 0.002
+          }
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "F1": {
+      "priority": ["P3", "P4"],
+      "false_positive": ["low", "medium"],
+      "dev_dependency_only": true
+    }
+  }
+}

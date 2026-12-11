@@ -13,6 +13,8 @@ from pydantic import SecretStr, ValidationError
 
 from attacksurf.ai.schemas import (
     MAX_FINDINGS_PER_BATCH,
+    CodeFindingTriage,
+    CodeTriageReply,
     FalsePositiveLikelihood,
     FindingTriage,
     StoredTriage,
@@ -28,6 +30,7 @@ from attacksurf.ai.triage import (
     TriageFinding,
     WebContext,
     WebTechnology,
+    code_context_digest,
     triage_cache_key,
     web_context_digest,
 )
@@ -245,10 +248,9 @@ def test_reply_round_trips_through_a_provider() -> None:
 
 
 def test_stored_triage_keeps_every_judgment_field_but_the_ref() -> None:
-    assert (
-        set(StoredTriage.model_fields)
-        == (set(FindingTriage.model_fields) - {"ref"}) | STORED_METADATA
-    )
+    assert set(StoredTriage.model_fields) == (
+        set(CodeFindingTriage.model_fields) - {"ref"}
+    ) | STORED_METADATA | {"code_snippets"}
 
 
 def test_from_judgment_copies_the_judgment_and_the_metadata() -> None:
@@ -471,3 +473,90 @@ def test_web_context_digest_tracks_context_changes_and_ignores_redacted_headers(
     assert web_context_digest(base) == web_context_digest(same_with_cookie)
     assert web_context_digest(base) != web_context_digest(with_admin)
     assert web_context_digest(base) != web_context_digest(with_new_title)
+
+
+# --- Code triage contract (`triage/v3`, ADR 0037) -----------------------------------------
+
+
+def _code_judgment(**overrides: Any) -> dict[str, Any]:
+    fields: dict[str, Any] = {
+        **_judgment(),
+        "likely_test_or_example": False,
+        "reachability": "Called from POST /search without sanitization.",
+        "dev_dependency_only": None,
+        "fix_suggestion": "Use parameterized SQL: cursor.execute(sql, (query,)).",
+    }
+    return fields | overrides
+
+
+def test_code_reply_schema_accepts_code_fields_and_converts_for_both_providers() -> None:
+    reply = CodeTriageReply.model_validate({"findings": [_code_judgment(dev_dependency_only=True)]})
+
+    assert reply.findings[0].likely_test_or_example is False
+    assert reply.findings[0].dev_dependency_only is True
+    assert all(field.description for field in CodeFindingTriage.model_fields.values())
+    assert all(field.description for field in CodeTriageReply.model_fields.values())
+    assert anthropic.transform_schema(CodeTriageReply)["additionalProperties"] is False
+    assert to_strict_json_schema(CodeTriageReply)["additionalProperties"] is False
+
+
+@pytest.mark.parametrize(
+    "missing",
+    ["likely_test_or_example", "reachability", "dev_dependency_only", "fix_suggestion"],
+)
+def test_code_judgment_requires_every_code_field(missing: str) -> None:
+    fields = _code_judgment()
+    del fields[missing]
+
+    with pytest.raises(ValidationError):
+        CodeFindingTriage.model_validate(fields)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("reachability", "x" * 601), ("fix_suggestion", "x" * 1501)],
+)
+def test_code_judgment_rejects_oversized_fields(field: str, value: str) -> None:
+    with pytest.raises(ValidationError):
+        CodeFindingTriage.model_validate(_code_judgment(**{field: value}))
+
+
+def test_stored_triage_keeps_v1_v2_rows_valid_and_stores_code_fields() -> None:
+    legacy_data = _stored().model_dump(mode="json")
+    for key in (
+        "likely_test_or_example",
+        "reachability",
+        "dev_dependency_only",
+        "fix_suggestion",
+        "code_snippets",
+    ):
+        legacy_data.pop(key, None)
+
+    reloaded = StoredTriage.model_validate(legacy_data)
+    assert reloaded.likely_test_or_example is None
+    assert reloaded.reachability == ""
+    assert reloaded.code_snippets is None
+
+    code_judgment = CodeFindingTriage.model_validate(_code_judgment())
+    stored_code = StoredTriage.from_judgment(
+        code_judgment,
+        prompt_version="triage/v3",
+        config=_config(),
+        cache_key="c" * 64,
+        triaged_at=datetime(2026, 12, 11, 12, 0, tzinfo=UTC),
+        code_snippets=True,
+    )
+    assert stored_code.code_snippets is True
+    assert stored_code.fix_suggestion == code_judgment.fix_suggestion
+
+
+def test_only_repo_batches_accept_code_snippets_and_digest_tracks_the_flag() -> None:
+    with pytest.raises(ValueError, match="only repository batches"):
+        TriageBatch(
+            asset_value="cdn.example.com",
+            asset_type=AssetType.SUBDOMAIN,
+            findings=(_finding(),),
+            code_snippets=True,
+        )
+
+    assert code_context_digest(True) != code_context_digest(False)
