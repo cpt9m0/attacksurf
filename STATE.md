@@ -28,15 +28,13 @@ and `ai_summary` on `GET /api/v1/repositories/<id>`.
 
 ## Next step
 
-Regenerate `sandbox-images.lock` for `trivy` and `osv-scanner` using
-`scripts/build-production-analyzers.sh --print-lock`, run `make eval` (optional, opt-in) and
-`RUN_WEB_E2E=1` Playwright checks (after `uv run playwright install chromium`), and open/merge the
-PR for #100.
+Wait for CI (including `analyzer-lock`) and review on PR #252, optionally run `make eval`
+against a configured LLM key in `.env`, mark PR #252 ready for review, and merge.
 
 ## Notes for the next agent
 
-- `sandbox_tools/config.py` and `sandbox_tools/deps.py` changed, so `sandbox-images.lock` must be
-  regenerated before merging so CI's multi-arch digest check passes.
+- `sandbox-images.lock` has been updated for the `sandbox_tools/` inventory changes using the
+  pinned `moby/buildkit:v0.35.0` digests.
 - `config_output.py` and `deps_output.py` accept both contract v1 and v2 payloads for zero-downtime
   rollout.
 - Use `SCALE_BUDGET_SECONDS=180` and a disposable `*_test` PostgreSQL database for the full test
