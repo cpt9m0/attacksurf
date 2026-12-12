@@ -2,36 +2,40 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-11 · **Branch:** `99-code-triage` · **Issue:** #99
+**Updated:** 2026-12-11 · **Branch:** `100-repo-risk-summary` · **Issue:** #100
 
 ## Status
 
-Code finding AI triage (#99, ADR 0037, ADR 0041) is open in PR #251 on `99-code-triage`,
-covering the `ai_code_snippets` org opt-in and migration `0023`, `ai/redaction.py`, prompt
-`triage/v3` with `CodeTriageReply`, repo triage selection and `ai.code_snippets_sent` audit logs,
-finding detail UI fields, and four code eval fixtures. Codex's triple-quoted literal redaction
-review feedback has been addressed.
+AI risk summary per repository scan (#100, ADR 0042) is implemented on `100-repo-risk-summary`,
+extending `trivy` (`config` v2) and `osv-scanner` (`deps` v2) with bounded repository inventory,
+adding `RepoSummary` / `StoredRepoSummary` (`kind: "repo"`), prompt `repo_summary/v1`, redacted
+`RepoSummaryInput` with real finding ID and secret-only rotation validation, `ai.summarize`
+support for `AssetType.REPO`, the AI risk summary card on `/repositories/<id>` and `/scans/<id>`,
+and `ai_summary` on `GET /api/v1/repositories/<id>`.
 
 ## Last task
 
-- Added `OrgSettings.ai_code_snippets` (default off, admin-only, audited via
-  `ai.code_snippets_enabled` / `ai.code_snippets_disabled`) and nullable `LLMUsage` snippet/redaction
-  counts in migration `0023`.
-- Implemented `attacksurf.ai.redaction` (`redact_text`, `redact_snippet`) and ADR 0041 documenting
-  stored-evidence snippet sourcing and mixed-class entropy candidate rules.
-- Added `triage/v3` (`CodeTriageReply`, `CodeFindingTriage`, `StoredTriage` code fields), payload
-  caps/allowlisting, `ai.code_snippets_sent` auditing, finding panel UI fields, and unit,
-  integration, leak-prevention, and eval harness tests.
+- Added `extract_dockerfile_inventory` (`docker_checks.py`), `extract_workflow_deploy_targets`
+  (`ci_checks.py`), contract v2 `inventory` in `sandbox_tools/config.py`, and contract v2
+  `frameworks` in `sandbox_tools/deps.py`, with v1/v2 backward-compatible parsers in
+  `config_output.py` and `deps_output.py`.
+- Added `RepoSummary`, `SecretRotationItem`, `StoredSecretRotation`, and `StoredRepoSummary` in
+  `ai/schemas.py`, `ai/prompts/repo_summary/v1.md` (pinned in `test_prompts.py`), and
+  `ai/repo_summary.py` (`build_repo_summary_messages`, `validate_repo_summary`).
+- Enabled `AssetType.REPO` in `services/summary.py`, updated `notifications._summary_headline`,
+  extended `services/summary_views.py`, updated `_scan_summary.html`, `repository_detail.html`,
+  `web/ui.py`, and `web/api/v1.py`, and wrote ADR 0042, `DESIGN.md`, `CHANGELOG.md`, and tests.
 
 ## Next step
 
-Check CI and Codex re-review on PR #251, run `make eval` against a configured LLM key in `.env`,
-and merge PR #251.
+Wait for CI (including `analyzer-lock`) and review on PR #252, optionally run `make eval`
+against a configured LLM key in `.env`, mark PR #252 ready for review, and merge.
 
 ## Notes for the next agent
 
-- Deploy migration `0023` with the web and `ai` worker changes.
-- `make eval` (`RUN_LLM_TESTS=1`) is opt-in and was not run without an active LLM key in `.env`;
-  record the model and results in the PR.
+- `sandbox-images.lock` has been updated for the `sandbox_tools/` inventory changes using the
+  pinned `moby/buildkit:v0.35.0` digests.
+- `config_output.py` and `deps_output.py` accept both contract v1 and v2 payloads for zero-downtime
+  rollout.
 - Use `SCALE_BUDGET_SECONDS=180` and a disposable `*_test` PostgreSQL database for the full test
   suite.

@@ -1,0 +1,133 @@
+{
+  "$defs": {
+    "KeyRisk": {
+      "additionalProperties": false,
+      "description": "One top risk citing a finding from the input.",
+      "properties": {
+        "finding_ref": {
+          "description": "The finding's reference exactly as given in the input, for example F1.",
+          "pattern": "^F[1-9][0-9]?$",
+          "title": "Finding Ref",
+          "type": "string"
+        },
+        "why": {
+          "description": "Why this finding matters to the security team, in one or two sentences.",
+          "maxLength": 300,
+          "minLength": 1,
+          "title": "Why",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding_ref",
+        "why"
+      ],
+      "title": "KeyRisk",
+      "type": "object"
+    },
+    "SecretRotationItem": {
+      "additionalProperties": false,
+      "description": "One active secret finding to rotate, citing a secret finding from the input.",
+      "properties": {
+        "finding_ref": {
+          "description": "The finding's reference exactly as given in the input, for example F1.",
+          "pattern": "^F[1-9][0-9]?$",
+          "title": "Finding Ref",
+          "type": "string"
+        },
+        "target": {
+          "description": "What credential or secret to rotate and where it sits (no raw secret values).",
+          "maxLength": 160,
+          "minLength": 1,
+          "title": "Target",
+          "type": "string"
+        },
+        "urgency": {
+          "description": "Why this secret should be rotated in this order.",
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Urgency",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding_ref",
+        "target",
+        "urgency"
+      ],
+      "title": "SecretRotationItem",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A short risk summary for one scanned code repository.",
+  "properties": {
+    "headline": {
+      "description": "One short sentence summarizing the repository's current security posture.",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Headline",
+      "type": "string"
+    },
+    "overview": {
+      "description": "Short factual description of what the repository is based solely on scanner facts (languages, ecosystems, frameworks, manifests, size).",
+      "maxLength": 600,
+      "minLength": 1,
+      "title": "Overview",
+      "type": "string"
+    },
+    "exposed_surfaces": {
+      "description": "Short summary of observed exposed surfaces (web/API frameworks, Dockerfile entrypoints and exposed ports, CI/CD deploy targets, and linked external assets), or an empty string when none were observed.",
+      "maxLength": 600,
+      "title": "Exposed Surfaces",
+      "type": "string"
+    },
+    "top_risks": {
+      "description": "Up to five top risks, ranked most urgent first, each citing a finding from the input.",
+      "items": {
+        "$ref": "#/$defs/KeyRisk"
+      },
+      "maxItems": 5,
+      "title": "Top Risks",
+      "type": "array"
+    },
+    "secrets_to_rotate": {
+      "description": "Up to ten secret findings from the input to rotate first, most urgent first, or an empty list when no active secrets need rotation.",
+      "items": {
+        "$ref": "#/$defs/SecretRotationItem"
+      },
+      "maxItems": 10,
+      "title": "Secrets To Rotate",
+      "type": "array"
+    },
+    "changes": {
+      "description": "What changed since the previous scan (new, fixed, or regressed findings and assets), or that nothing changed.",
+      "maxLength": 600,
+      "minLength": 1,
+      "title": "Changes",
+      "type": "string"
+    },
+    "next_actions": {
+      "description": "Concrete next steps for the security team, most urgent first.",
+      "items": {
+        "maxLength": 200,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 5,
+      "title": "Next Actions",
+      "type": "array"
+    }
+  },
+  "required": [
+    "headline",
+    "overview",
+    "exposed_surfaces",
+    "top_risks",
+    "secrets_to_rotate",
+    "changes",
+    "next_actions"
+  ],
+  "title": "RepoSummary",
+  "type": "object"
+}

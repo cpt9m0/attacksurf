@@ -555,3 +555,21 @@ def test_fixed_versions_order_is_stable_when_epss_reorders_advisories() -> None:
     ev2 = out2.findings[0].evidence[0].data
     assert ev1["fixed_versions"] == ev2["fixed_versions"] == ["2.31.1", "2.32.0"]
     assert ev1["vuln_set_sha256"] == ev2["vuln_set_sha256"]
+
+
+def test_parse_deps_output_accepts_v2_frameworks_and_manifest_paths() -> None:
+    raw = json.loads(_ok_payload(packages=[]).stdout.decode("utf-8"))
+    raw["version"] = 2
+    raw["sources"] = [{"path": "requirements.txt", "ecosystem": "PyPI", "kind": "manifest"}]
+    raw["frameworks"] = ["FastAPI", "SQLAlchemy"]
+    result = SandboxResult(
+        exit_code=0,
+        stdout=json.dumps(raw).encode("utf-8"),
+        timed_out=False,
+        output_exceeded=False,
+    )
+    output = parse_deps_output(result, target=TARGET, vuln_intel=_StubVulnIntel(), now=NOW)
+    deps_scan = output.observations[0].details["deps_scan"]
+    assert isinstance(deps_scan, dict)
+    assert deps_scan["frameworks"] == ["FastAPI", "SQLAlchemy"]
+    assert deps_scan["manifest_paths"] == ["requirements.txt"]
