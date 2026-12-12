@@ -152,3 +152,23 @@ def test_current_nav_item_is_scrolled_into_view_on_a_phone(shell: Shell) -> None
     assert layout["scrolls"] is True
     assert layout["label"] == "Repositories"
     assert layout["visible"] is True
+
+
+def test_repository_detail_shows_ai_risk_summary_with_secrets_to_rotate(shell: Shell) -> None:
+    with patch_populated_ui():
+        page = shell(DETAIL_PATH, "light", width=WIDE_WIDTH)
+
+    summary_card = page.locator("#scan-summary")
+    expect(summary_card).to_be_visible()
+    text = summary_card.inner_text()
+    assert "AI risk summary" in text
+    assert "What this repository is" in text
+    assert "Exposed surfaces" in text
+    assert "Secrets to rotate first" in text
+    assert "Top risks" in text
+    assert (
+        summary_card.get_by_role(
+            "link", name="AWS access key committed in app/config/prod.py"
+        ).count()
+        >= 1
+    )

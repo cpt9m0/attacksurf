@@ -17,6 +17,34 @@ MAX_EXPRESSION_CHARS = 120
 MAX_ACTION_CHARS = 160
 MAX_REF_CHARS = 160
 MAX_NAME_CHARS = 80
+MAX_DEPLOY_ACTIONS_PER_JOB = 8
+MAX_ENV_NAME_CHARS = 64
+MAX_DEPLOY_ACTION_CHARS = 100
+MAX_INVENTORY_PATH_CHARS = 512
+
+_DEPLOY_ACTIONS = frozenset(
+    {
+        "actions/deploy-pages",
+        "amondnet/vercel-action",
+        "aws-actions/amazon-ecr-login",
+        "aws-actions/amazon-ecs-deploy-task-definition",
+        "aws-actions/configure-aws-credentials",
+        "azure/k8s-deploy",
+        "azure/login",
+        "azure/webapps-deploy",
+        "cloudflare/wrangler-action",
+        "docker/build-push-action",
+        "docker/login-action",
+        "fly-apps/setup-flyctl",
+        "google-github-actions/auth",
+        "google-github-actions/deploy-appengine",
+        "google-github-actions/deploy-cloud-functions",
+        "google-github-actions/deploy-cloudrun",
+        "hashicorp/setup-terraform",
+        "heroku/deploy-action",
+        "render-oss/render-deploy-action",
+    }
+)
 
 _SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 _DOCKER_DIGEST_RE = re.compile(r"@sha256:[0-9a-fA-F]{64}$")
@@ -825,3 +853,76 @@ def scan_workflow(rel_path: str, text: str) -> list[dict[str, Any]]:
                     )
                 )
     return findings
+
+
+def _extract_environment_name(env_node: _Node | None) -> str | None:
+    if env_node is None:
+        return None
+    if isinstance(env_node.value, str):
+        name = env_node.value.strip()
+        return _truncate(name, MAX_ENV_NAME_CHARS) if name else None
+    if isinstance(env_node.value, dict):
+        name_node = env_node.value.get("name")
+        if name_node is not None and isinstance(name_node.value, str):
+            name = name_node.value.strip()
+            return _truncate(name, MAX_ENV_NAME_CHARS) if name else None
+    return None
+
+
+def _deploy_action_slug(uses_value: str) -> str | None:
+    ref = uses_value.strip()
+    if not ref or ref.startswith(("./", "../", "docker://")):
+        return None
+    target = ref.split("@", 1)[0].strip()
+    parts = [part for part in target.split("/") if part]
+    if len(parts) < _MIN_ACTION_SEGMENTS:
+        return None
+    slug = f"{parts[0].lower()}/{parts[1].lower()}"
+    if slug in _DEPLOY_ACTIONS:
+        return _truncate(slug, MAX_DEPLOY_ACTION_CHARS)
+    return None
+
+
+def _collect_deploy_action(uses_node: _Node | None, actions: list[str]) -> None:
+    if uses_node is None or not isinstance(uses_node.value, str):
+        return
+    slug = _deploy_action_slug(uses_node.value)
+    if slug and slug not in actions and len(actions) < MAX_DEPLOY_ACTIONS_PER_JOB:
+        actions.append(slug)
+
+
+def extract_workflow_deploy_targets(rel_path: str, text: str) -> list[dict[str, Any]]:
+    """Extract bounded CI deploy targets (job environments and curated deploy actions)."""
+    parsed = _YamlParser(text).parse()
+    if parsed is None or not isinstance(parsed.value, dict):
+        return []
+    jobs_node = parsed.value.get("jobs")
+    if jobs_node is None or not isinstance(jobs_node.value, dict):
+        return []
+
+    targets: list[dict[str, Any]] = []
+    bounded_path = _truncate(rel_path, MAX_INVENTORY_PATH_CHARS)
+    for job_name, job_node in jobs_node.value.items():
+        if not isinstance(job_node.value, dict):
+            continue
+        job_map: dict[str, _Node] = job_node.value
+        env_name = _extract_environment_name(job_map.get("environment"))
+        actions: list[str] = []
+        _collect_deploy_action(job_map.get("uses"), actions)
+        steps_node = job_map.get("steps")
+        if steps_node is not None and isinstance(steps_node.value, list):
+            for step_node in steps_node.value:
+                if isinstance(step_node, _Node) and isinstance(step_node.value, dict):
+                    _collect_deploy_action(step_node.value.get("uses"), actions)
+
+        if env_name is None and not actions:
+            continue
+        entry: dict[str, Any] = {
+            "path": bounded_path,
+            "job": _truncate(job_name, MAX_NAME_CHARS),
+            "actions": actions,
+        }
+        if env_name is not None:
+            entry["environment"] = env_name
+        targets.append(entry)
+    return targets

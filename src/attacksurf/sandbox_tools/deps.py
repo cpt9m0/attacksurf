@@ -24,7 +24,7 @@ from typing import Any
 from attacksurf.sandbox_tools.extract import ArchiveRejected, Manifest
 from attacksurf.sandbox_tools.git_pack import extract_repository
 
-CONTRACT_VERSION = 1
+CONTRACT_VERSION = 2
 # Written to the scratch dir (never inside the extracted tree) and passed via `--config` so a
 # repository-local osv-scanner.toml cannot override ignores/suppression settings.
 OSV_TRUSTED_CONFIG_NAME = "osv-scanner-trusted.toml"
@@ -34,6 +34,7 @@ MAX_ADVISORIES_PER_PACKAGE = 100
 MAX_FIXED_VERSIONS = 20
 MAX_ALIASES = 32
 MAX_SOURCES = 200
+MAX_FRAMEWORKS = 20
 MAX_OUTPUT_BYTES = 1024 * 1024
 MAX_REPORT_BYTES = 32 * 1024 * 1024
 MAX_METADATA_FILE_BYTES = 2 * 1024 * 1024
@@ -129,6 +130,52 @@ _SNAPSHOT_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _CVE_RE = re.compile(r"^CVE-\d{4}-\d{4,}$")
 _PEP508_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 _MIN_REQUIRE_TOKENS = 2
+
+_FRAMEWORK_PACKAGES: dict[tuple[str, str], str] = {
+    ("PyPI", "flask"): "Flask",
+    ("PyPI", "django"): "Django",
+    ("PyPI", "fastapi"): "FastAPI",
+    ("PyPI", "starlette"): "Starlette",
+    ("PyPI", "tornado"): "Tornado",
+    ("PyPI", "aiohttp"): "aiohttp",
+    ("PyPI", "celery"): "Celery",
+    ("PyPI", "sqlalchemy"): "SQLAlchemy",
+    ("npm", "react"): "React",
+    ("npm", "next"): "Next.js",
+    ("npm", "vue"): "Vue",
+    ("npm", "nuxt"): "Nuxt",
+    ("npm", "express"): "Express",
+    ("npm", "fastify"): "Fastify",
+    ("npm", "@nestjs/core"): "NestJS",
+    ("npm", "@angular/core"): "Angular",
+    ("npm", "svelte"): "Svelte",
+    ("npm", "hono"): "Hono",
+    ("npm", "koa"): "Koa",
+    ("Go", "github.com/gin-gonic/gin"): "Gin",
+    ("Go", "github.com/labstack/echo"): "Echo",
+    ("Go", "github.com/gofiber/fiber"): "Fiber",
+    ("Go", "github.com/go-chi/chi"): "Chi",
+    ("Go", "google.golang.org/grpc"): "gRPC",
+    ("Go", "gorm.io/gorm"): "GORM",
+    ("crates.io", "actix-web"): "Actix Web",
+    ("crates.io", "axum"): "Axum",
+    ("crates.io", "rocket"): "Rocket",
+    ("crates.io", "tokio"): "Tokio",
+    ("crates.io", "warp"): "Warp",
+    ("crates.io", "tonic"): "Tonic",
+    ("RubyGems", "rails"): "Rails",
+    ("RubyGems", "sinatra"): "Sinatra",
+    ("RubyGems", "sidekiq"): "Sidekiq",
+    ("Packagist", "laravel/framework"): "Laravel",
+    ("Packagist", "symfony/framework-bundle"): "Symfony",
+    ("Packagist", "slim/slim"): "Slim",
+    ("Maven", "org.springframework.boot:spring-boot-starter-web"): "Spring Boot",
+    ("Maven", "org.springframework.boot:spring-boot-starter"): "Spring Boot",
+    ("Maven", "io.quarkus:quarkus-core"): "Quarkus",
+    ("Maven", "io.micronaut:micronaut-core"): "Micronaut",
+    ("NuGet", "microsoft.aspnetcore.app"): "ASP.NET Core",
+    ("NuGet", "microsoft.entityframeworkcore"): "Entity Framework Core",
+}
 
 
 class _WrapperOutcome(Exception):
@@ -920,14 +967,34 @@ def _load_report_results(report_path: Path) -> list[Any]:
     return results
 
 
+def _match_framework(ecosystem: object, name: object) -> str | None:
+    if not isinstance(ecosystem, str) or not isinstance(name, str):
+        return None
+    if ecosystem not in SUPPORTED_ECOSYSTEMS:
+        return None
+    raw = name.strip()
+    if not raw:
+        return None
+    key = _norm_pypi(raw) if ecosystem == "PyPI" else raw.lower()
+    matched = _FRAMEWORK_PACKAGES.get((ecosystem, key))
+    if matched is not None:
+        return matched
+    if ecosystem == "Go":
+        # Strip major version suffixes such as `/v2`, `/v4`, `/v5`.
+        base = re.sub(r"/v\d+$", "", key)
+        return _FRAMEWORK_PACKAGES.get((ecosystem, base))
+    return None
+
+
 def _parse_report(
     report_path: Path, tree_dir: Path
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Read and normalize osv-scanner JSON output into `(sources, packages)`."""
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """Read and normalize osv-scanner JSON output into `(sources, packages, frameworks)`."""
     results = _load_report_results(report_path)
     sources: list[dict[str, Any]] = []
     seen_sources: set[tuple[str, str]] = set()
     packages: list[dict[str, Any]] = []
+    frameworks: set[str] = set()
 
     for result_item in results:
         if not isinstance(result_item, Mapping):
@@ -955,6 +1022,12 @@ def _parse_report(
                 sources.append({"path": bounded_path, "ecosystem": ecosystem, "kind": source_kind})
 
         for pkg_entry in pkg_items:
+            if isinstance(pkg_entry, Mapping):
+                pkg_info = pkg_entry.get("package")
+                if isinstance(pkg_info, Mapping):
+                    fw = _match_framework(pkg_info.get("ecosystem"), pkg_info.get("name"))
+                    if fw is not None:
+                        frameworks.add(fw)
             record = _extract_package_record(
                 pkg_entry,
                 rel_path=rel_path,
@@ -969,7 +1042,7 @@ def _parse_report(
             if len(packages) > MAX_PACKAGES:
                 raise _WrapperOutcome(EXIT_REJECTED, "rejected", "too_many_findings")
 
-    return sources, packages
+    return sources, packages, sorted(frameworks)[:MAX_FRAMEWORKS]
 
 
 def _source_ecosystems(pkg_items: Sequence[object]) -> list[str]:
@@ -1107,7 +1180,7 @@ def scan_archive(
             snapshot_dir=snapshot_dir,
             osv_bin=osv_bin,
         )
-        sources, packages = _parse_report(report_path, tree_dir)
+        sources, packages, frameworks = _parse_report(report_path, tree_dir)
         payload: dict[str, Any] = {
             "version": CONTRACT_VERSION,
             "status": "ok",
@@ -1115,6 +1188,7 @@ def scan_archive(
             "extraction": _extraction_summary(manifest),
             "sources": sources,
             "packages": packages,
+            "frameworks": frameworks,
         }
         encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(encoded) > MAX_OUTPUT_BYTES:

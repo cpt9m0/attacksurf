@@ -6,7 +6,7 @@ what the model sees: release it with a new prompt version.
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
@@ -40,6 +40,11 @@ MAX_CHAIN_TITLE_LENGTH = 120
 MAX_CHAIN_WHY_LENGTH = 300
 MAX_NEXT_ACTIONS = 5
 MAX_NEXT_ACTION_LENGTH = 200
+MAX_REPO_OVERVIEW_LENGTH = 600
+MAX_EXPOSED_SURFACES_LENGTH = 600
+MAX_SECRETS_TO_ROTATE = 10
+MAX_SECRET_TARGET_LENGTH = 160
+MAX_SECRET_URGENCY_LENGTH = 200
 _SHA256_HEX = r"^[0-9a-f]{64}$"
 
 
@@ -451,6 +456,122 @@ class StoredSummary(BaseModel):
     key_risks: list[StoredKeyRisk] = Field(max_length=MAX_KEY_RISKS)
     risk_chains: list[StoredRiskChain] = Field(default_factory=list, max_length=MAX_RISK_CHAINS)
     notable_assets: list[StoredNotableAsset] = Field(max_length=MAX_NOTABLE_ASSETS)
+    changes: SummaryChanges
+    next_actions: NextActions
+    prompt_version: str = Field(min_length=1, max_length=50)
+    provider: ProviderKind
+    model: str = Field(min_length=1, max_length=200)  # as long as `LLMUsage.model`
+    generated_at: AwareDatetime
+
+
+RepoSummaryHeadline = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=MAX_HEADLINE_LENGTH,
+        description="One short sentence summarizing the repository's current security posture.",
+    ),
+]
+RepoOverview = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=MAX_REPO_OVERVIEW_LENGTH,
+        description=(
+            "Short factual description of what the repository is based solely on scanner facts "
+            "(languages, ecosystems, frameworks, manifests, size)."
+        ),
+    ),
+]
+ExposedSurfaces = Annotated[
+    str,
+    Field(
+        max_length=MAX_EXPOSED_SURFACES_LENGTH,
+        description=(
+            "Short summary of observed exposed surfaces (web/API frameworks, Dockerfile "
+            "entrypoints and exposed ports, CI/CD deploy targets, and linked external assets), "
+            "or an empty string when none were observed."
+        ),
+    ),
+]
+SecretTarget = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=MAX_SECRET_TARGET_LENGTH,
+        description=(
+            "What credential or secret to rotate and where it sits (no raw secret values)."
+        ),
+    ),
+]
+SecretUrgency = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=MAX_SECRET_URGENCY_LENGTH,
+        description="Why this secret should be rotated in this order.",
+    ),
+]
+
+
+class SecretRotationItem(BaseModel):
+    """One active secret finding to rotate, citing a secret finding from the input."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    finding_ref: FindingRef
+    target: SecretTarget
+    urgency: SecretUrgency
+
+
+class RepoSummary(BaseModel):
+    """A short risk summary for one scanned code repository."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    headline: RepoSummaryHeadline
+    overview: RepoOverview
+    exposed_surfaces: ExposedSurfaces
+    top_risks: list[KeyRisk] = Field(
+        max_length=MAX_KEY_RISKS,
+        description=(
+            "Up to five top risks, ranked most urgent first, each citing a finding from the input."
+        ),
+    )
+    secrets_to_rotate: list[SecretRotationItem] = Field(
+        max_length=MAX_SECRETS_TO_ROTATE,
+        description=(
+            "Up to ten secret findings from the input to rotate first, most urgent first, or an "
+            "empty list when no active secrets need rotation."
+        ),
+    )
+    changes: SummaryChanges
+    next_actions: NextActions
+
+
+class StoredSecretRotation(BaseModel):
+    """One validated secret-rotation item linked to a real finding ID."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    finding_id: UUID
+    target: SecretTarget
+    urgency: SecretUrgency
+
+
+class StoredRepoSummary(BaseModel):
+    """`Scan.ai_summary` for a repository scan: validated summary with real IDs and provenance."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["repo"] = "repo"
+    headline: RepoSummaryHeadline
+    overview: RepoOverview
+    exposed_surfaces: ExposedSurfaces = ""
+    top_risks: list[StoredKeyRisk] = Field(max_length=MAX_KEY_RISKS)
+    secrets_to_rotate: list[StoredSecretRotation] = Field(
+        default_factory=list, max_length=MAX_SECRETS_TO_ROTATE
+    )
     changes: SummaryChanges
     next_actions: NextActions
     prompt_version: str = Field(min_length=1, max_length=50)

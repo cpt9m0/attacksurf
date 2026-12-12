@@ -6,7 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from attacksurf.sandbox_tools.docker_checks import is_dockerfile_path, scan_dockerfile
+from attacksurf.sandbox_tools.docker_checks import (
+    extract_dockerfile_inventory,
+    is_dockerfile_path,
+    scan_dockerfile,
+)
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "code_config"
 PINNED_BASE = "python:3.15-slim@sha256:" + "a" * 64
@@ -243,3 +247,40 @@ USER 65532:65532
     serialized = json.dumps(findings)
     assert raw_token not in serialized
     assert raw_pw not in serialized
+
+
+def test_extract_dockerfile_inventory_keeps_final_stage_ports_and_executable_only() -> None:
+    text = f"""
+FROM {PINNED_BASE} AS builder
+EXPOSE 9999
+CMD ["make", "build"]
+
+FROM {PINNED_BASE}
+ARG APP_PORT=8080
+EXPOSE $APP_PORT 8443/TCP 99999
+ENTRYPOINT ["gunicorn", "app:create_app", "--bind", "0.0.0.0:8080", "--secret", "s3cr3t"]
+CMD ["ignored-when-entrypoint-present"]
+"""
+    inv = extract_dockerfile_inventory("services/api/Dockerfile", text)
+    assert inv == {
+        "path": "services/api/Dockerfile",
+        "exposed_ports": ["8080", "8443/tcp"],
+        "command": "gunicorn",
+    }
+    assert "s3cr3t" not in json.dumps(inv)
+    assert "9999" not in json.dumps(inv)
+
+    shell_cmd_inv = extract_dockerfile_inventory(
+        "Dockerfile.worker",
+        f"FROM {PINNED_BASE}\nCMD API_KEY=secretvalue123 uvicorn main:app --port 8000\n",
+    )
+    assert shell_cmd_inv == {
+        "path": "Dockerfile.worker",
+        "exposed_ports": [],
+        "command": "uvicorn",
+    }
+    assert "secretvalue123" not in json.dumps(shell_cmd_inv)
+    assert (
+        extract_dockerfile_inventory("Dockerfile.empty", f"FROM {PINNED_BASE}\nRUN echo hi\n")
+        is None
+    )

@@ -33,6 +33,8 @@ MAX_PACKAGES = 1000
 MAX_ADVISORIES_PER_PACKAGE = 100
 MAX_EVIDENCE_ADVISORIES = 25
 MAX_EVIDENCE_SOURCES = 20
+MAX_MANIFEST_PATHS = 20
+MAX_FRAMEWORKS = 20
 MAX_SUMMARY_ADVISORIES = 3
 MAX_SKIPPED_SAMPLE = 50
 _EXIT_REJECTED = 3
@@ -122,16 +124,17 @@ class VulnerablePackagePayload(_StrictModel):
 
 
 class DepsOkPayload(_StrictModel):
-    version: Literal[1]
+    version: Literal[1, 2]
     status: Literal["ok"]
     osv_snapshot: OsvSnapshotPayload
     extraction: ExtractionPayload
     sources: tuple[SourcePayload, ...] = Field(default=(), max_length=200)
     packages: tuple[VulnerablePackagePayload, ...] = Field(default=(), max_length=MAX_PACKAGES)
+    frameworks: tuple[str, ...] = Field(default=(), max_length=20)
 
 
 class DepsFailurePayload(_StrictModel):
-    version: Literal[1]
+    version: Literal[1, 2]
     status: Literal["rejected", "error"]
     reason: str = Field(min_length=1, max_length=64)
 
@@ -421,6 +424,13 @@ def _bounded_deps_details(ok: DepsOkPayload, *, vulnerable_packages: int) -> dic
     sample: list[JsonValue] = [
         {"path": entry.path, "reason": entry.reason} for entry in ok.extraction.skipped_sample
     ]
+    frameworks: list[JsonValue] = [fw[:64] for fw in ok.frameworks[:MAX_FRAMEWORKS] if fw.strip()]
+    manifest_paths: list[JsonValue] = []
+    for src in ok.sources:
+        if src.path not in manifest_paths:
+            manifest_paths.append(src.path)
+            if len(manifest_paths) >= MAX_MANIFEST_PATHS:
+                break
     snapshot_meta: dict[str, JsonValue] = {
         "snapshot_id": ok.osv_snapshot.snapshot_id,
         "synced_at": ok.osv_snapshot.synced_at.astimezone(UTC).isoformat(),
@@ -431,6 +441,8 @@ def _bounded_deps_details(ok: DepsOkPayload, *, vulnerable_packages: int) -> dic
         details: dict[str, JsonValue] = {
             "osv_snapshot": snapshot_meta,
             "ecosystems": list(ecosystems),
+            "frameworks": list(frameworks),
+            "manifest_paths": list(manifest_paths),
             "sources_scanned": len(ok.sources),
             "vulnerable_packages": vulnerable_packages,
             "extraction": {
@@ -447,23 +459,17 @@ def _bounded_deps_details(ok: DepsOkPayload, *, vulnerable_packages: int) -> dic
         )
         if len(encoded) <= MAX_ASSET_DETAILS_BYTES:
             return details
-        if not sample:
-            return {
-                "osv_snapshot": snapshot_meta,
-                "ecosystems": list(ecosystems),
-                "sources_scanned": len(ok.sources),
-                "vulnerable_packages": vulnerable_packages,
-                "extraction": {
-                    "format": ok.extraction.format,
-                    "files": ok.extraction.files,
-                    "total_bytes": ok.extraction.total_bytes,
-                    "skipped": ok.extraction.skipped,
-                    "skipped_sample": [],
-                    "skipped_sample_truncated": True,
-                },
-            }
-        sample.pop()
-        truncated = True
+        if sample:
+            sample.pop()
+            truncated = True
+            continue
+        if manifest_paths:
+            manifest_paths.pop()
+            continue
+        if frameworks:
+            frameworks.pop()
+            continue
+        return details
 
 
 def parse_deps_output(

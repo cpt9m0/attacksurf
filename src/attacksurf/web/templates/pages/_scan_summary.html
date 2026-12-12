@@ -9,18 +9,77 @@
          hx-trigger="every 2s" hx-target="this" hx-swap="outerHTML" hx-sync="this:replace"{% endif %}
          aria-busy="{{ 'true' if summary.active else 'false' }}">
   <div class="card-header">
-    <h2 class="card-title" id="scan-summary-title">AI exposure summary</h2>
+    <h2 class="card-title" id="scan-summary-title">{{ "AI risk summary" if (summary.is_repo or summary.repo_summary) else "AI exposure summary" }}</h2>
     {%- if summary.state == "pending" %} <span class="pill pill-active" role="status">Queued…</span>
     {%- elif summary.state == "running" %} <span class="pill pill-active" role="status">Summarizing…</span>
     {%- endif %}
   </div>
   <div class="card-body">
+    {%- set summary_label = "AI risk summary" if summary.is_repo else "AI exposure summary" -%}
     {%- if summary.state == "awaiting_scan" %}
-    <p class="muted" role="status">AI exposure summary starts once triage completes.</p>
+    <p class="muted" role="status">{{ summary_label }} starts once triage completes.</p>
     {%- elif summary.state == "not_started" %}
-    <p class="muted">No AI exposure summary ran for this scan.</p>
+    <p class="muted">No {{ summary_label | lower }} ran for this scan.</p>
     {%- elif summary.notice %}
     <p class="muted" role="status">{{ summary.notice }}</p>
+    {%- elif summary.repo_summary %}
+    <div class="ai-summary">
+      {{ ai_label(summary.repo_summary, summary.repo_summary.generated_at) }}
+      <p class="ai-summary-headline">{{ summary.repo_summary.headline }}</p>
+
+      <h3>What this repository is</h3>
+      <p class="prose">{{ summary.repo_summary.overview }}</p>
+
+      {%- if summary.repo_summary.exposed_surfaces %}
+      <h3>Exposed surfaces</h3>
+      <p class="prose">{{ summary.repo_summary.exposed_surfaces }}</p>
+      {%- endif %}
+
+      {%- if summary.secrets_to_rotate %}
+      <h3>Secrets to rotate first</h3>
+      <ul class="ai-summary-list">
+        {%- for item in summary.secrets_to_rotate %}
+        <li>
+          <div class="ai-summary-item-head">
+            {{ severity_badge(item.severity) }}
+            <a href="{{ url_for('ui.finding_detail', finding_id=item.finding_id) }}">{{ item.title }}</a>
+            {%- if item.location %}
+            <span class="muted mono">{{ item.location }}</span>
+            {%- endif %}
+          </div>
+          <p class="prose">{{ item.target }} — {{ item.urgency }}</p>
+        </li>
+        {%- endfor %}
+      </ul>
+      {%- endif %}
+
+      {%- if summary.key_risks %}
+      <h3>Top risks</h3>
+      <ul class="ai-summary-list">
+        {%- for risk in summary.key_risks %}
+        <li>
+          <div class="ai-summary-item-head">
+            {{ severity_badge(risk.severity) }}
+            <a href="{{ url_for('ui.finding_detail', finding_id=risk.finding_id) }}">{{ risk.title }}</a>
+          </div>
+          <p class="prose">{{ risk.why }}</p>
+        </li>
+        {%- endfor %}
+      </ul>
+      {%- endif %}
+
+      <h3>Changes since last scan</h3>
+      <p class="prose">{{ summary.repo_summary.changes }}</p>
+
+      {%- if summary.repo_summary.next_actions %}
+      <h3>Next actions</h3>
+      <ol class="ai-steps">
+        {%- for action in summary.repo_summary.next_actions %}
+        <li>{{ action }}</li>
+        {%- endfor %}
+      </ol>
+      {%- endif %}
+    </div>
     {%- elif summary.summary %}
     <div class="ai-summary">
       {{ ai_label(summary.summary, summary.summary.generated_at) }}

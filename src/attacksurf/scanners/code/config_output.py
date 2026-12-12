@@ -23,6 +23,10 @@ MAX_ANALYZER_STDOUT_BYTES = 1024 * 1024
 MAX_FINDINGS_PER_RULE = 50
 MAX_FINDINGS_PER_REPO = 200
 MAX_SKIPPED_SAMPLE = 50
+MAX_INVENTORY_LANGUAGES = 12
+MAX_INVENTORY_MANIFESTS = 20
+MAX_INVENTORY_ENTRYPOINTS = 15
+MAX_INVENTORY_DEPLOY_TARGETS = 15
 _EXIT_REJECTED = 3
 _EXIT_ERROR = 4
 
@@ -112,14 +116,39 @@ class ConfigWrapperFinding(_StrictModel):
         return self
 
 
+class DockerfileEntrypointPayload(_StrictModel):
+    path: str = Field(min_length=1, max_length=512)
+    exposed_ports: tuple[str, ...] = Field(default=(), max_length=8)
+    command: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+class CiDeployTargetPayload(_StrictModel):
+    path: str = Field(min_length=1, max_length=512)
+    job: str = Field(min_length=1, max_length=80)
+    environment: str | None = Field(default=None, min_length=1, max_length=64)
+    actions: tuple[str, ...] = Field(default=(), max_length=8)
+
+
+class RepoInventoryPayload(_StrictModel):
+    languages: tuple[str, ...] = Field(default=(), max_length=MAX_INVENTORY_LANGUAGES)
+    manifests: tuple[str, ...] = Field(default=(), max_length=MAX_INVENTORY_MANIFESTS)
+    entrypoints: tuple[DockerfileEntrypointPayload, ...] = Field(
+        default=(), max_length=MAX_INVENTORY_ENTRYPOINTS
+    )
+    ci_deploy_targets: tuple[CiDeployTargetPayload, ...] = Field(
+        default=(), max_length=MAX_INVENTORY_DEPLOY_TARGETS
+    )
+
+
 class ConfigOkPayload(_StrictModel):
-    version: Literal[1]
+    version: Literal[1, 2]
     status: Literal["ok"]
     extraction: ExtractionPayload
     findings: tuple[ConfigWrapperFinding, ...] = Field(max_length=MAX_FINDINGS_PER_REPO)
     skipped_files: SkippedFilesPayload
     findings_truncated: bool = False
     capped_rules: tuple[str, ...] = Field(default=(), max_length=len(ALLOWED_CONFIG_RULES))
+    inventory: RepoInventoryPayload | None = None
 
     @model_validator(mode="after")
     def validate_caps(self) -> Self:
@@ -132,7 +161,7 @@ class ConfigOkPayload(_StrictModel):
 
 
 class ConfigFailurePayload(_StrictModel):
-    version: Literal[1]
+    version: Literal[1, 2]
     status: Literal["rejected", "error"]
     reason: str = Field(min_length=1, max_length=64)
 
@@ -196,7 +225,32 @@ def _bounded_location(item: ConfigWrapperFinding) -> str:
     return f"{path}:{suffix}"
 
 
-def _bounded_config_details(payload: ConfigOkPayload) -> dict[str, JsonValue]:
+def _bounded_repo_inventory(inventory: RepoInventoryPayload) -> dict[str, JsonValue]:
+    entrypoints: list[JsonValue] = [
+        {
+            "path": entry.path,
+            "exposed_ports": list(entry.exposed_ports),
+            **({"command": entry.command} if entry.command is not None else {}),
+        }
+        for entry in inventory.entrypoints
+    ]
+    deploy_targets: list[JsonValue] = [
+        {
+            "path": target.path,
+            "job": target.job,
+            "actions": list(target.actions),
+            **({"environment": target.environment} if target.environment is not None else {}),
+        }
+        for target in inventory.ci_deploy_targets
+    ]
+    return {
+        "manifests": list(inventory.manifests),
+        "entrypoints": entrypoints,
+        "ci_deploy_targets": deploy_targets,
+    }
+
+
+def _bounded_observation_details(payload: ConfigOkPayload) -> dict[str, JsonValue]:
     sample: list[JsonValue] = [
         {"path": entry.path, "reason": entry.reason} for entry in payload.extraction.skipped_sample
     ]
@@ -207,9 +261,16 @@ def _bounded_config_details(payload: ConfigOkPayload) -> dict[str, JsonValue]:
         "large": payload.skipped_files.large,
     }
     capped_rules: list[JsonValue] = list(payload.capped_rules)
+    languages: list[JsonValue] = (
+        list(payload.inventory.languages) if payload.inventory is not None else []
+    )
+    repo_inventory: dict[str, JsonValue] | None = (
+        _bounded_repo_inventory(payload.inventory) if payload.inventory is not None else None
+    )
     truncated_sample = False
-    while True:
-        details: dict[str, JsonValue] = {
+
+    def _assemble() -> dict[str, JsonValue]:
+        config_scan: dict[str, JsonValue] = {
             "format": payload.extraction.format,
             "files": payload.extraction.files,
             "total_bytes": payload.extraction.total_bytes,
@@ -220,26 +281,39 @@ def _bounded_config_details(payload: ConfigOkPayload) -> dict[str, JsonValue]:
             "capped_rules": capped_rules,
         }
         if truncated_sample:
-            details["skipped_sample_truncated"] = True
-        encoded = json.dumps({"config_scan": details}, ensure_ascii=False, allow_nan=False).encode(
-            "utf-8"
-        )
-        if len(encoded) <= MAX_ASSET_DETAILS_BYTES:
+            config_scan["skipped_sample_truncated"] = True
+        full: dict[str, JsonValue] = {"config_scan": config_scan}
+        if payload.inventory is not None:
+            full["languages"] = languages
+            if repo_inventory is not None:
+                full["repo_inventory"] = repo_inventory
+        return full
+
+    def _fits(candidate: dict[str, JsonValue]) -> bool:
+        encoded = json.dumps(candidate, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        return len(encoded) <= MAX_ASSET_DETAILS_BYTES
+
+    while True:
+        details = _assemble()
+        if _fits(details):
             return details
-        if not sample:
-            return {
-                "format": payload.extraction.format,
-                "files": payload.extraction.files,
-                "total_bytes": payload.extraction.total_bytes,
-                "skipped": payload.extraction.skipped,
-                "skipped_sample": [],
-                "skipped_sample_truncated": True,
-                "skipped_files": skipped_files,
-                "findings_truncated": payload.findings_truncated,
-                "capped_rules": capped_rules,
-            }
-        sample.pop()
-        truncated_sample = True
+        if sample:
+            sample.pop()
+            truncated_sample = True
+            continue
+        if repo_inventory is not None:
+            for key in ("ci_deploy_targets", "entrypoints", "manifests"):
+                items = repo_inventory.get(key)
+                if isinstance(items, list) and items:
+                    items.pop()
+                    break
+            else:
+                repo_inventory = None
+            continue
+        if languages:
+            languages.pop()
+            continue
+        return details
 
 
 def parse_config_output(result: SandboxResult, *, target: AssetRef) -> ScanOutput:
@@ -274,6 +348,6 @@ def parse_config_output(result: SandboxResult, *, target: AssetRef) -> ScanOutpu
 
     observation = AssetObservation(
         asset=target,
-        details={"config_scan": _bounded_config_details(ok)},
+        details=_bounded_observation_details(ok),
     )
     return ScanOutput(findings=tuple(findings), observations=(observation,))

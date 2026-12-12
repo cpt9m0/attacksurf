@@ -7,6 +7,7 @@
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 import structlog
@@ -14,7 +15,21 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from attacksurf.ai.factory import build_provider
-from attacksurf.ai.schemas import StoredSummary, TriagePriority
+from attacksurf.ai.repo_summary import (
+    MAX_REPO_SUMMARY_FINDINGS,
+    MAX_REPO_SUMMARY_LINKED_ASSETS,
+    REPO_SUMMARY_PROMPT_VERSION,
+    RepoDeployTarget,
+    RepoEntrypoint,
+    RepoFacts,
+    RepoSummaryFinding,
+    RepoSummaryFindingTriage,
+    RepoSummaryInput,
+    ValidatedRepoSummary,
+    summarize_repo,
+    validate_repo_summary,
+)
+from attacksurf.ai.schemas import StoredRepoSummary, StoredSummary, TriagePriority
 from attacksurf.ai.summary import (
     MAX_SUMMARY_ASSETS,
     MAX_SUMMARY_DIFF_ASSETS,
@@ -37,15 +52,15 @@ from attacksurf.ai.summary import (
     validate_summary,
 )
 from attacksurf.config import Settings
-from attacksurf.domain.assets import AssetType
+from attacksurf.domain.assets import AssetType, RelationKind
 from attacksurf.domain.findings import ACTIVE_STATUSES, SEVERITY_RANK
 from attacksurf.domain.jobs import JobNotFound, TaskQueue
 from attacksurf.domain.llm import LLMConfig, LLMError, LLMUnavailable
 from attacksurf.domain.net import DnsResolver
 from attacksurf.domain.scans import ScanNotFound, ScanStatus
-from attacksurf.infra.db.models import Asset, Finding, FindingObservation, Job, Scan
+from attacksurf.infra.db.models import Asset, AssetRelation, Finding, FindingObservation, Job, Scan
 from attacksurf.infra.db.tenancy import get_scoped, scoped
-from attacksurf.services import jobs, notifications, org_settings, scan_views
+from attacksurf.services import jobs, notifications, org_settings, repo_views, scan_views
 from attacksurf.services.llm_usage import record_llm_usage
 from attacksurf.services.scans import root_is_active
 from attacksurf.services.triage import stored_triage, triage_is_stale, url_context_digests
@@ -77,13 +92,26 @@ def run_summary(
     prepared = _prepare_summary_run(session, queue, org_id=org_id, job_id=job_id)
     if prepared is None:
         return
-    scan_id, root_asset_id = prepared
+    scan_id, root_asset_id, root_asset_type = prepared
     config = org_settings.enforce_triage_budget(
         session, org_id, job_id, settings, resolver=resolver
     )
     if config is None:
         if queue is not None:
             notifications.queue_scan_notification(session, queue, org_id, scan_id)
+        return
+    if root_asset_type is AssetType.REPO:
+        _run_repo_summary(
+            session,
+            org_id=org_id,
+            job_id=job_id,
+            scan_id=scan_id,
+            root_asset_id=root_asset_id,
+            config=config,
+            retry_allowed=retry_allowed,
+            queue=queue,
+            now=now,
+        )
         return
     summary_input = build_summary_input(session, org_id, scan_id)
     session.rollback()  # no transaction stays open during a call that can take minutes
@@ -136,6 +164,53 @@ def run_summary(
             root_asset_id,
             [item.asset_id for item in validated.notable_assets],
         )
+    session.commit()
+    if queue is not None:
+        notifications.queue_scan_notification(session, queue, org_id, scan_id)
+
+
+def _run_repo_summary(
+    session: Session,
+    *,
+    org_id: UUID,
+    job_id: UUID,
+    scan_id: UUID,
+    root_asset_id: UUID,
+    config: LLMConfig,
+    retry_allowed: bool,
+    queue: TaskQueue | None,
+    now: datetime | None,
+) -> None:
+    summary_input = build_repo_summary_input(session, org_id, scan_id)
+    session.rollback()  # no transaction stays open during a call that can take minutes
+    try:
+        result = summarize_repo(build_provider(config), summary_input)
+    except LLMError as exc:
+        record_llm_usage(session, org_id, config, purpose=SUMMARY_PURPOSE, outcome=exc)
+        session.commit()
+        if isinstance(exc, LLMUnavailable) and retry_allowed:
+            raise
+        jobs.mark_job_failed(session, org_id, job_id, exc)
+        log.warning(
+            "repository summary failed",
+            org_id=str(org_id),
+            job_id=str(job_id),
+            error=jobs.describe_error(exc),
+        )
+        if queue is not None:
+            notifications.queue_scan_notification(session, queue, org_id, scan_id)
+        return
+    validated = validate_repo_summary(summary_input, result.parsed)
+    session.scalars(scoped(Asset, org_id).where(Asset.id == root_asset_id).with_for_update()).one()
+    record_llm_usage(session, org_id, config, purpose=SUMMARY_PURPOSE, outcome=result)
+    store_repo_summary(
+        session,
+        org_id,
+        scan_id,
+        validated,
+        config=config,
+        generated_at=now or datetime.now(UTC),
+    )
     session.commit()
     if queue is not None:
         notifications.queue_scan_notification(session, queue, org_id, scan_id)
@@ -194,6 +269,76 @@ def stored_summary(scan: Scan) -> StoredSummary | None:
         return None
 
 
+def stored_repo_summary(scan: Scan) -> StoredRepoSummary | None:
+    """The scan's stored repository risk summary, or None when absent or invalid."""
+    if not isinstance(scan.ai_summary, Mapping) or scan.ai_summary.get("kind") != "repo":
+        return None
+    try:
+        return StoredRepoSummary.model_validate(scan.ai_summary)
+    except ValidationError:
+        return None
+
+
+def stored_any_summary(scan: Scan) -> StoredRepoSummary | StoredSummary | None:
+    """Either stored summary variant for `scan`, or None."""
+    return stored_repo_summary(scan) or stored_summary(scan)
+
+
+def build_repo_summary_input(session: Session, org_id: UUID, scan_id: UUID) -> RepoSummaryInput:
+    """Assemble bounded, tenant-scoped scanner facts and findings for a repository scan."""
+    scan = get_scoped(session, Scan, scan_id, org_id)
+    if scan is None:
+        raise ScanNotFound(str(scan_id))
+    root = get_scoped(session, Asset, scan.root_asset_id, org_id)
+    if root is None:
+        raise ScanNotFound(str(scan_id))
+    details = root.details if isinstance(root.details, Mapping) else {}
+    upload = details.get("upload")
+    uploaded_name = upload.get("filename") if isinstance(upload, Mapping) else None
+    repo_name = (
+        uploaded_name.strip()
+        if isinstance(uploaded_name, str) and uploaded_name.strip()
+        else root.value
+    )
+    source = repo_views.repo_source(root.value).value
+    stats = scan.stats if isinstance(scan.stats, Mapping) else {}
+    rev = repo_views.repo_revision(stats.get("revision"))
+    revision = rev.full if rev is not None else None
+    changes = _to_summary_diff(scan_views.parse_diff(scan.stats))
+    facts = _extract_repo_facts(session, org_id, root, details)
+    findings = _select_repo_findings(session, org_id, scan_id)
+    return RepoSummaryInput(
+        repo_name=repo_name,
+        source=source,
+        revision=revision,
+        facts=facts,
+        changes=changes,
+        findings=findings,
+    )
+
+
+def store_repo_summary(
+    session: Session,
+    org_id: UUID,
+    scan_id: UUID,
+    validated: ValidatedRepoSummary,
+    *,
+    config: LLMConfig,
+    generated_at: datetime,
+) -> StoredRepoSummary:
+    """Persist `validated` onto `Scan.ai_summary`. Building block: doesn't commit."""
+    scan = get_scoped(session, Scan, scan_id, org_id)
+    if scan is None:
+        raise ScanNotFound(str(scan_id))
+    record = validated.to_stored(
+        prompt_version=REPO_SUMMARY_PROMPT_VERSION,
+        config=config,
+        generated_at=generated_at,
+    )
+    scan.ai_summary = record.model_dump(mode="json")
+    return record
+
+
 def apply_notable_tags(
     session: Session,
     org_id: UUID,
@@ -228,14 +373,14 @@ def _prepare_summary_run(
     *,
     org_id: UUID,
     job_id: UUID,
-) -> tuple[UUID, UUID] | None:
+) -> tuple[UUID, UUID, AssetType] | None:
     job = get_scoped(session, Job, job_id, org_id)
     if job is None or job.scan_id is None:
         raise JobNotFound(str(job_id))
     scan = get_scoped(session, Scan, job.scan_id, org_id)
     if scan is None:
         raise JobNotFound(str(job_id))
-    if stored_summary(scan) is not None:
+    if stored_any_summary(scan) is not None:
         scan_id = scan.id
         session.rollback()
         if queue is not None:
@@ -246,7 +391,7 @@ def _prepare_summary_run(
         jobs.mark_job_skipped(session, org_id, job_id, "The domain was archived.")
         return None
     root_asset = get_scoped(session, Asset, scan.root_asset_id, org_id)
-    if root_asset is not None and root_asset.type in (AssetType.BINARY, AssetType.REPO):
+    if root_asset is not None and root_asset.type is AssetType.BINARY:
         scan_id = scan.id
         session.rollback()
         jobs.mark_job_skipped(
@@ -255,7 +400,214 @@ def _prepare_summary_run(
         if queue is not None:
             notifications.queue_scan_notification(session, queue, org_id, scan_id)
         return None
-    return scan.id, scan.root_asset_id
+    root_type = root_asset.type if root_asset is not None else AssetType.DOMAIN
+    return scan.id, scan.root_asset_id, root_type
+
+
+def _extract_repo_facts(
+    session: Session, org_id: UUID, root: Asset, details: Mapping[str, Any]
+) -> RepoFacts:
+    files, total_bytes = _repo_size_stats(details)
+    languages = _str_tuple(details.get("languages"))
+
+    deps_scan = details.get("deps_scan")
+    deps_map = deps_scan if isinstance(deps_scan, Mapping) else {}
+    ecosystems = _str_tuple(deps_map.get("ecosystems"))
+    frameworks = _str_tuple(deps_map.get("frameworks"))
+
+    inventory = details.get("repo_inventory")
+    inv_map = inventory if isinstance(inventory, Mapping) else {}
+    manifests_list: list[str] = list(_str_tuple(inv_map.get("manifests")))
+    for path in _str_tuple(deps_map.get("manifest_paths")):
+        if path not in manifests_list:
+            manifests_list.append(path)
+
+    entrypoints: list[RepoEntrypoint] = []
+    raw_eps = inv_map.get("entrypoints")
+    if isinstance(raw_eps, list):
+        for entry in raw_eps:
+            if not isinstance(entry, Mapping):
+                continue
+            path = entry.get("path")
+            if not isinstance(path, str) or not path.strip():
+                continue
+            cmd = entry.get("command")
+            entrypoints.append(
+                RepoEntrypoint(
+                    path=path.strip(),
+                    exposed_ports=_str_tuple(entry.get("exposed_ports")),
+                    command=cmd.strip() if isinstance(cmd, str) and cmd.strip() else None,
+                )
+            )
+
+    deploy_targets: list[RepoDeployTarget] = []
+    raw_targets = inv_map.get("ci_deploy_targets")
+    if isinstance(raw_targets, list):
+        for target in raw_targets:
+            if not isinstance(target, Mapping):
+                continue
+            path = target.get("path")
+            job = target.get("job")
+            if not isinstance(path, str) or not isinstance(job, str):
+                continue
+            env = target.get("environment")
+            deploy_targets.append(
+                RepoDeployTarget(
+                    path=path.strip(),
+                    job=job.strip(),
+                    environment=env.strip() if isinstance(env, str) and env.strip() else None,
+                    actions=_str_tuple(target.get("actions")),
+                )
+            )
+
+    linked_rows = session.execute(
+        scoped(Asset, org_id)
+        .join(
+            AssetRelation,
+            (AssetRelation.to_asset_id == Asset.id) & (AssetRelation.org_id == Asset.org_id),
+        )
+        .where(
+            AssetRelation.from_asset_id == root.id,
+            AssetRelation.kind == RelationKind.REFERENCES,
+            Asset.is_active.is_(True),
+        )
+        .with_only_columns(Asset.type, Asset.value)
+        .order_by(Asset.type, Asset.value)
+        .limit(MAX_REPO_SUMMARY_LINKED_ASSETS)
+    ).all()
+    linked_assets = tuple(
+        f"{asset_value} ({asset_type.value})" for asset_type, asset_value in linked_rows
+    )
+
+    static_refs = details.get("static_references")
+    static_map = static_refs if isinstance(static_refs, Mapping) else {}
+    external_refs = _str_tuple(static_map.get("info_only"))
+
+    secrets_scan = details.get("secrets_scan")
+    history_scanned = (
+        isinstance(secrets_scan, Mapping) and secrets_scan.get("history_scanned") is True
+    )
+
+    return RepoFacts(
+        files=files,
+        total_bytes=total_bytes,
+        languages=languages,
+        ecosystems=ecosystems,
+        frameworks=frameworks,
+        manifests=tuple(manifests_list),
+        entrypoints=tuple(entrypoints),
+        ci_deploy_targets=tuple(deploy_targets),
+        linked_assets=linked_assets,
+        external_references=external_refs,
+        history_scanned=history_scanned,
+    )
+
+
+def _repo_size_stats(details: Mapping[str, Any]) -> tuple[int | None, int | None]:
+    candidates: list[Mapping[str, Any]] = []
+    for key in ("secrets_scan", "config_scan", "sast_scan"):
+        raw = details.get(key)
+        if isinstance(raw, Mapping):
+            candidates.append(raw)
+    deps_scan = details.get("deps_scan")
+    if isinstance(deps_scan, Mapping):
+        extraction = deps_scan.get("extraction")
+        if isinstance(extraction, Mapping):
+            candidates.append(extraction)
+    for item in candidates:
+        files = item.get("files")
+        total_bytes = item.get("total_bytes")
+        if isinstance(files, int) and not isinstance(files, bool):
+            valid_bytes = (
+                total_bytes
+                if isinstance(total_bytes, int) and not isinstance(total_bytes, bool)
+                else None
+            )
+            return files, valid_bytes
+    return None, None
+
+
+def _str_tuple(raw: object) -> tuple[str, ...]:
+    if not isinstance(raw, list):
+        return ()
+    out: list[str] = []
+    for item in raw:
+        if isinstance(item, str) and item.strip() and item.strip() not in out:
+            out.append(item.strip())
+    return tuple(out)
+
+
+def _select_repo_findings(
+    session: Session, org_id: UUID, scan_id: UUID
+) -> tuple[RepoSummaryFinding, ...]:
+    rows = session.scalars(
+        scoped(Finding, org_id)
+        .join(
+            FindingObservation,
+            (FindingObservation.finding_id == Finding.id)
+            & (FindingObservation.org_id == Finding.org_id),
+        )
+        .where(
+            FindingObservation.scan_id == scan_id,
+            FindingObservation.suppressed.is_(False),
+            Finding.status.in_(ACTIVE_STATUSES),
+            Finding.suppressed.is_(False),
+        )
+    ).all()
+
+    candidates: list[tuple[Finding, str, RepoSummaryFindingTriage | None]] = []
+    for finding in rows:
+        triage = stored_triage(finding)
+        current_triage: RepoSummaryFindingTriage | None = None
+        if triage is not None and not triage_is_stale(finding, triage):
+            current_triage = RepoSummaryFindingTriage(
+                priority=triage.priority,
+                adjusted_severity=triage.adjusted_severity,
+                false_positive_likelihood=triage.false_positive_likelihood,
+                rationale=triage.rationale,
+                likely_test_or_example=triage.likely_test_or_example,
+                dev_dependency_only=triage.dev_dependency_only,
+            )
+        candidates.append((finding, finding.location or "", current_triage))
+
+    candidates.sort(key=_repo_finding_sort_key)
+    selected = candidates[:MAX_REPO_SUMMARY_FINDINGS]
+    return tuple(
+        RepoSummaryFinding(
+            ref=f"F{index}",
+            finding_id=finding.id,
+            rule_id=finding.rule_id,
+            category=repo_views.finding_category(finding.rule_id).value,
+            title=finding.title,
+            severity=finding.severity,
+            location=location,
+            triage=current_triage,
+        )
+        for index, (finding, location, current_triage) in enumerate(selected, start=1)
+    )
+
+
+def _repo_finding_sort_key(
+    item: tuple[Finding, str, RepoSummaryFindingTriage | None],
+) -> tuple[int, int, int, int, str, UUID]:
+    finding, _, triage = item
+    if triage is not None:
+        return (
+            0,
+            _PRIORITY_ORDER[triage.priority],
+            -SEVERITY_RANK[triage.adjusted_severity],
+            -SEVERITY_RANK[finding.severity],
+            finding.title,
+            finding.id,
+        )
+    return (
+        1,
+        len(_PRIORITY_ORDER),
+        -SEVERITY_RANK[finding.severity],
+        -SEVERITY_RANK[finding.severity],
+        finding.title,
+        finding.id,
+    )
 
 
 def _select_findings(session: Session, org_id: UUID, scan_id: UUID) -> tuple[SummaryFinding, ...]:

@@ -124,7 +124,7 @@ def test_scan_archive_multi_ecosystem_extracts_scope_direct_and_advisories(
     )
 
     assert rc == deps_wrapper.EXIT_OK
-    assert payload["version"] == 1
+    assert payload["version"] == 2
     assert payload["status"] == "ok"
     assert payload["osv_snapshot"]["snapshot_id"] == "20261201T034500Z-fixture1"
 
@@ -281,7 +281,7 @@ def test_scan_archive_rejects_stale_and_missing_and_escaped_osv_snapshots(tmp_pa
         osv_db_dir=stale_mount,
         now=datetime(2026, 12, 1, 12, 0, tzinfo=UTC),
     )
-    assert (rc, payload) == (4, {"version": 1, "status": "error", "reason": "osv_db_stale"})
+    assert (rc, payload) == (4, {"version": 2, "status": "error", "reason": "osv_db_stale"})
 
     # Missing directory
     rc_miss, payload_miss = deps_wrapper.scan_archive(
@@ -292,7 +292,7 @@ def test_scan_archive_rejects_stale_and_missing_and_escaped_osv_snapshots(tmp_pa
     )
     assert (rc_miss, payload_miss) == (
         4,
-        {"version": 1, "status": "error", "reason": "osv_db_unavailable"},
+        {"version": 2, "status": "error", "reason": "osv_db_unavailable"},
     )
 
     # Symlink escaping outside osv_db_dir
@@ -308,7 +308,7 @@ def test_scan_archive_rejects_stale_and_missing_and_escaped_osv_snapshots(tmp_pa
     )
     assert (rc_esc, payload_esc) == (
         4,
-        {"version": 1, "status": "error", "reason": "osv_db_unavailable"},
+        {"version": 2, "status": "error", "reason": "osv_db_unavailable"},
     )
 
 
@@ -406,7 +406,7 @@ def test_scan_archive_handles_tool_error_bad_report_bad_archive_and_cli(
         osv_bin=bad_exit,
         osv_db_dir=osv_mount,
         now=datetime(2026, 12, 1, 12, 0, tzinfo=UTC),
-    ) == (4, {"version": 1, "status": "error", "reason": "tool_failed"})
+    ) == (4, {"version": 2, "status": "error", "reason": "tool_failed"})
 
     bad_json = _write_fake_osv_scanner(tmp_path, exit_code=0, raw_report_text="{bad")
     assert deps_wrapper.scan_archive(
@@ -415,7 +415,7 @@ def test_scan_archive_handles_tool_error_bad_report_bad_archive_and_cli(
         osv_bin=bad_json,
         osv_db_dir=osv_mount,
         now=datetime(2026, 12, 1, 12, 0, tzinfo=UTC),
-    ) == (4, {"version": 1, "status": "error", "reason": "invalid_report"})
+    ) == (4, {"version": 2, "status": "error", "reason": "invalid_report"})
 
     bad_archive = tmp_path / "not-archive"
     bad_archive.write_bytes(b"plain text")
@@ -426,7 +426,7 @@ def test_scan_archive_handles_tool_error_bad_report_bad_archive_and_cli(
         osv_bin=clean_bin,
         osv_db_dir=osv_mount,
         now=datetime(2026, 12, 1, 12, 0, tzinfo=UTC),
-    ) == (3, {"version": 1, "status": "rejected", "reason": "unknown_format"})
+    ) == (3, {"version": 2, "status": "rejected", "reason": "unknown_format"})
 
     rc = deps_wrapper.main(
         [
@@ -486,3 +486,51 @@ def test_package_with_more_advisories_than_the_cap_rejects_the_whole_scan() -> N
             pkg_name="left-pad",
         )
     assert excinfo.value.reason == "too_many_findings"
+
+
+def test_parse_report_detects_frameworks_including_non_vulnerable_packages(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "api"\ndependencies = ["fastapi", "uvicorn"]\n', encoding="utf-8"
+    )
+    (tmp_path / "go.mod").write_text("module example.com/svc\n\ngo 1.23\n", encoding="utf-8")
+    report = tmp_path / "report.json"
+    report.write_text(
+        json.dumps(
+            {
+                "results": [
+                    {
+                        "source": {"path": str(tmp_path / "pyproject.toml")},
+                        "packages": [
+                            {
+                                "package": {
+                                    "ecosystem": "PyPI",
+                                    "name": "FastAPI",
+                                    "version": "0.115.0",
+                                },
+                                "vulnerabilities": [],
+                            }
+                        ],
+                    },
+                    {
+                        "source": {"path": str(tmp_path / "go.mod")},
+                        "packages": [
+                            {
+                                "package": {
+                                    "ecosystem": "Go",
+                                    "name": "github.com/labstack/echo/v4",
+                                    "version": "4.12.0",
+                                },
+                                "vulnerabilities": [],
+                            }
+                        ],
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    sources, packages, frameworks = deps_wrapper._parse_report(report, tmp_path)
+    assert len(sources) == 2
+    assert packages == []
+    assert frameworks == ["Echo", "FastAPI"]

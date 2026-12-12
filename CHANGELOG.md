@@ -6,6 +6,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
 ## [Unreleased]
 
 ### Added
+- AI risk summary per repository scan (`#100`, ADR 0042): extended `trivy` (`config` v2) and
+  `osv-scanner` (`deps` v2) sandbox analyzers with bounded repository inventory extraction
+  (languages by extension, manifest paths, frameworks, Dockerfile exposed ports/executable-only
+  entrypoints, and CI deployment targets), added `RepoSummary` / `StoredRepoSummary`, prompt
+  `repo_summary/v1`, redacted `RepoSummaryInput` + real finding ID validation (enforcing
+  secret-only references in `secrets_to_rotate`), `ai.summarize` support for `repo` assets, the
+  AI risk summary card on repository detail and scan pages, and `ai_summary` on
+  `GET /api/v1/repositories/<id>`.
 - AI triage for repository code findings (`#99`, ADR 0037, ADR 0041): added `OrgSettings.ai_code_snippets`
   (admin-only, default off, audited via `ai.code_snippets_enabled`/`disabled`, migration `0023`),
   mandatory payload redaction (`ai/redaction.py`), prompt `triage/v3` and `CodeTriageReply`

@@ -89,6 +89,11 @@
 {{ ownership_card(repo.id, repo.value, ownership, can_manage_ownership, checking | default(false), stalled_since | default(none), "repo") }}
 {%- endif %}
 
+{%- if summary | default(none) and summary_scan_id | default(none) %}
+{% set scan_id = summary_scan_id %}
+{% include "pages/_scan_summary.html" %}
+{%- endif %}
+
 <section class="card" aria-labelledby="repo-manifest-title">
   <h2 class="card-title" id="repo-manifest-title">Repository contents</h2>
   <div class="card-body">

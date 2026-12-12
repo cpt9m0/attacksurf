@@ -18,8 +18,13 @@ MAX_IMAGE_CHARS = 160
 MAX_URL_CHARS = 160
 MAX_VAR_CHARS = 80
 MAX_USER_CHARS = 80
+MAX_EXPOSED_PORTS = 8
+MAX_ENTRYPOINT_CMD_CHARS = 64
+MAX_INVENTORY_PATH_CHARS = 512
 _MIN_PAIR_TOKENS = 2
 _MIN_FROM_ALIAS_TOKENS = 3
+_MAX_PORT = 65535
+_PORT_SPEC_RE = re.compile(r"^([1-9]\d{0,4})(?:/(tcp|udp))?$", re.IGNORECASE)
 
 _ESCAPE_DIRECTIVE_RE = re.compile(r"^#\s*escape\s*=\s*([\\`])\s*$", re.IGNORECASE)
 # Match <<-? outside quotes; optional quotes around the delimiter word are part of the operator.
@@ -549,3 +554,92 @@ def scan_dockerfile(rel_path: str, text: str) -> list[dict[str, Any]]:
             findings.append(user_finding)
 
     return findings
+
+
+def _parse_expose_ports(args: str, vars_map: dict[str, str]) -> list[str]:
+    resolved = _resolve_simple_args(args, vars_map)
+    ports: list[str] = []
+    for raw_token in _tokenize(resolved):
+        token = _strip_outer_quotes(raw_token.strip())
+        match = _PORT_SPEC_RE.fullmatch(token)
+        if not match:
+            continue
+        port_num = int(match.group(1))
+        if port_num > _MAX_PORT:
+            continue
+        proto = match.group(2)
+        normalized = f"{port_num}/{proto.lower()}" if proto else str(port_num)
+        if normalized not in ports:
+            ports.append(normalized)
+    return ports
+
+
+def _extract_command_executable(args: str) -> str | None:
+    stripped = args.strip()
+    if not stripped:
+        return None
+    if stripped.startswith("["):
+        try:
+            parsed = json.loads(stripped)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, list) and parsed and isinstance(parsed[0], str):
+            token = parsed[0].strip()
+            return _truncate(token, MAX_ENTRYPOINT_CMD_CHARS) if token else None
+    for token in _tokenize(stripped):
+        clean = token.strip()
+        if not clean:
+            continue
+        # Skip leading shell env assignments (`KEY=VAL cmd`) so values are never emitted.
+        if "=" in clean and not clean.startswith(("/", ".")):
+            continue
+        return _truncate(clean, MAX_ENTRYPOINT_CMD_CHARS)
+    return None
+
+
+def _append_expose_ports(target: list[str], args: str, vars_map: dict[str, str]) -> None:
+    for port in _parse_expose_ports(args, vars_map):
+        if port not in target and len(target) < MAX_EXPOSED_PORTS:
+            target.append(port)
+
+
+def extract_dockerfile_inventory(rel_path: str, text: str) -> dict[str, Any] | None:
+    """Extract bounded final-stage `EXPOSE` ports and `ENTRYPOINT`/`CMD` executable only."""
+    instructions = _parse_instructions(text)
+    if not instructions:
+        return None
+
+    global_args: dict[str, str] = {}
+    stage_vars: dict[str, str] = {}
+    has_stage = False
+    exposed_ports: list[str] = []
+    entrypoint_cmd: str | None = None
+    default_cmd: str | None = None
+
+    for keyword, args, _ in instructions:
+        if keyword in {"ARG", "ENV"}:
+            target = global_args if (not has_stage and keyword == "ARG") else stage_vars
+            target.update(_parse_env_or_arg(keyword, args))
+        elif keyword == "FROM":
+            has_stage = True
+            stage_vars = {}
+            exposed_ports = []
+            entrypoint_cmd = None
+            default_cmd = None
+        elif has_stage and keyword == "EXPOSE":
+            _append_expose_ports(exposed_ports, args, {**global_args, **stage_vars})
+        elif has_stage and keyword == "ENTRYPOINT":
+            entrypoint_cmd = _extract_command_executable(args)
+        elif has_stage and keyword == "CMD":
+            default_cmd = _extract_command_executable(args)
+
+    command = entrypoint_cmd or default_cmd
+    if not exposed_ports and command is None:
+        return None
+    result: dict[str, Any] = {
+        "path": _truncate(rel_path, MAX_INVENTORY_PATH_CHARS),
+        "exposed_ports": exposed_ports,
+    }
+    if command is not None:
+        result["command"] = command
+    return result
