@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from attacksurf.sandbox_tools.ci_checks import (
+    extract_workflow_deploy_targets,
     is_workflow_path,
     repository_wrapper_prefix,
     scan_workflow,
@@ -347,3 +348,35 @@ jobs:
     assert len(findings) == 1
     assert findings[0]["rule"] == "code.ci.unpinned_action"
     assert findings[0]["meta"]["action"] == "docker://alpine:3.20"
+
+
+def test_extract_workflow_deploy_targets_collects_environments_and_deploy_actions() -> None:
+    workflow = """
+name: Deploy
+on: push
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+  deploy-prod:
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@e3dd6a429d646e554a91220a771c7b9872a21627
+      - uses: aws-actions/amazon-ecs-deploy-task-definition@v1
+"""
+    targets = extract_workflow_deploy_targets(".github/workflows/deploy.yml", workflow)
+    assert targets == [
+        {
+            "path": ".github/workflows/deploy.yml",
+            "job": "deploy-prod",
+            "environment": "production",
+            "actions": [
+                "aws-actions/configure-aws-credentials",
+                "aws-actions/amazon-ecs-deploy-task-definition",
+            ],
+        }
+    ]

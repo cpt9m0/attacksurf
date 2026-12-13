@@ -441,15 +441,20 @@ def repositories() -> Response:
 
 @bp.get("/repositories/<uuid:repo_id>")
 def repository_detail(repo_id: UUID) -> Response:
-    """One repository: verification, manifest and its findings grouped by category (#97)."""
+    """One repository: verification, manifest, AI risk summary and grouped findings (#97, #100)."""
+    session = get_session()
+    org_id = _org_id()
     try:
-        detail = repo_views.get_repository(get_session(), _org_id(), repo_id)
+        detail = repo_views.get_repository(session, org_id, repo_id)
     except AssetNotFound:
         abort(404)
+    summary_scan_id, summary = summary_views.get_latest_repo_summary(session, org_id, repo_id)
     return render_page(
         "pages/repository_detail.html",
         detail=detail,
         repo=detail.repo,
+        summary=summary,
+        summary_scan_id=summary_scan_id,
         **_ownership_context(repo_id),
     )
 

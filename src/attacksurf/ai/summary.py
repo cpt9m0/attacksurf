@@ -183,7 +183,7 @@ def build_summary_messages(summary_input: SummaryInput) -> list[Message]:
     """The released summary prompt with `summary_input` as its scan data (no IDs, no evidence)."""
     payload = {
         "root_domain": summary_input.root_domain,
-        "changes": None if summary_input.changes is None else _diff_payload(summary_input.changes),
+        "changes": None if summary_input.changes is None else diff_payload(summary_input.changes),
         "findings": [_finding_payload(finding) for finding in summary_input.findings],
         "assets": [_asset_payload(asset) for asset in summary_input.assets],
     }
@@ -281,7 +281,7 @@ def _validate_risk_chains(
     return validated
 
 
-def _diff_payload(diff: SummaryDiff) -> dict[str, Any]:
+def diff_payload(diff: SummaryDiff) -> dict[str, Any]:
     return {
         "new_findings": _severity_payload(diff.new_findings),
         "fixed_findings": _severity_payload(diff.fixed_findings),

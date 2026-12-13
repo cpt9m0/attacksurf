@@ -190,7 +190,7 @@ def test_skipped_config_candidates_reject_incomplete_coverage(
     # Skipping a Dockerfile/IaC candidate must not complete as full coverage: the lifecycle
     # would otherwise mark prior findings fixed without rescanning those files.
     assert code == config_wrapper.EXIT_REJECTED
-    assert payload == {"version": 1, "status": "rejected", "reason": "incomplete_coverage"}
+    assert payload == {"version": 2, "status": "rejected", "reason": "incomplete_coverage"}
 
 
 def test_large_non_iac_json_and_lockfiles_do_not_reject_incomplete_coverage(
@@ -251,7 +251,7 @@ def test_skipped_json_iac_manifests_still_reject_incomplete_coverage(
     code, payload = config_wrapper.scan_archive(artifact, scratch_dir=scratch, trivy_bin=fake_trivy)
 
     assert code == config_wrapper.EXIT_REJECTED
-    assert payload == {"version": 1, "status": "rejected", "reason": "incomplete_coverage"}
+    assert payload == {"version": 2, "status": "rejected", "reason": "incomplete_coverage"}
 
 
 def test_caps_per_rule_and_per_repo_are_enforced_deterministically(
@@ -274,7 +274,7 @@ def test_caps_per_rule_and_per_repo_are_enforced_deterministically(
     # A capped result must not be reported as a completed scan: the lifecycle would treat it
     # as full coverage and auto-fix findings that merely fell outside the cap.
     assert code == config_wrapper.EXIT_REJECTED
-    assert payload == {"version": 1, "status": "rejected", "reason": "too_many_findings"}
+    assert payload == {"version": 2, "status": "rejected", "reason": "too_many_findings"}
 
 
 def test_workflow_under_a_single_repository_wrapper_is_detected(tmp_path: Path) -> None:
@@ -310,14 +310,14 @@ def test_errors_and_rejections_return_contract_payloads(
         tmp_path / "missing", scratch_dir=scratch, trivy_bin=fake_ok
     )
     assert code == config_wrapper.EXIT_ERROR
-    assert payload == {"version": 1, "status": "error", "reason": "io_error"}
+    assert payload == {"version": 2, "status": "error", "reason": "io_error"}
 
     # Bad archive -> rejected unknown_format
     bad = tmp_path / "bad"
     bad.write_bytes(b"not an archive")
     code, payload = config_wrapper.scan_archive(bad, scratch_dir=scratch, trivy_bin=fake_ok)
     assert code == config_wrapper.EXIT_REJECTED
-    assert payload == {"version": 1, "status": "rejected", "reason": "unknown_format"}
+    assert payload == {"version": 2, "status": "rejected", "reason": "unknown_format"}
 
     # Non-zero trivy exit -> tool_failed
     tf_art = tmp_path / "tf.zip"
@@ -325,7 +325,7 @@ def test_errors_and_rejections_return_contract_payloads(
     fake_fail = _write_fake_trivy(tmp_path, exit_code=2)
     code, payload = config_wrapper.scan_archive(tf_art, scratch_dir=scratch, trivy_bin=fake_fail)
     assert code == config_wrapper.EXIT_ERROR
-    assert payload == {"version": 1, "status": "error", "reason": "tool_failed"}
+    assert payload == {"version": 2, "status": "error", "reason": "tool_failed"}
 
     # Malformed trivy JSON -> invalid_report
     fake_bad_json = _write_fake_trivy(tmp_path, raw_report_text="{broken")
@@ -333,7 +333,7 @@ def test_errors_and_rejections_return_contract_payloads(
         tf_art, scratch_dir=scratch, trivy_bin=fake_bad_json
     )
     assert code == config_wrapper.EXIT_ERROR
-    assert payload == {"version": 1, "status": "error", "reason": "invalid_report"}
+    assert payload == {"version": 2, "status": "error", "reason": "invalid_report"}
 
     # Output over limit -> rejected output_too_large
     monkeypatch.setattr(config_wrapper, "MAX_OUTPUT_BYTES", 50)
@@ -341,7 +341,7 @@ def test_errors_and_rejections_return_contract_payloads(
         tf_art, scratch_dir=scratch, trivy_bin=_write_fake_trivy(tmp_path, report_payload={})
     )
     assert code == config_wrapper.EXIT_REJECTED
-    assert payload == {"version": 1, "status": "rejected", "reason": "output_too_large"}
+    assert payload == {"version": 2, "status": "rejected", "reason": "output_too_large"}
 
 
 def test_cli_main_prints_one_json_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -357,3 +357,56 @@ def test_cli_main_prints_one_json_line(tmp_path: Path, capsys: pytest.CaptureFix
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == 1
     assert json.loads(lines[0])["status"] == "ok"
+
+
+def test_scan_archive_emits_bounded_repo_inventory(tmp_path: Path) -> None:
+    artifact = tmp_path / "repo.zip"
+    artifact.write_bytes(
+        make_zip(
+            [
+                ("app.py", b"print('hi')\n"),
+                ("worker.py", b"print('w')\n"),
+                ("web/index.ts", b"export const x = 1;\n"),
+                ("node_modules/pkg/index.js", b"ignored\n"),
+                ("pyproject.toml", b"[project]\nname='app'\n"),
+                (
+                    "Dockerfile",
+                    b'FROM python:3.12-slim\nEXPOSE 8000\nCMD ["gunicorn", "app:app"]\n',
+                ),
+                (
+                    ".github/workflows/deploy.yml",
+                    (
+                        b"on: push\njobs:\n  deploy:\n    environment: staging\n"
+                        b"    steps:\n      - uses: cloudflare/wrangler-action@v3\n"
+                    ),
+                ),
+            ]
+        )
+    )
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+
+    code, payload = config_wrapper.scan_archive(
+        artifact, scratch_dir=scratch, trivy_bin=_write_fake_trivy(tmp_path)
+    )
+
+    assert code == config_wrapper.EXIT_OK
+    assert payload["version"] == 2
+    inventory = payload["inventory"]
+    assert inventory["languages"] == ["Python", "TypeScript"]
+    assert inventory["manifests"] == [
+        "pyproject.toml",
+        "Dockerfile",
+        ".github/workflows/deploy.yml",
+    ]
+    assert inventory["entrypoints"] == [
+        {"path": "Dockerfile", "exposed_ports": ["8000"], "command": "gunicorn"}
+    ]
+    assert inventory["ci_deploy_targets"] == [
+        {
+            "path": ".github/workflows/deploy.yml",
+            "job": "deploy",
+            "actions": ["cloudflare/wrangler-action"],
+            "environment": "staging",
+        }
+    ]

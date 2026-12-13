@@ -13,20 +13,26 @@ import json
 import shutil
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from attacksurf.sandbox_tools.ci_checks import (
+    extract_workflow_deploy_targets,
     is_workflow_path,
     repository_wrapper_prefix,
     scan_workflow,
 )
-from attacksurf.sandbox_tools.docker_checks import is_dockerfile_path, scan_dockerfile
+from attacksurf.sandbox_tools.docker_checks import (
+    extract_dockerfile_inventory,
+    is_dockerfile_path,
+    scan_dockerfile,
+)
 from attacksurf.sandbox_tools.extract import ArchiveRejected, Manifest
 from attacksurf.sandbox_tools.git_pack import extract_repository
 
-CONTRACT_VERSION = 1
+CONTRACT_VERSION = 2
 MAX_FINDINGS_PER_RULE = 50
 MAX_FINDINGS_PER_REPO = 200
 MAX_CONFIG_FILE_BYTES = 512 * 1024
@@ -38,6 +44,10 @@ MAX_SKIPPED_SAMPLE = 50
 MAX_DETAIL_CHARS = 256
 MAX_RESOURCE_CHARS = 160
 MAX_TRIVY_IDS_PER_FINDING = 16
+MAX_INVENTORY_LANGUAGES = 12
+MAX_INVENTORY_MANIFESTS = 20
+MAX_INVENTORY_ENTRYPOINTS = 15
+MAX_INVENTORY_DEPLOY_TARGETS = 15
 _HEADER_PEEK_BYTES = 1024
 _HEADER_MAX_LINES = 10
 _MINIFIED_MAX_LINE_CHARS = 10_000
@@ -177,6 +187,68 @@ _NON_IAC_SUFFIXES = (
 )
 _K8S_JSON_CHUNK_BYTES = 65_536
 _K8S_JSON_OVERLAP_BYTES = 16
+
+_EXTENSION_LANGUAGES: dict[str, str] = {
+    ".py": "Python",
+    ".pyi": "Python",
+    ".ts": "TypeScript",
+    ".tsx": "TypeScript",
+    ".mts": "TypeScript",
+    ".cts": "TypeScript",
+    ".js": "JavaScript",
+    ".jsx": "JavaScript",
+    ".mjs": "JavaScript",
+    ".cjs": "JavaScript",
+    ".go": "Go",
+    ".rs": "Rust",
+    ".java": "Java",
+    ".rb": "Ruby",
+    ".php": "PHP",
+    ".cs": "C#",
+    ".c": "C",
+    ".h": "C",
+    ".cpp": "C++",
+    ".cc": "C++",
+    ".cxx": "C++",
+    ".hpp": "C++",
+    ".kt": "Kotlin",
+    ".kts": "Kotlin",
+    ".swift": "Swift",
+    ".sh": "Shell",
+    ".bash": "Shell",
+    ".tf": "Terraform",
+    ".sql": "SQL",
+    ".scala": "Scala",
+    ".ex": "Elixir",
+    ".exs": "Elixir",
+}
+_MANIFEST_FILENAMES = frozenset(
+    {
+        "pyproject.toml",
+        "requirements.txt",
+        "setup.py",
+        "pipfile",
+        "package.json",
+        "go.mod",
+        "cargo.toml",
+        "gemfile",
+        "composer.json",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+        "chart.yaml",
+        "docker-compose.yml",
+        "docker-compose.yaml",
+        "compose.yml",
+        "compose.yaml",
+        "serverless.yml",
+        "serverless.yaml",
+        "fly.toml",
+        "vercel.json",
+        "wrangler.toml",
+        "netlify.toml",
+    }
+)
 
 
 class _WrapperOutcome(Exception):
@@ -589,15 +661,52 @@ def _extraction_summary(manifest: Manifest) -> dict[str, Any]:
     }
 
 
+def _record_file_inventory(
+    rel_path: str,
+    classification_path: str,
+    lang_counts: Counter[str],
+    manifests: list[str],
+) -> None:
+    lower_rel = rel_path.lower()
+    if lower_rel.endswith(_MINIFIED_NAME_SUFFIXES) or lower_rel.endswith(_GENERATED_NAME_SUFFIXES):
+        return
+    name = lower_rel.rsplit("/", 1)[-1]
+    for ext, language in _EXTENSION_LANGUAGES.items():
+        if lower_rel.endswith(ext):
+            lang_counts[language] += 1
+            break
+    is_manifest = (
+        name in _MANIFEST_FILENAMES
+        or is_dockerfile_path(rel_path)
+        or is_workflow_path(classification_path)
+        or lower_rel.endswith((".tf", ".tf.json"))
+    )
+    if is_manifest and len(manifests) < MAX_INVENTORY_MANIFESTS:
+        bounded = _truncate(rel_path, MAX_FINDING_PATH_CHARS)
+        if bounded not in manifests:
+            manifests.append(bounded)
+
+
 def _scan_entry(
-    rel_path: str, file_path: Path, classification_path: str
+    rel_path: str,
+    file_path: Path,
+    classification_path: str,
+    entrypoints: list[dict[str, Any]],
+    ci_deploy_targets: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], bool]:
     """Scan one extracted file and return `(findings, is_iac_candidate)`."""
     if is_workflow_path(classification_path):
         text = file_path.read_text(encoding="utf-8", errors="replace")
+        for target in extract_workflow_deploy_targets(rel_path, text):
+            if len(ci_deploy_targets) >= MAX_INVENTORY_DEPLOY_TARGETS:
+                break
+            ci_deploy_targets.append(target)
         return scan_workflow(rel_path, text), False
     if is_dockerfile_path(rel_path):
         text = file_path.read_text(encoding="utf-8", errors="replace")
+        entry = extract_dockerfile_inventory(rel_path, text)
+        if entry is not None and len(entrypoints) < MAX_INVENTORY_ENTRYPOINTS:
+            entrypoints.append(entry)
         return scan_dockerfile(rel_path, text), False
     return [], _is_iac_candidate(rel_path, classification_path)
 
@@ -616,16 +725,20 @@ def _is_config_scan_target(rel_path: str, classification_path: str, file_path: P
 
 def _scan_tree(
     manifest: Manifest, tree_dir: Path, skipped_files: dict[str, int]
-) -> tuple[list[dict[str, Any]], bool, bool]:
+) -> tuple[list[dict[str, Any]], bool, bool, dict[str, Any]]:
     """Scan every extracted file.
 
-    Returns `(findings, has_iac_candidates, incomplete_coverage)`. Incomplete coverage means a
-    non-vendored skip removed a workflow/Dockerfile/IaC candidate, so a completed result must
-    not be treated as full scanner coverage for finding lifecycle.
+    Returns `(findings, has_iac_candidates, incomplete_coverage, inventory)`. Incomplete coverage
+    means a non-vendored skip removed a workflow/Dockerfile/IaC candidate, so a completed result
+    must not be treated as full scanner coverage for finding lifecycle.
     """
     findings: list[dict[str, Any]] = []
     has_iac_candidates = False
     incomplete_coverage = False
+    lang_counts: Counter[str] = Counter()
+    manifests: list[str] = []
+    entrypoints: list[dict[str, Any]] = []
+    ci_deploy_targets: list[dict[str, Any]] = []
     # Archives from GitHub are wrapped in `<repo>-<ref>/`; strip one common wrapper when
     # classifying workflows so `.github/workflows/*` is still recognized, while evidence
     # keeps the original extracted path.
@@ -637,6 +750,8 @@ def _scan_tree(
             rel_path[len(wrapper) :] if wrapper and rel_path.startswith(wrapper) else rel_path
         )
         reason = _classify_skip_reason(rel_path, classification_path, file_path, entry.size)
+        if reason != "vendored":
+            _record_file_inventory(rel_path, classification_path, lang_counts, manifests)
         if reason is not None:
             skipped_files[reason] += 1
             if reason != "vendored" and _is_config_scan_target(
@@ -645,10 +760,24 @@ def _scan_tree(
                 incomplete_coverage = True
             file_path.unlink(missing_ok=True)
             continue
-        entry_findings, entry_is_iac = _scan_entry(rel_path, file_path, classification_path)
+        entry_findings, entry_is_iac = _scan_entry(
+            rel_path, file_path, classification_path, entrypoints, ci_deploy_targets
+        )
         findings.extend(entry_findings)
         has_iac_candidates = has_iac_candidates or entry_is_iac
-    return findings, has_iac_candidates, incomplete_coverage
+    languages = [
+        lang
+        for lang, _ in sorted(lang_counts.items(), key=lambda pair: (-pair[1], pair[0]))[
+            :MAX_INVENTORY_LANGUAGES
+        ]
+    ]
+    inventory: dict[str, Any] = {
+        "languages": languages,
+        "manifests": manifests,
+        "entrypoints": entrypoints,
+        "ci_deploy_targets": ci_deploy_targets,
+    }
+    return findings, has_iac_candidates, incomplete_coverage, inventory
 
 
 def scan_archive(
@@ -677,7 +806,7 @@ def scan_archive(
             raise _WrapperOutcome(EXIT_ERROR, "error", "io_error") from exc
 
         skipped_files = {"vendored": 0, "generated": 0, "minified": 0, "large": 0}
-        findings, has_iac_candidates, incomplete_coverage = _scan_tree(
+        findings, has_iac_candidates, incomplete_coverage, inventory = _scan_tree(
             manifest, tree_dir, skipped_files
         )
         if incomplete_coverage:
@@ -708,6 +837,7 @@ def scan_archive(
             "skipped_files": skipped_files,
             "findings_truncated": findings_truncated,
             "capped_rules": capped_rules,
+            "inventory": inventory,
         }
         encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(encoded) > MAX_OUTPUT_BYTES:

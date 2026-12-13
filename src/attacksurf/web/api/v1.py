@@ -45,7 +45,7 @@ from attacksurf.domain.scans import (
 )
 from attacksurf.scanners.profiles import PROFILES
 from attacksurf.scanners.registry import registry
-from attacksurf.services import asset_views, finding_views, repo_views, scan_views
+from attacksurf.services import asset_views, finding_views, repo_views, scan_views, summary_views
 from attacksurf.services import assets as assets_service
 from attacksurf.services import findings as findings_service
 from attacksurf.services import github_app as github_app_service
@@ -300,12 +300,22 @@ def list_repositories() -> Response:
 
 @bp.get("/repositories/<uuid:repo_id>")
 def get_repository(repo_id: UUID) -> Response:
-    """One repository with its manifest, scans and findings grouped by category (#97)."""
+    """One repository with its manifest, AI summary, scans and grouped findings (#97, #100)."""
+    session = get_session()
+    org_id = _org_id()
     try:
-        detail = repo_views.get_repository(get_session(), _org_id(), repo_id)
+        detail = repo_views.get_repository(session, org_id, repo_id)
     except AssetNotFound as exc:
         return _asset_error(exc)
-    return jsonify(_json(detail))
+    _, summary = summary_views.get_latest_repo_summary(session, org_id, repo_id)
+    payload = _json(detail)
+    if isinstance(payload, dict):
+        payload["ai_summary"] = (
+            summary.repo_summary.model_dump(mode="json")
+            if summary is not None and summary.repo_summary is not None
+            else None
+        )
+    return jsonify(payload)
 
 
 @bp.post("/repositories/<uuid:repo_id>/rescan")

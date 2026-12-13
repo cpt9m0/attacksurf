@@ -16,6 +16,8 @@ from attacksurf.ai.schemas import (
     FalsePositiveLikelihood,
     StoredKeyRisk,
     StoredNotableAsset,
+    StoredRepoSummary,
+    StoredSecretRotation,
     StoredSummary,
     StoredTriage,
     TriagePriority,
@@ -152,6 +154,9 @@ def patch_empty_ui() -> Iterator[None]:
         )
         stack.enter_context(
             patch.object(summary_views, "list_latest_root_summaries", lambda *_a, **_kw: ())
+        )
+        stack.enter_context(
+            patch.object(summary_views, "get_latest_repo_summary", lambda *_a, **_kw: (None, None))
         )
         stack.enter_context(
             patch.object(org_settings, "get_org_settings", lambda *_a, **_kw: default_settings)
@@ -1117,6 +1122,100 @@ def patch_populated_ui(  # noqa: PLR0915
             ),
         )
 
+    repo_summary_model = StoredRepoSummary(
+        headline="Production AWS secret in checkout config and vulnerable requests dependency.",
+        overview="Python service using Flask with 284 files (5.0 MiB) defined in requirements.txt.",
+        exposed_surfaces=(
+            "Flask API exposed on port 8000 via Dockerfile (gunicorn); deployed to production "
+            "via aws-actions/configure-aws-credentials."
+        ),
+        top_risks=[
+            StoredKeyRisk(
+                finding_id=FINDING_5_ID,
+                why=(
+                    "Production AWS credential committed in app/config/prod.py allows cloud "
+                    "account access."
+                ),
+            )
+        ],
+        secrets_to_rotate=[
+            StoredSecretRotation(
+                finding_id=FINDING_5_ID,
+                target="AWS access key in app/config/prod.py",
+                urgency="Rotate immediately in IAM and revoke active sessions.",
+            )
+        ],
+        changes="Initial repository risk summary with 2 open findings.",
+        next_actions=[
+            "Rotate the AWS access key found in app/config/prod.py.",
+            "Upgrade requests past the vulnerable version in requirements.txt.",
+        ],
+        prompt_version="repo_summary/v1",
+        provider=ProviderKind.ANTHROPIC,
+        model="claude-sonnet-4-5",
+        generated_at=two_hours_ago,
+    )
+
+    def _get_latest_repo_summary(
+        _session: object, _org_id: UUID, _repo_id: UUID
+    ) -> tuple[UUID, summary_views.ScanSummaryView]:
+        if clean_scan or not repo_has_findings:
+            return (
+                SCAN_DONE_ID,
+                summary_views.ScanSummaryView(
+                    state=summary_views.SummaryState.DONE,
+                    notice=None,
+                    summary=None,
+                    repo_summary=StoredRepoSummary(
+                        headline="Clean Python repository with no active findings.",
+                        overview="Python repository with 284 files (5.0 MiB).",
+                        exposed_surfaces="",
+                        top_risks=[],
+                        secrets_to_rotate=[],
+                        changes="No active findings observed.",
+                        next_actions=[],
+                        prompt_version="repo_summary/v1",
+                        provider=ProviderKind.ANTHROPIC,
+                        model="claude-sonnet-4-5",
+                        generated_at=two_hours_ago,
+                    ),
+                    key_risks=(),
+                    secrets_to_rotate=(),
+                    notable_assets=(),
+                    is_repo=True,
+                ),
+            )
+        return (
+            SCAN_DONE_ID,
+            summary_views.ScanSummaryView(
+                state=summary_views.SummaryState.DONE,
+                notice=None,
+                summary=None,
+                repo_summary=repo_summary_model,
+                key_risks=(
+                    summary_views.SummaryRiskView(
+                        finding_id=FINDING_5_ID,
+                        title="AWS access key committed in app/config/prod.py",
+                        severity=Severity.CRITICAL,
+                        asset_value=repo_row.value,
+                        why=repo_summary_model.top_risks[0].why,
+                    ),
+                ),
+                secrets_to_rotate=(
+                    summary_views.RepoSummarySecretView(
+                        finding_id=FINDING_5_ID,
+                        title="AWS access key committed in app/config/prod.py",
+                        severity=Severity.CRITICAL,
+                        location="app/config/prod.py:12",
+                        target=repo_summary_model.secrets_to_rotate[0].target,
+                        urgency=repo_summary_model.secrets_to_rotate[0].urgency,
+                    ),
+                ),
+                notable_assets=(),
+                is_repo=True,
+            ),
+        )
+
     def _get_scan_summary(
         _session: object, _org_id: UUID, scan_id: UUID
     ) -> summary_views.ScanSummaryView:
@@ -1467,6 +1566,9 @@ def patch_populated_ui(  # noqa: PLR0915
         )
         stack.enter_context(patch.object(scan_views, "get_scan_detail", _get_scan_detail))
         stack.enter_context(patch.object(summary_views, "get_scan_summary", _get_scan_summary))
+        stack.enter_context(
+            patch.object(summary_views, "get_latest_repo_summary", _get_latest_repo_summary)
+        )
         stack.enter_context(patch.object(triage_views, "get_scan_triage", _get_scan_triage))
         stack.enter_context(
             patch.object(

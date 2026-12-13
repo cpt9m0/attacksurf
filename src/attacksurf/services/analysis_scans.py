@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from types import MappingProxyType
+from typing import Any
 from uuid import UUID
 
 import structlog
@@ -352,6 +353,7 @@ def _commit_output(
                 }
                 if coverage:
                     scan.stats = {**(scan.stats or {}), "sast_scan": coverage}
+            _merge_repo_summary_inventory(scan, observation.details)
             break
     job.status = JobStatus.COMPLETED
     job.error = None
@@ -360,6 +362,56 @@ def _commit_output(
     for event in produced:
         events.publish(event)
     return True
+
+
+def _merge_repo_summary_inventory(scan: Scan, details: Mapping[str, Any]) -> None:
+    """Snapshot scan-specific repo facts onto `Scan.stats` so newer rescans cannot drift it."""
+    existing = (scan.stats or {}).get("repo_summary_inventory")
+    inv: dict[str, Any] = dict(existing) if isinstance(existing, Mapping) else {}
+
+    if "languages" in details and isinstance(details["languages"], list):
+        inv["languages"] = list(details["languages"])
+    if "repo_inventory" in details and isinstance(details["repo_inventory"], Mapping):
+        inv["repo_inventory"] = dict(details["repo_inventory"])
+
+    deps_scan = details.get("deps_scan")
+    if isinstance(deps_scan, Mapping):
+        deps_snap = {
+            key: list(deps_scan[key])
+            for key in ("ecosystems", "frameworks", "manifest_paths")
+            if isinstance(deps_scan.get(key), list)
+        }
+        if deps_snap:
+            inv["deps_scan"] = deps_snap
+        extraction = deps_scan.get("extraction")
+        if isinstance(extraction, Mapping):
+            _snapshot_size_stats(inv, extraction)
+
+    secrets_scan = details.get("secrets_scan")
+    if isinstance(secrets_scan, Mapping):
+        if "history_scanned" in secrets_scan:
+            inv["history_scanned"] = bool(secrets_scan["history_scanned"])
+        _snapshot_size_stats(inv, secrets_scan)
+
+    for key in ("config_scan", "sast_scan"):
+        section = details.get(key)
+        if isinstance(section, Mapping):
+            _snapshot_size_stats(inv, section)
+
+    if inv:
+        scan.stats = {**(scan.stats or {}), "repo_summary_inventory": inv}
+
+
+def _snapshot_size_stats(inv: dict[str, Any], source: Mapping[str, Any]) -> None:
+    if "files" in inv:
+        return
+    files = source.get("files")
+    if not isinstance(files, int) or isinstance(files, bool):
+        return
+    inv["files"] = files
+    total_bytes = source.get("total_bytes")
+    if isinstance(total_bytes, int) and not isinstance(total_bytes, bool):
+        inv["total_bytes"] = total_bytes
 
 
 def _has_pending_analysis_jobs(session: Session, org_id: UUID, scan_id: UUID) -> bool:

@@ -292,3 +292,65 @@ def test_code_config_scanner_runs_trivy_analyzer_and_requires_runtime_and_artifa
             ),
             TARGET,
         )
+
+
+def test_parse_config_output_persists_v2_languages_and_inventory_within_byte_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = {
+        "version": 2,
+        "status": "ok",
+        "extraction": {
+            "format": "zip",
+            "files": 12,
+            "total_bytes": 4096,
+            "skipped": 0,
+            "skipped_sample": [],
+        },
+        "findings": [],
+        "skipped_files": {"vendored": 0, "generated": 0, "minified": 0, "large": 0},
+        "findings_truncated": False,
+        "capped_rules": [],
+        "inventory": {
+            "languages": ["Python", "TypeScript"],
+            "manifests": ["pyproject.toml", "Dockerfile", ".github/workflows/deploy.yml"],
+            "entrypoints": [
+                {"path": "Dockerfile", "exposed_ports": ["8000"], "command": "gunicorn"}
+            ],
+            "ci_deploy_targets": [
+                {
+                    "path": ".github/workflows/deploy.yml",
+                    "job": "deploy",
+                    "environment": "production",
+                    "actions": ["aws-actions/configure-aws-credentials"],
+                }
+            ],
+        },
+    }
+    res = SandboxResult(
+        exit_code=0,
+        stdout=json.dumps(payload).encode("utf-8"),
+        timed_out=False,
+        output_exceeded=False,
+    )
+    output = parse_config_output(res, target=TARGET)
+    details = output.observations[0].details
+    assert details["languages"] == ["Python", "TypeScript"]
+    repo_inv = details["repo_inventory"]
+    assert isinstance(repo_inv, dict)
+    assert repo_inv["manifests"] == [
+        "pyproject.toml",
+        "Dockerfile",
+        ".github/workflows/deploy.yml",
+    ]
+    assert repo_inv["entrypoints"] == [
+        {"path": "Dockerfile", "exposed_ports": ["8000"], "command": "gunicorn"}
+    ]
+
+    # Tight byte cap trims inventory cleanly while keeping observation valid.
+    monkeypatch.setattr(config_output, "MAX_ASSET_DETAILS_BYTES", 450)
+    capped = parse_config_output(res, target=TARGET)
+    assert (
+        len(json.dumps(capped.observations[0].details).encode("utf-8"))
+        <= config_output.MAX_ASSET_DETAILS_BYTES
+    )

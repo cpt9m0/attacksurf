@@ -9,13 +9,19 @@ from uuid import UUID
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from attacksurf.ai.schemas import MIN_CHAIN_FINDINGS, StoredSummary
+from attacksurf.ai.schemas import (
+    MIN_CHAIN_FINDINGS,
+    StoredKeyRisk,
+    StoredRepoSummary,
+    StoredSecretRotation,
+    StoredSummary,
+)
 from attacksurf.domain.assets import AssetType
 from attacksurf.domain.findings import Severity
 from attacksurf.domain.scans import JobStatus, ScanNotFound, ScanStatus
 from attacksurf.infra.db.models import Asset, Finding, Job, Scan
 from attacksurf.infra.db.tenancy import get_scoped, scoped
-from attacksurf.services.summary import stored_summary
+from attacksurf.services.summary import stored_repo_summary, stored_summary
 from attacksurf.services.triage import (
     BATCH_STAGE,
     COORDINATOR_STAGE,
@@ -79,6 +85,16 @@ class SummaryRiskChainView:
 
 
 @dataclass(frozen=True)
+class RepoSummarySecretView:
+    finding_id: UUID
+    title: str
+    severity: Severity
+    location: str
+    target: str
+    urgency: str
+
+
+@dataclass(frozen=True)
 class ScanSummaryView:
     state: SummaryState
     notice: str | None
@@ -86,6 +102,9 @@ class ScanSummaryView:
     key_risks: tuple[SummaryRiskView, ...]
     notable_assets: tuple[SummaryNotableAssetView, ...]
     risk_chains: tuple[SummaryRiskChainView, ...] = ()
+    repo_summary: StoredRepoSummary | None = None
+    secrets_to_rotate: tuple[RepoSummarySecretView, ...] = ()
+    is_repo: bool = False
 
     @property
     def active(self) -> bool:
@@ -110,13 +129,27 @@ class RootSummaryCard:
 def get_scan_summary(
     session: Session, org_id: UUID, scan_id: UUID, *, now: datetime | None = None
 ) -> ScanSummaryView:
-    """The scan's exposure summary card state and resolved links. Raises `ScanNotFound`."""
+    """The scan's exposure or repository risk summary card state. Raises `ScanNotFound`."""
     scan = get_scoped(session, Scan, scan_id, org_id)
     if scan is None:
         raise ScanNotFound(str(scan_id))
+    repo_stored = stored_repo_summary(scan)
+    if repo_stored is not None:
+        risks = _resolve_risks_from(session, org_id, repo_stored.top_risks)
+        secrets = _resolve_secrets_to_rotate(session, org_id, repo_stored.secrets_to_rotate)
+        return ScanSummaryView(
+            state=SummaryState.DONE,
+            notice=None,
+            summary=None,
+            repo_summary=repo_stored,
+            key_risks=risks,
+            secrets_to_rotate=secrets,
+            notable_assets=(),
+            is_repo=True,
+        )
     stored = stored_summary(scan)
     if stored is not None:
-        risks = _resolve_risks(session, org_id, stored)
+        risks = _resolve_risks_from(session, org_id, stored.key_risks)
         assets = _resolve_assets(session, org_id, stored)
         chains = _resolve_risk_chains(session, org_id, stored)
         return ScanSummaryView(
@@ -127,6 +160,10 @@ def get_scan_summary(
             notable_assets=assets,
             risk_chains=chains,
         )
+    root_type = session.scalar(
+        scoped(Asset, org_id).with_only_columns(Asset.type).where(Asset.id == scan.root_asset_id)
+    )
+    is_repo = root_type is AssetType.REPO
     run = session.scalars(
         scoped(Job, org_id)
         .where(Job.scan_id == scan_id, Job.stage.in_(TRIAGE_STAGES))
@@ -139,7 +176,24 @@ def get_scan_summary(
         summary=None,
         key_risks=(),
         notable_assets=(),
+        is_repo=is_repo,
     )
+
+
+def get_latest_repo_summary(
+    session: Session, org_id: UUID, repo_id: UUID
+) -> tuple[UUID | None, ScanSummaryView | None]:
+    """The newest scan's ID and `ScanSummaryView` for one repository, or `(None, None)`."""
+    latest_scan_id = session.scalar(
+        scoped(Scan, org_id)
+        .with_only_columns(Scan.id)
+        .where(Scan.root_asset_id == repo_id)
+        .order_by(Scan.created_at.desc(), Scan.id.desc())
+        .limit(1)
+    )
+    if latest_scan_id is None:
+        return None, None
+    return latest_scan_id, get_scan_summary(session, org_id, latest_scan_id)
 
 
 def list_latest_root_summaries(session: Session, org_id: UUID) -> tuple[RootSummaryCard, ...]:
@@ -286,10 +340,10 @@ def _coordinator(run: Sequence[Job]) -> Job | None:
     return coordinators[-1] if coordinators else None
 
 
-def _resolve_risks(
-    session: Session, org_id: UUID, stored: StoredSummary
+def _resolve_risks_from(
+    session: Session, org_id: UUID, key_risks: Sequence[StoredKeyRisk]
 ) -> tuple[SummaryRiskView, ...]:
-    ids = {risk.finding_id for risk in stored.key_risks}
+    ids = {risk.finding_id for risk in key_risks}
     findings = _load_findings(session, org_id, ids)
     return tuple(
         SummaryRiskView(
@@ -299,9 +353,31 @@ def _resolve_risks(
             asset_value=asset_value,
             why=risk.why,
         )
-        for risk in stored.key_risks
+        for risk in key_risks
         if (resolved := findings.get(risk.finding_id)) is not None
         for title, severity, asset_value in (resolved,)
+    )
+
+
+def _resolve_secrets_to_rotate(
+    session: Session, org_id: UUID, items: Sequence[StoredSecretRotation]
+) -> tuple[RepoSummarySecretView, ...]:
+    ids = {item.finding_id for item in items}
+    if not ids:
+        return ()
+    rows = session.scalars(scoped(Finding, org_id).where(Finding.id.in_(ids))).all()
+    by_id = {finding.id: finding for finding in rows}
+    return tuple(
+        RepoSummarySecretView(
+            finding_id=item.finding_id,
+            title=finding.title,
+            severity=finding.severity,
+            location=finding.location or "",
+            target=item.target,
+            urgency=item.urgency,
+        )
+        for item in items
+        if (finding := by_id.get(item.finding_id)) is not None
     )
 
 
