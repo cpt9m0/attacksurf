@@ -33,14 +33,13 @@ and `ai_summary` on `GET /api/v1/repositories/<id>`.
 
 ## Next step
 
-Update `sandbox-images.lock` from CI's `analyzer-lock` run (because `docker_checks.py` changed),
-wait for CI and Codex re-review on PR #252, mark PR #252 ready for review, and merge.
+Wait for CI (including `analyzer-lock`) and Codex re-review on PR #252, optionally run `make eval`
+against a configured LLM key in `.env`, mark PR #252 ready for review, and merge.
 
 ## Notes for the next agent
 
-- Because `src/attacksurf/sandbox_tools/docker_checks.py` changed in the review-fix commit,
-  `sandbox-images.lock` will need its `moby/buildkit:v0.35.0` digests refreshed from CI's
-  `analyzer-lock` job (or `scripts/build-production-analyzers.sh --print-lock`).
+- `sandbox-images.lock` has been refreshed with the `moby/buildkit:v0.35.0` digests from CI's
+  `analyzer-lock` run on commit `5e011ee`.
 - `config_output.py` and `deps_output.py` accept both contract v1 and v2 payloads for zero-downtime
   rollout.
 - Use `SCALE_BUDGET_SECONDS=180` and a disposable `*_test` PostgreSQL database for the full test
