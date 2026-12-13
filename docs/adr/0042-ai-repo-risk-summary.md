@@ -29,7 +29,8 @@ The constraints follow ADR 0030 and ADR 0037:
      - `languages`: top 12 languages inferred from file extensions, ordered by count descending.
      - `manifests`: up to 20 manifest, Dockerfile, workflow, and IaC paths.
      - `entrypoints`: up to 15 final-stage Dockerfile entries (`path`, up to 8 `EXPOSE` ports,
-       and only the executable token of `ENTRYPOINT`/`CMD`—never arguments).
+       and only the executable token of `ENTRYPOINT`/`CMD`—never arguments), inheriting ports
+       and commands across named `FROM <stage> AS <alias>` derivations.
      - `ci_deploy_targets`: up to 15 GitHub Actions workflow jobs declaring an `environment` or
        matching a curated allowlist of deployment actions (`owner/repo` only).
    - `sandbox_tools/deps.py` (`osv-scanner` image, `CONTRACT_VERSION = 2`) emits up to 20
@@ -39,6 +40,11 @@ The constraints follow ADR 0030 and ADR 0037:
      `Asset.details["languages"]`, `Asset.details["repo_inventory"]`, and
      `Asset.details["deps_scan"]["frameworks"]` / `manifest_paths` within the 16 KiB
      `MAX_ASSET_DETAILS_BYTES` cap.
+   - `analysis_scans._complete_analysis_job` and `scan_results.persist_scan_output` also snapshot
+     the scan-specific inventory (`languages`, `repo_inventory`, `deps_scan` stack metadata,
+     `files`/`total_bytes`, `history_scanned`, and `external_references`) onto
+     `Scan.stats["repo_summary_inventory"]` so concurrent or subsequent rescans cannot drift an
+     older scan's summary inputs.
 
 2. **What the model sees (`RepoSummaryInput` in `ai/repo_summary.py`, prompt `repo_summary/v1`).**
    No database IDs and **no raw code snippets**. Every untrusted string (repo name, paths,

@@ -36,6 +36,7 @@ from attacksurf.infra.db.models import (
 )
 from attacksurf.infra.db.tenancy import scoped
 from attacksurf.services import notifications, summary, summary_views, triage
+from attacksurf.services.analysis_scans import _merge_repo_summary_inventory
 from attacksurf.services.assets import record_asset, record_relation
 from tests.fakes import FakeLLMProvider
 from tests.helpers import make_settings
@@ -315,3 +316,56 @@ def test_build_repo_summary_input_excludes_suppressed_and_closed_findings(
     assert len(repo_input.facts.entrypoints) == 1
     assert len(repo_input.facts.ci_deploy_targets) == 1
     assert repo_input.facts.external_references == ("https://external.example/webhook",)
+
+
+def test_build_repo_summary_input_uses_scan_snapshot_when_asset_details_change(
+    db_session: Session,
+) -> None:
+    org, repo, scan = _repo_scan(db_session, name="snap")
+    _merge_repo_summary_inventory(
+        scan,
+        {
+            "languages": ["Python"],
+            "repo_inventory": {
+                "manifests": ["pyproject.toml", "Dockerfile"],
+                "entrypoints": [
+                    {"path": "Dockerfile", "exposed_ports": ["8000"], "command": "gunicorn"}
+                ],
+                "ci_deploy_targets": [],
+            },
+            "deps_scan": {
+                "ecosystems": ["PyPI"],
+                "frameworks": ["Flask"],
+                "manifest_paths": ["pyproject.toml"],
+                "extraction": {"files": 40, "total_bytes": 12_000},
+            },
+            "secrets_scan": {"files": 40, "total_bytes": 12_000, "history_scanned": False},
+        },
+    )
+    # Simulate a newer scan overwriting Asset.details before the older scan's summary runs.
+    repo.details = {
+        "languages": ["Go"],
+        "secrets_scan": {"files": 200, "total_bytes": 99_000, "history_scanned": True},
+        "deps_scan": {
+            "ecosystems": ["Go"],
+            "frameworks": ["Gin"],
+            "manifest_paths": ["go.mod"],
+        },
+        "repo_inventory": {
+            "manifests": ["go.mod", "Dockerfile"],
+            "entrypoints": [{"path": "Dockerfile", "exposed_ports": ["9090"], "command": "server"}],
+            "ci_deploy_targets": [],
+        },
+        "static_references": {"info_only": ["https://newer.example/hook"]},
+    }
+    db_session.flush()
+
+    repo_input = summary.build_repo_summary_input(db_session, org.id, scan.id)
+    assert repo_input.facts.languages == ("Python",)
+    assert repo_input.facts.ecosystems == ("PyPI",)
+    assert repo_input.facts.frameworks == ("Flask",)
+    assert repo_input.facts.files == 40
+    assert repo_input.facts.history_scanned is False
+    assert [ep.command for ep in repo_input.facts.entrypoints] == ["gunicorn"]
+    assert [ep.exposed_ports for ep in repo_input.facts.entrypoints] == [("8000",)]
+    assert repo_input.facts.external_references == ()

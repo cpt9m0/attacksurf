@@ -141,6 +141,13 @@ def persist_scan_output(
             seen,
             scan.id,
         )
+        if asset.type is AssetType.REPO and isinstance(details, dict):
+            existing = (scan.stats or {}).get("repo_summary_inventory")
+            inv = dict(existing) if isinstance(existing, dict) else {}
+            info_only = details.get("info_only")
+            if isinstance(info_only, list):
+                inv["external_references"] = list(info_only)
+                scan.stats = {**(scan.stats or {}), "repo_summary_inventory": inv}
     # The cap may have dropped a discovered name; links to it are skipped, never guessed.
     _persist_relations(
         session,

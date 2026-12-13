@@ -2,7 +2,7 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-11 · **Branch:** `100-repo-risk-summary` · **Issue:** #100
+**Updated:** 2026-12-12 · **Branch:** `100-repo-risk-summary` · **Issue:** #100
 
 ## Status
 
@@ -26,15 +26,21 @@ and `ai_summary` on `GET /api/v1/repositories/<id>`.
   extended `services/summary_views.py`, updated `_scan_summary.html`, `repository_detail.html`,
   `web/ui.py`, and `web/api/v1.py`, and wrote ADR 0042, `DESIGN.md`, `CHANGELOG.md`, and tests.
 
+- Addressed Codex review feedback on PR #252: preserved inherited `EXPOSE`/`ENTRYPOINT`/`CMD`
+  inventory across named Dockerfile `FROM <stage>` derivations in `docker_checks.py`, and
+  snapshotted scan-specific repository inventory onto `Scan.stats["repo_summary_inventory"]` in
+  `analysis_scans.py` / `scan_results.py` so `services/summary.py` reads each scan's own facts.
+
 ## Next step
 
-Wait for CI (including `analyzer-lock`) and review on PR #252, optionally run `make eval`
-against a configured LLM key in `.env`, mark PR #252 ready for review, and merge.
+Update `sandbox-images.lock` from CI's `analyzer-lock` run (because `docker_checks.py` changed),
+wait for CI and Codex re-review on PR #252, mark PR #252 ready for review, and merge.
 
 ## Notes for the next agent
 
-- `sandbox-images.lock` has been updated for the `sandbox_tools/` inventory changes using the
-  pinned `moby/buildkit:v0.35.0` digests.
+- Because `src/attacksurf/sandbox_tools/docker_checks.py` changed in the review-fix commit,
+  `sandbox-images.lock` will need its `moby/buildkit:v0.35.0` digests refreshed from CI's
+  `analyzer-lock` job (or `scripts/build-production-analyzers.sh --print-lock`).
 - `config_output.py` and `deps_output.py` accept both contract v1 and v2 payloads for zero-downtime
   rollout.
 - Use `SCALE_BUDGET_SECONDS=180` and a disposable `*_test` PostgreSQL database for the full test

@@ -284,3 +284,36 @@ CMD ["ignored-when-entrypoint-present"]
         extract_dockerfile_inventory("Dockerfile.empty", f"FROM {PINNED_BASE}\nRUN echo hi\n")
         is None
     )
+
+
+def test_extract_dockerfile_inventory_inherits_named_parent_stages() -> None:
+    text = f"""
+FROM {PINNED_BASE} AS base
+EXPOSE 8000
+ENTRYPOINT ["gunicorn", "app:create_app"]
+
+FROM base AS runtime
+USER 1000
+"""
+    inv = extract_dockerfile_inventory("Dockerfile", text)
+    assert inv == {
+        "path": "Dockerfile",
+        "exposed_ports": ["8000"],
+        "command": "gunicorn",
+    }
+
+    extended = f"""
+FROM {PINNED_BASE} AS base
+EXPOSE 8000
+CMD ["flask", "run"]
+
+FROM base AS worker
+EXPOSE 9090
+CMD ["celery", "-A", "app"]
+"""
+    worker_inv = extract_dockerfile_inventory("Dockerfile.worker", extended)
+    assert worker_inv == {
+        "path": "Dockerfile.worker",
+        "exposed_ports": ["8000", "9090"],
+        "command": "celery",
+    }

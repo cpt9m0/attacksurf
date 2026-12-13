@@ -305,7 +305,7 @@ def build_repo_summary_input(session: Session, org_id: UUID, scan_id: UUID) -> R
     rev = repo_views.repo_revision(stats.get("revision"))
     revision = rev.full if rev is not None else None
     changes = _to_summary_diff(scan_views.parse_diff(scan.stats))
-    facts = _extract_repo_facts(session, org_id, root, details)
+    facts = _extract_repo_facts(session, org_id, root, details, stats)
     findings = _select_repo_findings(session, org_id, scan_id)
     return RepoSummaryInput(
         repo_name=repo_name,
@@ -404,61 +404,81 @@ def _prepare_summary_run(
     return scan.id, scan.root_asset_id, root_type
 
 
-def _extract_repo_facts(
-    session: Session, org_id: UUID, root: Asset, details: Mapping[str, Any]
-) -> RepoFacts:
-    files, total_bytes = _repo_size_stats(details)
-    languages = _str_tuple(details.get("languages"))
+def _extract_entrypoints(inv_map: Mapping[str, Any]) -> tuple[RepoEntrypoint, ...]:
+    entrypoints: list[RepoEntrypoint] = []
+    raw_eps = inv_map.get("entrypoints")
+    if not isinstance(raw_eps, list):
+        return ()
+    for entry in raw_eps:
+        if not isinstance(entry, Mapping):
+            continue
+        path = entry.get("path")
+        if not isinstance(path, str) or not path.strip():
+            continue
+        cmd = entry.get("command")
+        entrypoints.append(
+            RepoEntrypoint(
+                path=path.strip(),
+                exposed_ports=_str_tuple(entry.get("exposed_ports")),
+                command=cmd.strip() if isinstance(cmd, str) and cmd.strip() else None,
+            )
+        )
+    return tuple(entrypoints)
 
-    deps_scan = details.get("deps_scan")
+
+def _extract_deploy_targets(inv_map: Mapping[str, Any]) -> tuple[RepoDeployTarget, ...]:
+    deploy_targets: list[RepoDeployTarget] = []
+    raw_targets = inv_map.get("ci_deploy_targets")
+    if not isinstance(raw_targets, list):
+        return ()
+    for target in raw_targets:
+        if not isinstance(target, Mapping):
+            continue
+        path = target.get("path")
+        job = target.get("job")
+        if not isinstance(path, str) or not isinstance(job, str):
+            continue
+        env = target.get("environment")
+        deploy_targets.append(
+            RepoDeployTarget(
+                path=path.strip(),
+                job=job.strip(),
+                environment=env.strip() if isinstance(env, str) and env.strip() else None,
+                actions=_str_tuple(target.get("actions")),
+            )
+        )
+    return tuple(deploy_targets)
+
+
+def _extract_repo_facts(
+    session: Session,
+    org_id: UUID,
+    root: Asset,
+    details: Mapping[str, Any],
+    scan_stats: Mapping[str, Any],
+) -> RepoFacts:
+    raw_snapshot = (
+        scan_stats.get("repo_summary_inventory") if isinstance(scan_stats, Mapping) else None
+    )
+    snapshot = raw_snapshot if isinstance(raw_snapshot, Mapping) else None
+    source = snapshot if snapshot is not None else details
+
+    files, total_bytes = (
+        _snapshot_or_details_size(snapshot) if snapshot is not None else _repo_size_stats(details)
+    )
+    languages = _str_tuple(source.get("languages"))
+
+    deps_scan = source.get("deps_scan")
     deps_map = deps_scan if isinstance(deps_scan, Mapping) else {}
     ecosystems = _str_tuple(deps_map.get("ecosystems"))
     frameworks = _str_tuple(deps_map.get("frameworks"))
 
-    inventory = details.get("repo_inventory")
+    inventory = source.get("repo_inventory")
     inv_map = inventory if isinstance(inventory, Mapping) else {}
     manifests_list: list[str] = list(_str_tuple(inv_map.get("manifests")))
     for path in _str_tuple(deps_map.get("manifest_paths")):
         if path not in manifests_list:
             manifests_list.append(path)
-
-    entrypoints: list[RepoEntrypoint] = []
-    raw_eps = inv_map.get("entrypoints")
-    if isinstance(raw_eps, list):
-        for entry in raw_eps:
-            if not isinstance(entry, Mapping):
-                continue
-            path = entry.get("path")
-            if not isinstance(path, str) or not path.strip():
-                continue
-            cmd = entry.get("command")
-            entrypoints.append(
-                RepoEntrypoint(
-                    path=path.strip(),
-                    exposed_ports=_str_tuple(entry.get("exposed_ports")),
-                    command=cmd.strip() if isinstance(cmd, str) and cmd.strip() else None,
-                )
-            )
-
-    deploy_targets: list[RepoDeployTarget] = []
-    raw_targets = inv_map.get("ci_deploy_targets")
-    if isinstance(raw_targets, list):
-        for target in raw_targets:
-            if not isinstance(target, Mapping):
-                continue
-            path = target.get("path")
-            job = target.get("job")
-            if not isinstance(path, str) or not isinstance(job, str):
-                continue
-            env = target.get("environment")
-            deploy_targets.append(
-                RepoDeployTarget(
-                    path=path.strip(),
-                    job=job.strip(),
-                    environment=env.strip() if isinstance(env, str) and env.strip() else None,
-                    actions=_str_tuple(target.get("actions")),
-                )
-            )
 
     linked_rows = session.execute(
         scoped(Asset, org_id)
@@ -479,14 +499,17 @@ def _extract_repo_facts(
         f"{asset_value} ({asset_type.value})" for asset_type, asset_value in linked_rows
     )
 
-    static_refs = details.get("static_references")
-    static_map = static_refs if isinstance(static_refs, Mapping) else {}
-    external_refs = _str_tuple(static_map.get("info_only"))
-
-    secrets_scan = details.get("secrets_scan")
-    history_scanned = (
-        isinstance(secrets_scan, Mapping) and secrets_scan.get("history_scanned") is True
-    )
+    if snapshot is not None:
+        external_refs = _str_tuple(snapshot.get("external_references"))
+        history_scanned = snapshot.get("history_scanned") is True
+    else:
+        static_refs = details.get("static_references")
+        static_map = static_refs if isinstance(static_refs, Mapping) else {}
+        external_refs = _str_tuple(static_map.get("info_only"))
+        secrets_scan = details.get("secrets_scan")
+        history_scanned = (
+            isinstance(secrets_scan, Mapping) and secrets_scan.get("history_scanned") is True
+        )
 
     return RepoFacts(
         files=files,
@@ -495,12 +518,25 @@ def _extract_repo_facts(
         ecosystems=ecosystems,
         frameworks=frameworks,
         manifests=tuple(manifests_list),
-        entrypoints=tuple(entrypoints),
-        ci_deploy_targets=tuple(deploy_targets),
+        entrypoints=_extract_entrypoints(inv_map),
+        ci_deploy_targets=_extract_deploy_targets(inv_map),
         linked_assets=linked_assets,
         external_references=external_refs,
         history_scanned=history_scanned,
     )
+
+
+def _snapshot_or_details_size(snapshot: Mapping[str, Any]) -> tuple[int | None, int | None]:
+    files = snapshot.get("files")
+    if isinstance(files, int) and not isinstance(files, bool):
+        total_bytes = snapshot.get("total_bytes")
+        valid_bytes = (
+            total_bytes
+            if isinstance(total_bytes, int) and not isinstance(total_bytes, bool)
+            else None
+        )
+        return files, valid_bytes
+    return None, None
 
 
 def _repo_size_stats(details: Mapping[str, Any]) -> tuple[int | None, int | None]:

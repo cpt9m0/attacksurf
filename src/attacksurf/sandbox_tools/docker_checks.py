@@ -603,6 +603,39 @@ def _append_expose_ports(target: list[str], args: str, vars_map: dict[str, str])
             target.append(port)
 
 
+@dataclass
+class _StageInventory:
+    exposed_ports: list[str]
+    entrypoint_cmd: str | None = None
+    default_cmd: str | None = None
+
+
+def _start_stage_inventory(
+    args: str, stages_by_alias: dict[str, _StageInventory]
+) -> _StageInventory:
+    tokens = _strip_leading_flags(_tokenize(args))
+    if not tokens:
+        return _StageInventory(exposed_ports=[])
+    raw_image = tokens[0].lower()
+    alias = (
+        tokens[2].lower()
+        if len(tokens) >= _MIN_FROM_ALIAS_TOKENS and tokens[1].upper() == "AS"
+        else None
+    )
+    parent = stages_by_alias.get(raw_image)
+    if parent is not None:
+        stage = _StageInventory(
+            exposed_ports=list(parent.exposed_ports),
+            entrypoint_cmd=parent.entrypoint_cmd,
+            default_cmd=parent.default_cmd,
+        )
+    else:
+        stage = _StageInventory(exposed_ports=[])
+    if alias:
+        stages_by_alias[alias] = stage
+    return stage
+
+
 def extract_dockerfile_inventory(rel_path: str, text: str) -> dict[str, Any] | None:
     """Extract bounded final-stage `EXPOSE` ports and `ENTRYPOINT`/`CMD` executable only."""
     instructions = _parse_instructions(text)
@@ -611,34 +644,32 @@ def extract_dockerfile_inventory(rel_path: str, text: str) -> dict[str, Any] | N
 
     global_args: dict[str, str] = {}
     stage_vars: dict[str, str] = {}
-    has_stage = False
-    exposed_ports: list[str] = []
-    entrypoint_cmd: str | None = None
-    default_cmd: str | None = None
+    stages_by_alias: dict[str, _StageInventory] = {}
+    current: _StageInventory | None = None
 
     for keyword, args, _ in instructions:
         if keyword in {"ARG", "ENV"}:
-            target = global_args if (not has_stage and keyword == "ARG") else stage_vars
+            target = global_args if (current is None and keyword == "ARG") else stage_vars
             target.update(_parse_env_or_arg(keyword, args))
         elif keyword == "FROM":
-            has_stage = True
             stage_vars = {}
-            exposed_ports = []
-            entrypoint_cmd = None
-            default_cmd = None
-        elif has_stage and keyword == "EXPOSE":
-            _append_expose_ports(exposed_ports, args, {**global_args, **stage_vars})
-        elif has_stage and keyword == "ENTRYPOINT":
-            entrypoint_cmd = _extract_command_executable(args)
-        elif has_stage and keyword == "CMD":
-            default_cmd = _extract_command_executable(args)
+            current = _start_stage_inventory(args, stages_by_alias)
+        elif current is not None and keyword == "EXPOSE":
+            _append_expose_ports(current.exposed_ports, args, {**global_args, **stage_vars})
+        elif current is not None and keyword == "ENTRYPOINT":
+            current.entrypoint_cmd = _extract_command_executable(args)
+            current.default_cmd = None
+        elif current is not None and keyword == "CMD":
+            current.default_cmd = _extract_command_executable(args)
 
-    command = entrypoint_cmd or default_cmd
-    if not exposed_ports and command is None:
+    if current is None:
+        return None
+    command = current.entrypoint_cmd or current.default_cmd
+    if not current.exposed_ports and command is None:
         return None
     result: dict[str, Any] = {
         "path": _truncate(rel_path, MAX_INVENTORY_PATH_CHARS),
-        "exposed_ports": exposed_ports,
+        "exposed_ports": current.exposed_ports,
     }
     if command is not None:
         result["command"] = command
