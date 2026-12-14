@@ -60,6 +60,7 @@ def write_lock(tmp_path: Path, content: str) -> Path:
 def test_catalog_contains_all_production_analyzers_with_bounded_wall_times() -> None:
     assert [spec.name for spec in CATALOG] == [
         "binary-native",
+        "binary-secrets",
         "gitleaks",
         "osv-scanner",
         "trivy",
@@ -75,7 +76,19 @@ def test_catalog_contains_all_production_analyzers_with_bounded_wall_times() -> 
     assert native.wall_time_seconds == 120
     assert native.limits == SandboxLimits()
 
-    gitleaks = CATALOG[1]
+    binary_secrets = CATALOG[1]
+    assert binary_secrets.image_key == "gitleaks"
+    assert binary_secrets.command == (
+        "/usr/local/bin/python",
+        "-I",
+        "-m",
+        "attacksurf.sandbox_tools.binary_secrets",
+        "/input/artifact",
+    )
+    assert binary_secrets.wall_time_seconds == 180
+    assert binary_secrets.limits == SandboxLimits()
+
+    gitleaks = CATALOG[2]
     assert gitleaks.command == (
         "/usr/local/bin/python",
         "-I",
@@ -86,7 +99,7 @@ def test_catalog_contains_all_production_analyzers_with_bounded_wall_times() -> 
     assert gitleaks.wall_time_seconds == 180
     assert gitleaks.limits == SandboxLimits()
 
-    osv = CATALOG[2]
+    osv = CATALOG[3]
     assert osv.command == (
         "/usr/local/bin/python",
         "-I",
@@ -97,7 +110,7 @@ def test_catalog_contains_all_production_analyzers_with_bounded_wall_times() -> 
     assert osv.wall_time_seconds == 180
     assert osv.limits == SandboxLimits()
 
-    trivy = CATALOG[3]
+    trivy = CATALOG[4]
     assert trivy.command == (
         "/usr/local/bin/python",
         "-I",
@@ -108,7 +121,7 @@ def test_catalog_contains_all_production_analyzers_with_bounded_wall_times() -> 
     assert trivy.wall_time_seconds == 180
     assert trivy.limits == SandboxLimits()
 
-    opengrep = CATALOG[4]
+    opengrep = CATALOG[5]
     assert opengrep.command == (
         "/usr/local/bin/python",
         "-I",
@@ -129,8 +142,9 @@ def test_every_catalog_wall_time_plus_grace_fits_scanner_ceiling() -> None:
 def test_the_committed_images_lock_resolves_every_production_analyzer() -> None:
     path = ROOT / "sandbox-images.lock"
     pins = json.loads(path.read_text())
-    assert set(pins) == {spec.name for spec in CATALOG}
-    assert {name: analyzer.image for name, analyzer in load_catalog(path).items()} == pins
+    assert set(pins) == {spec.image_key or spec.name for spec in CATALOG}
+    expected = {spec.name: pins[spec.image_key or spec.name] for spec in CATALOG}
+    assert {name: analyzer.image for name, analyzer in load_catalog(path).items()} == expected
 
 
 def test_catalog_has_no_fixture_analyzer() -> None:
@@ -295,6 +309,11 @@ def test_limits_reject_invalid_values(field: str, delta: str) -> None:
 def test_spec_rejects_a_bad_name(name: str) -> None:
     with pytest.raises(ValueError, match="name"):
         AnalyzerSpec(name=name, command=("/analyze",))
+
+
+def test_spec_rejects_a_bad_image_key() -> None:
+    with pytest.raises(ValueError, match="image_key"):
+        AnalyzerSpec(name="echo", command=("/analyze",), image_key="../bad")
 
 
 @pytest.mark.parametrize("command", [(), ("",), ("/analyze", "")])

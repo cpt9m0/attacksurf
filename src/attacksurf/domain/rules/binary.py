@@ -220,6 +220,195 @@ KNOWN_VULNERABLE_COMPONENT = Rule(
     ),
 )
 
+SECRET_AWS_ACCESS_KEY = Rule(
+    id="binary.secrets.aws_access_key",
+    title="Hardcoded AWS access key in binary",
+    description=(
+        "An AWS access key or Bedrock API key pattern was detected in strings extracted from "
+        "the binary or mobile application bundle. Embedded credentials can be extracted by "
+        "anyone who can download or inspect the shipped artifact."
+    ),
+    default_severity=Severity.HIGH,
+    remediation=(
+        "Revoke and rotate the exposed AWS credential in IAM immediately, replace it with "
+        "short-lived brokered credentials from a backend API, and rebuild $target without "
+        "embedded static keys."
+    ),
+    references=(
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html",
+    ),
+)
+
+SECRET_GITHUB_TOKEN = Rule(
+    id="binary.secrets.github_token",
+    title="Hardcoded GitHub token in binary",
+    description=(
+        "A GitHub personal access, OAuth, app, or refresh token was detected in strings "
+        "extracted from the binary or mobile application bundle."
+    ),
+    default_severity=Severity.HIGH,
+    remediation=(
+        "Revoke the exposed GitHub token in GitHub settings immediately, replace it with "
+        "server-side authentication or short-lived OAuth flows, and remove it from $target."
+    ),
+    references=(
+        "https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens",
+    ),
+)
+
+SECRET_GITLAB_TOKEN = Rule(
+    id="binary.secrets.gitlab_token",
+    title="Hardcoded GitLab token in binary",
+    description=(
+        "A GitLab personal access, deploy, runner, or CI/CD token was detected in strings "
+        "extracted from the binary or mobile application bundle."
+    ),
+    default_severity=Severity.HIGH,
+    remediation=(
+        "Revoke and rotate the exposed GitLab token immediately, move privileged operations "
+        "to a backend service, and rebuild $target without embedded tokens."
+    ),
+    references=("https://docs.gitlab.com/ee/security/tokens/",),
+)
+
+SECRET_PRIVATE_KEY = Rule(
+    id="binary.secrets.private_key",
+    title="Private cryptographic key embedded in binary",
+    description=(
+        "A PEM-encoded private key block was detected in strings extracted from the binary or "
+        "mobile application bundle. Exposure compromises TLS, SSH, or signing trust for systems "
+        "relying on the key."
+    ),
+    default_severity=Severity.HIGH,
+    remediation=(
+        "Revoke any certificates or authorized keys paired with this key, generate a new key "
+        "pair kept exclusively on protected servers, and remove the private key from $target."
+    ),
+    references=("https://cwe.mitre.org/data/definitions/321.html",),
+)
+
+SECRET_SLACK_WEBHOOK = Rule(
+    id="binary.secrets.slack_webhook",
+    title="Hardcoded Slack incoming webhook URL in binary",
+    description=(
+        "A Slack incoming webhook URL was detected in strings extracted from the binary or "
+        "mobile application bundle. Anyone holding the URL can post arbitrary messages into the "
+        "target channel."
+    ),
+    default_severity=Severity.HIGH,
+    remediation=(
+        "Regenerate or revoke the Slack webhook in workspace app settings, route notifications "
+        "through a backend service, and remove the webhook URL from $target."
+    ),
+    references=("https://api.slack.com/messaging/webhooks",),
+)
+
+SECRET_SLACK_TOKEN = Rule(
+    id="binary.secrets.slack_token",
+    title="Hardcoded Slack API token in binary",
+    description=(
+        "A Slack bot, user, app, or configuration token was detected in strings extracted from "
+        "the binary or mobile application bundle."
+    ),
+    default_severity=Severity.HIGH,
+    remediation=(
+        "Revoke and rotate the Slack token in workspace app settings, move Slack API calls to "
+        "a backend service, and remove the token from $target."
+    ),
+    references=("https://api.slack.com/authentication/token-types",),
+)
+
+SECRET_STRIPE_KEY = Rule(
+    id="binary.secrets.stripe_key",
+    title="Hardcoded Stripe API key in binary",
+    description=(
+        "A Stripe API secret or restricted key was detected in strings extracted from the "
+        "binary or mobile application bundle."
+    ),
+    default_severity=Severity.HIGH,
+    remediation=(
+        "Roll the exposed key in the Stripe Dashboard immediately, perform privileged Stripe "
+        "operations on a backend server, and remove the key from $target."
+    ),
+    references=("https://docs.stripe.com/keys",),
+)
+
+SECRET_GOOGLE_API_KEY = Rule(
+    id="binary.secrets.google_api_key",
+    title="Hardcoded Google API key in binary",
+    description=(
+        "A Google Cloud / Maps / Firebase API key pattern was detected in strings extracted "
+        "from the binary or mobile application bundle."
+    ),
+    default_severity=Severity.HIGH,
+    remediation=(
+        "If the key grants privileged access, regenerate it in Google Cloud Console and move "
+        "it to a backend; for intentionally public client keys, restrict allowed APIs, bundle "
+        "IDs, or package signatures in $target."
+    ),
+    references=("https://cloud.google.com/docs/authentication/api-keys",),
+)
+
+SECRET_GENERIC_API_KEY = Rule(
+    id="binary.secrets.generic_api_key",
+    title="Potential hardcoded API key or secret in binary",
+    description=(
+        "A high-entropy assignment matching a generic API key, token, or password pattern was "
+        "detected in strings extracted from the binary or mobile application bundle."
+    ),
+    default_severity=Severity.MEDIUM,
+    remediation=(
+        "Verify whether the value is a real credential. If it is live, rotate it, obtain "
+        "short-lived tokens dynamically at runtime, and remove it from $target."
+    ),
+    references=("https://cwe.mitre.org/data/definitions/798.html",),
+)
+
+SECRET_OTHER = Rule(
+    id="binary.secrets.other",
+    title="Hardcoded credential or secret in binary",
+    description=(
+        "A secret matching detector rule $gitleaks_rule was detected in strings extracted from "
+        "the binary or mobile application bundle."
+    ),
+    default_severity=Severity.MEDIUM,
+    remediation=(
+        "Review the match for rule $gitleaks_rule on $target. If it is an active credential, "
+        "rotate it immediately and stop embedding it in distributed binaries."
+    ),
+    references=("https://cwe.mitre.org/data/definitions/798.html",),
+)
+
+INTERNAL_HOST = Rule(
+    id="binary.references.internal_host",
+    title="Internal endpoint embedded in binary",
+    description=(
+        "Strings or configuration files inside the binary contain private IP addresses or "
+        "internal hostnames."
+    ),
+    default_severity=Severity.INFO,
+    remediation=(
+        "Review whether internal hostnames or private addresses in $target leak internal "
+        "infrastructure topology or indicate staging endpoints shipped in a release build."
+    ),
+    references=(),
+)
+
+CLEARTEXT_ENDPOINT = Rule(
+    id="binary.network.cleartext_endpoint",
+    title="Cleartext HTTP endpoint embedded in binary",
+    description=(
+        "Strings or configuration files inside the binary reference unencrypted http:// "
+        "endpoints, exposing traffic to interception or tampering if used on untrusted networks."
+    ),
+    default_severity=Severity.INFO,
+    remediation=(
+        "Verify whether $target uses these endpoints at runtime and migrate non-local "
+        "connections to HTTPS with certificate validation."
+    ),
+    references=("https://cwe.mitre.org/data/definitions/319.html",),
+)
+
 BINARY_RULES: tuple[Rule, ...] = (
     NO_PIE,
     NO_NX,
@@ -235,4 +424,16 @@ BINARY_RULES: tuple[Rule, ...] = (
     NO_HARDENED_RUNTIME,
     GET_TASK_ALLOW,
     KNOWN_VULNERABLE_COMPONENT,
+    SECRET_AWS_ACCESS_KEY,
+    SECRET_GITHUB_TOKEN,
+    SECRET_GITLAB_TOKEN,
+    SECRET_PRIVATE_KEY,
+    SECRET_SLACK_WEBHOOK,
+    SECRET_SLACK_TOKEN,
+    SECRET_STRIPE_KEY,
+    SECRET_GOOGLE_API_KEY,
+    SECRET_GENERIC_API_KEY,
+    SECRET_OTHER,
+    INTERNAL_HOST,
+    CLEARTEXT_ENDPOINT,
 )

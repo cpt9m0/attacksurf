@@ -22,6 +22,18 @@ EXPECTED_IDS = frozenset(
         "binary.hardening.no_hardened_runtime",
         "binary.hardening.get_task_allow",
         "binary.components.known_vulnerable",
+        "binary.secrets.aws_access_key",
+        "binary.secrets.github_token",
+        "binary.secrets.gitlab_token",
+        "binary.secrets.private_key",
+        "binary.secrets.slack_webhook",
+        "binary.secrets.slack_token",
+        "binary.secrets.stripe_key",
+        "binary.secrets.google_api_key",
+        "binary.secrets.generic_api_key",
+        "binary.secrets.other",
+        "binary.references.internal_host",
+        "binary.network.cleartext_endpoint",
     }
 )
 
@@ -31,8 +43,14 @@ def test_binary_rules_are_registered_in_catalog() -> None:
     for rule_id in EXPECTED_IDS:
         assert is_valid_rule_id(rule_id)
         rule = get_rule(rule_id, RULES)
-        if rule_id == "binary.components.known_vulnerable":
+        if rule_id in {
+            "binary.components.known_vulnerable",
+            "binary.secrets.generic_api_key",
+            "binary.secrets.other",
+        }:
             assert rule.default_severity is Severity.MEDIUM
+        elif rule_id.startswith("binary.secrets."):
+            assert rule.default_severity is Severity.HIGH
         else:
             assert rule.default_severity in {Severity.LOW, Severity.INFO}
 

@@ -21,7 +21,7 @@ from attacksurf.domain.assets import AssetSource, AssetType
 from attacksurf.domain.scans import JobStatus, ScanNotQueued, ScanStatus
 from attacksurf.infra.db.models import Artifact, Asset, AuditLog, Job, Org, Scan
 from attacksurf.scanners.profiles import BINARY_STATIC_PROFILE, PROFILES, WORKER_PROFILES
-from attacksurf.services.binaries import BINARY_SCAN_TASK, BINARY_SCANNER, upload_binary
+from attacksurf.services.binaries import BINARY_SCAN_TASK, BINARY_SCANNERS, upload_binary
 from attacksurf.services.uploads import AssetUpload
 from tests.binary_fixtures import CORPUS, DETECTED
 from tests.fakes import FakeArtifactStore, FakeQueue
@@ -68,10 +68,9 @@ def test_upload_creates_binary_asset_artifact_and_queued_static_scan(db_session:
     asset = db_session.get_one(Asset, upload.asset_id)
     artifact = db_session.get_one(Artifact, upload.artifact_id)
     scan = db_session.get_one(Scan, upload.scan_id)
-    jobs_by_stage = {
-        row.stage: row
-        for row in db_session.scalars(select(Job).where(Job.scan_id == scan.id)).all()
-    }
+    scan_jobs = db_session.scalars(select(Job).where(Job.scan_id == scan.id)).all()
+    analysis_jobs = [row for row in scan_jobs if row.stage == "analysis"]
+    jobs_by_stage = {row.stage: row for row in scan_jobs if row.stage != "analysis"}
     assert (asset.type, asset.value, asset.source) == (
         AssetType.BINARY,
         f"sha256:{DIGEST}",
@@ -87,21 +86,17 @@ def test_upload_creates_binary_asset_artifact_and_queued_static_scan(db_session:
         ScanStatus.QUEUED,
     )
     assert scan.stats == {"revision": DIGEST, "artifact_id": str(artifact.id)}
-    assert set(jobs_by_stage) == {"analysis", "diff", "finalize", "failure"}
-    analysis = jobs_by_stage["analysis"]
-    assert (analysis.stage, analysis.scanner, analysis.status, analysis.asset_id) == (
-        "analysis",
-        BINARY_SCANNER,
-        JobStatus.QUEUED,
-        asset.id,
-    )
+    assert set(jobs_by_stage) == {"diff", "finalize", "failure"}
+    assert [(j.stage, j.scanner, j.status, j.asset_id) for j in analysis_jobs] == [
+        ("analysis", scanner_name, JobStatus.QUEUED, asset.id) for scanner_name in BINARY_SCANNERS
+    ]
     # Sent only after everything was committed: a worker must find the rows.
     assert len(queue.workflows) == 1
     header, tail, error, committed = queue.workflows[0]
     assert committed is True
     assert header == ()
     assert [(t.task_name, t.org_id, t.job_id) for t in tail] == [
-        (BINARY_SCAN_TASK, org_id, jobs_by_stage["analysis"].id),
+        *[(BINARY_SCAN_TASK, org_id, j.id) for j in analysis_jobs],
         ("passive.diff", org_id, jobs_by_stage["diff"].id),
         ("passive.finalize", org_id, jobs_by_stage["finalize"].id),
     ]
@@ -115,7 +110,7 @@ def test_upload_creates_binary_asset_artifact_and_queued_static_scan(db_session:
 def test_binary_static_profile_is_worker_only_and_selects_binary_native() -> None:
     assert BINARY_STATIC_PROFILE == "binary_static"
     assert BINARY_STATIC_PROFILE not in PROFILES
-    assert WORKER_PROFILES[BINARY_STATIC_PROFILE].checks == (BINARY_SCANNER,)
+    assert WORKER_PROFILES[BINARY_STATIC_PROFILE].checks == BINARY_SCANNERS
     assert BINARY_SCAN_TASK == "analysis.binary_static"
 
 

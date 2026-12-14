@@ -13,7 +13,7 @@ in this catalog (`src/attacksurf/domain/rules/`).
 | `dns_passive` | UI, API, CLI | `dns.discovery.ct` | `dns.resolve`, `dns.email`, `dns.takeover`, `dns.takeover.http`, `dns.dnssec`, `dns.ns`, `dns.mx`, `dns.caa`, `dns.whois`, `dns.axfr` | `1000` assets / root |
 | `web_active` | UI, API, CLI | `web.probe` | `web.components`, `web.tls`, `web.headers`, `web.cors`, `web.exposures`, `web.wordpress` | `1000` assets / root |
 | `dns_scheduled` | Scheduled rescans only (internal) | — | `dns.resolve`, `dns.email`, `dns.dnssec` | `1000` assets / root |
-| `binary_static` | Binary upload (`POST /assets/upload-binary`, internal) | — | `binary.native` | — |
+| `binary_static` | Binary upload (`POST /assets/upload-binary`, internal) | — | `binary.native`, `binary.secrets` | — |
 | `code` | Codebase upload (`POST /assets/upload`, internal) | — | `code.secrets`, `code.config`, `code.deps`, `code.sast` | — |
 
 > [!NOTE]
@@ -51,6 +51,7 @@ job status when active scans are disabled or the target is unverified.
 | `web.exposures` | `url` | **Yes** (`TARGET`) | 120 s | `TARGET` HTTP (`GET`/`HEAD` on fixed `http_paths` allowlist + 1 soft-404 baseline, `follow_redirects=False`, allowed web ports), 40 DNS lookups | Calibrates a random soft-404 baseline and probes a fixed set of 33 sensitive/admin/API/security.txt paths with strict content validators (`HEAD`-only on backups & `/actuator/heapdump`, key names only on `.env*`, credential redaction on `.git/config`). |
 | `web.wordpress` | `url` | **Yes** (`TARGET`) | 60 s | `TARGET` HTTP (`GET` on fixed 6-path WP allowlist + 1 soft-404 baseline, `follow_redirects=False`, allowed web ports), 16 DNS lookups | Runs only when `web.probe` detects WordPress: matches core (`/feed/` / generator) and passive `?ver=` plugins/themes against local NVD intel, and checks XML-RPC, REST user enumeration (count only), `/wp-content/debug.log` (structural metadata only), and `/wp-content/uploads/` indexing. |
 | `binary.native` | `binary` | No | 180 s | Networkless sandbox analyzer `binary-native` (120 s wall time, no HTTP/DNS/TLS/RDAP grants) | Runs LIEF and signature extraction statically inside the isolated sandbox to extract ELF, PE, and Mach-O (incl. universal/fat) metadata, linked libraries, exploit mitigations (PIE, NX/DEP, RELRO, stack canary, FORTIFY_SOURCE, RPATH/RUNPATH, ASLR/HIGHENTROPYVA, CFG, signatures, Hardened Runtime, `get-task-allow`), and third-party components (`embedded_string`/`soname`/`import`) matched against local #74 CVE/KEV/EPSS intel. |
+| `binary.secrets` | `binary` | No | 240 s | Networkless sandbox analyzer `binary-secrets` (runs in `gitleaks` image, 180 s wall time, no HTTP/DNS/TLS/RDAP grants) | Extracts bounded ASCII/UTF-16LE strings per section (ELF, PE, Mach-O) and mobile resources (`classes*.dex`, `strings.xml`, `resources.arsc`, IPA `.plist`/`.json`) inside the isolated sandbox, runs `gitleaks dir` with ADR 0035 redaction and per-org HMAC-SHA256 keying (`binary.secrets.*`), emits `binary.references.internal_host` and `binary.network.cleartext_endpoint` findings, and feeds verified-root endpoints into `RelationKind.REFERENCES`. |
 | `code.secrets` | `repo` | No | 240 s | Networkless sandbox analyzer `gitleaks` (180 s wall time, no HTTP/DNS/TLS/RDAP grants) | Safely unpacks an uploaded archive inside the isolated sandbox, runs `gitleaks dir` with the image's fixed config and empty ignore file, drops raw secrets in the sandbox, keys SHA-256 digests with per-org HMAC, and groups redacted previews/locations into deduped findings. Matches named in the repository’s `.gitleaksignore` remain visible with a reason; `secrets_scan` reports their count. |
 | `code.config` | `repo` | No | 240 s | Networkless sandbox analyzer `trivy` (180 s wall time, no HTTP/DNS/TLS/RDAP grants) | Safely unpacks an uploaded archive inside the isolated sandbox, skips vendored files, runs pure-Python GitHub Actions (`code.ci.*`) and Dockerfile (`code.docker.*`) checks plus offline pinned `trivy config` for Terraform and Kubernetes (`code.iac.*`), ignores repository `.trivyignore`, redacts `ENV`/`ARG` secrets (never emitting raw values), and rejects both capped results (`too_many_findings`) and non-vendored skips of Dockerfile/workflow/IaC candidates (`incomplete_coverage`) so finding lifecycle cannot treat a partial tree as full coverage. |
 | `code.deps` | `repo` | No | 240 s | Networkless sandbox analyzer `osv-scanner` (180 s wall time, read-only `/data/osv` volume, local `VulnIntelLookup`) | Safely unpacks an uploaded archive inside the isolated sandbox, runs `osv-scanner` offline against the daily OSV snapshot (failing closed if missing or older than 7 days) across PyPI, npm, Go, Maven, Cargo (`crates.io`), RubyGems, Packagist, and NuGet, enriches CVE aliases with CISA KEV and FIRST EPSS from `vuln_cves`, marks manifest-only matches `low` confidence, and emits one `code.deps.vulnerable` finding per `(ecosystem, package, version)`. |
@@ -187,6 +188,33 @@ job status when active scans are disabled or the target is unverified.
 | `binary.hardening.no_hardened_runtime` | `low` | Mach-O binary does not enable Hardened Runtime | [Apple Hardened Runtime](https://developer.apple.com/documentation/security/hardened-runtime) |
 | `binary.hardening.get_task_allow` | `low` | Mach-O binary enables `get-task-allow` entitlement | [Apple get-task-allow](https://developer.apple.com/documentation/bundleresources/entitlements/com_apple_security_get-task-allow) |
 | `binary.components.known_vulnerable` | `medium` | Native binary embeds or links a component with known vulnerabilities | [NVD](https://nvd.nist.gov/), [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog), [FIRST EPSS](https://www.first.org/epss/) |
+
+### Binary Secrets & Endpoints (`binary.secrets`)
+
+| Rule ID | Default severity | Title | References |
+|---|---|---|---|
+| `binary.secrets.aws_access_key` | `high` | Hardcoded AWS access key in binary | [AWS IAM Credentials](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html) |
+| `binary.secrets.github_token` | `high` | Hardcoded GitHub token in binary | [GitHub PATs](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) |
+| `binary.secrets.gitlab_token` | `high` | Hardcoded GitLab token in binary | [GitLab Tokens](https://docs.gitlab.com/ee/security/tokens/) |
+| `binary.secrets.private_key` | `high` | Private cryptographic key embedded in binary | [CWE-321](https://cwe.mitre.org/data/definitions/321.html) |
+| `binary.secrets.slack_webhook` | `high` | Hardcoded Slack incoming webhook URL in binary | [Slack Webhooks](https://api.slack.com/messaging/webhooks) |
+| `binary.secrets.slack_token` | `high` | Hardcoded Slack API token in binary | [Slack Token Types](https://api.slack.com/authentication/token-types) |
+| `binary.secrets.stripe_key` | `high` | Hardcoded Stripe API key in binary | [Stripe Keys](https://docs.stripe.com/keys) |
+| `binary.secrets.google_api_key` | `high` | Hardcoded Google API key in binary | [GCP API Keys](https://cloud.google.com/docs/authentication/api-keys) |
+| `binary.secrets.generic_api_key` | `medium` | Potential hardcoded API key or secret in binary | [CWE-798](https://cwe.mitre.org/data/definitions/798.html) |
+| `binary.secrets.other` | `medium` | Hardcoded credential or secret in binary | [CWE-798](https://cwe.mitre.org/data/definitions/798.html) |
+| `binary.references.internal_host` | `info` | Internal endpoint embedded in binary | — |
+| `binary.network.cleartext_endpoint` | `info` | Cleartext HTTP endpoint embedded in binary | [CWE-319](https://cwe.mitre.org/data/definitions/319.html) |
+
+The `binary.secrets` sandbox extracts bounded ASCII and UTF-16LE strings per section from ELF, PE,
+and Mach-O (thin and fat) binaries, `classes*.dex`, `res/values*/strings.xml`, and `resources.arsc`
+from APKs, and `Payload/*.app/**/*.plist` (XML and binary) and `*.json` from IPAs (capped at 128
+sections, 16 MiB read / 2 MiB text per section, and 64 MiB read / 8 MiB text total). It runs
+`gitleaks` with the same rule set and ADR 0035 redaction/HMAC keying as `code.secrets`, extracts
+up to 100 static endpoint references (filtering XML namespace hosts, RFC 2606 example domains, and
+bare native filenames/reverse-DNS identifiers), links verified-root endpoints via
+`RelationKind.REFERENCES`, and flags up to 20 internal hosts and 20 non-loopback `http://`
+cleartext endpoints.
 
 ### Code Analysis (`code.secrets`)
 

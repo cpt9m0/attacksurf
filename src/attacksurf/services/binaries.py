@@ -30,12 +30,13 @@ from attacksurf.services.uploads import (
 
 BINARY_SCAN_TASK = "analysis.binary_static"
 BINARY_SCANNER = "binary.native"
+BINARY_SCANNERS = ("binary.native", "binary.secrets")
 _BINARY_SCAN = AnalysisRequest(
     ArtifactKind.BINARY,
     BINARY_STATIC_PROFILE,
     BINARY_SCAN_TASK,
     "binary.uploaded",
-    scanner=BINARY_SCANNER,
+    scanners=BINARY_SCANNERS,
     pipeline=True,
 )
 _CHUNK = 1024 * 1024

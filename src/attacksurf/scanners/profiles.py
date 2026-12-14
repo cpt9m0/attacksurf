@@ -55,7 +55,7 @@ WORKER_PROFILES = PROFILES | {
     ),
     BINARY_STATIC_PROFILE: ScanProfile(
         name=BINARY_STATIC_PROFILE,
-        checks=("binary.native",),
+        checks=("binary.native", "binary.secrets"),
     ),
     CODE_PROFILE: ScanProfile(
         name=CODE_PROFILE,
