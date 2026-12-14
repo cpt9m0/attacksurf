@@ -7,8 +7,8 @@
 ## Status
 
 Embedded secrets and endpoint extraction for binaries (#103, ADR 0043) is implemented on
-`103-binary-secrets-endpoints` (cut from updated `main` at PR #252). The `binary.secrets` scanner
-runs inside the `gitleaks` sandbox image via `AnalyzerSpec.image_key="gitleaks"`, extracts bounded
+`103-binary-secrets-endpoints` with draft PR #253 open. The `binary.secrets` scanner runs inside
+the `gitleaks` sandbox image via `AnalyzerSpec.image_key="gitleaks"`, extracts bounded
 ASCII/UTF-16LE strings per section (ELF, PE, Mach-O thin/fat), APK (`classes*.dex`,
 `res/values*/strings.xml`, `resources.arsc`), and IPA (`Payload/*.app/**/*.plist` and `*.json`),
 redacts secrets with ADR 0035 previews and per-org HMAC-SHA256 keying (`binary.secrets.*`),
@@ -33,20 +33,18 @@ links verified-root endpoints into the asset graph (`RelationKind.REFERENCES`), 
   `test_binary_secrets_integration.py`, `tests/integration/sandbox/test_binary_secrets.py`),
   updated existing binary/catalog/profile tests, and wrote ADR 0043, `docs/scanners.md`, and
   `CHANGELOG.md`.
+- Opened PR #253 and refreshed `sandbox-images.lock` with the multi-arch digests from CI's
+  `analyzer-lock` run on commit `1641806`.
 
 ## Next step
 
-Open a PR for `103-binary-secrets-endpoints`, refresh `sandbox-images.lock` with the updated
-`sandbox_tools/` digests from CI's `analyzer-lock` job (local Docker Desktop uses BuildKit v0.26.2
-rather than CI's pinned `moby/buildkit:v0.35.0`), wait for CI checks (including `sandbox (runsc)`),
-and merge; next epic #68 issue is #104 (done) -> #105 (Android APK analysis) / #107 (iOS IPA
-analysis).
+Wait for CI (including `analyzer-lock`) on PR #253, mark PR #253 ready for review, and merge;
+next epic #68 issue is #105 (Android APK analysis) / #107 (iOS IPA analysis).
 
 ## Notes for the next agent
 
-- `sandbox-images.lock` was intentionally left at `main`'s digests because local `docker buildx`
-  runs BuildKit v0.26.2 instead of CI's pinned `moby/buildkit:v0.35.0`. Grab the candidate lock
-  from CI's `analyzer-lock` diff once pushed.
+- `sandbox-images.lock` has been refreshed with the `moby/buildkit:v0.35.0` digests from CI's
+  `analyzer-lock` run on commit `1641806`.
 - On macOS, run `TMPDIR=/tmp` when executing `tests/unit/sandbox_proxy/test_server.py` so the
   temporary Unix domain socket path stays under the 104-byte `AF_UNIX` limit.
 - Use `SCALE_BUDGET_SECONDS=180` and a disposable `*_test` PostgreSQL database for the full test
