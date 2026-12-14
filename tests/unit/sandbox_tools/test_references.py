@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from attacksurf.sandbox_tools import references
-from attacksurf.sandbox_tools.references import extract_references
+from attacksurf.sandbox_tools.references import extract_binary_references, extract_references
 
 
 def test_extract_references_normalizes_hosts_ips_origins_and_cloud_names(tmp_path: Path) -> None:
@@ -84,3 +84,57 @@ def test_extract_references_does_not_export_detected_secret(tmp_path: Path) -> N
     )
     refs = extract_references(tmp_path, ["main.py"], secrets=("secret-marker",))
     assert [ref.host for ref in refs] == ["good.acme.com"]
+
+
+def test_extract_binary_references_filters_noise_namespaces_and_prioritizes_config(
+    tmp_path: Path,
+) -> None:
+    native_src = tmp_path / "native.txt"
+    native_src.write_text(
+        "\n".join(
+            [
+                "libc.so",
+                "kernel32.dll",
+                "com.android.vending.billing",
+                "https://schemas.android.com/apk/res/android",
+                "http://www.w3.org/2001/XMLSchema",
+                "https://example.com/ignored",
+                "https://secret-token.acme.com/v1",
+                "https://api.acme.com/v2",
+                "http://legacy.acme.com:8080/health",
+                "10.20.30.40",
+                ".".join(["0"] * 4),
+                "255.255.255.255",
+                "random.c",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    cfg_src = tmp_path / "config.txt"
+    cfg_src.write_text(
+        'API_HOST = "cfg.internal"\nBASE = "https://cfg.acme.com/app"\n', encoding="utf-8"
+    )
+
+    refs = extract_binary_references(
+        [(native_src, False), (cfg_src, True)], secrets=("secret-token",)
+    )
+    assert {(r.host, r.scheme, r.port, r.in_config) for r in refs} == {
+        ("cfg.internal", None, None, True),
+        ("cfg.acme.com", "https", None, True),
+        ("api.acme.com", "https", None, False),
+        ("legacy.acme.com", "http", 8080, False),
+        ("10.20.30.40", None, None, False),
+    }
+
+
+def test_extract_binary_references_caps_and_prefers_config(tmp_path: Path) -> None:
+    native_src = tmp_path / "native.txt"
+    native_src.write_text(
+        "\n".join(f"https://n-{i}.acme.com/api" for i in range(150)), encoding="utf-8"
+    )
+    cfg_src = tmp_path / "config.txt"
+    cfg_src.write_text('host = "priority.internal"', encoding="utf-8")
+
+    refs = extract_binary_references([(native_src, False), (cfg_src, True)])
+    assert len(refs) == 100
+    assert any(r.host == "priority.internal" and r.in_config for r in refs)

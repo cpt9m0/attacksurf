@@ -61,10 +61,13 @@ class AnalyzerSpec:
     command: tuple[str, ...]
     limits: SandboxLimits = SandboxLimits()
     wall_time_seconds: int | None = None
+    image_key: str | None = None
 
     def __post_init__(self) -> None:
         if not ANALYZER_NAME.fullmatch(self.name):
             raise ValueError("analyzer name is not allowed")
+        if self.image_key is not None and not ANALYZER_NAME.fullmatch(self.image_key):
+            raise ValueError("analyzer image_key is not allowed")
         command = self.command
         if not command or not all(isinstance(item, str) and item for item in command):
             raise ValueError("analyzer command must be a non-empty list of non-empty strings")
@@ -89,6 +92,18 @@ CATALOG: tuple[AnalyzerSpec, ...] = (
         name="binary-native",
         command=("/usr/local/bin/python", "/opt/binary-native/analyze.py", "/input/artifact"),
         wall_time_seconds=120,
+    ),
+    AnalyzerSpec(
+        name="binary-secrets",
+        image_key="gitleaks",
+        command=(
+            "/usr/local/bin/python",
+            "-I",
+            "-m",
+            "attacksurf.sandbox_tools.binary_secrets",
+            "/input/artifact",
+        ),
+        wall_time_seconds=180,
     ),
     AnalyzerSpec(
         name="gitleaks",
@@ -173,7 +188,9 @@ def load_catalog(
         raise ValueError("duplicate analyzer names in the catalog")
     digests = _read_lock(lock_path)
     return {
-        name: Analyzer(spec, digests[name]) for name, spec in by_name.items() if name in digests
+        name: Analyzer(spec, digests[spec.image_key or name])
+        for name, spec in by_name.items()
+        if (spec.image_key or name) in digests
     }
 
 

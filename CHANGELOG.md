@@ -6,6 +6,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
 ## [Unreleased]
 
 ### Added
+- Embedded secrets and endpoint extraction for uploaded binaries and mobile packages (`#103`,
+  ADR 0043): added stdlib-only bounded string extraction (`sandbox_tools/binary_strings.py`) for
+  ELF/PE/Mach-O sections (ASCII + UTF-16LE), APK (`classes*.dex`, `res/values*/strings.xml`,
+  `resources.arsc`), and IPA (`Payload/*.app/**/*.plist` and `*.json`), sandbox wrapper
+  `sandbox_tools/binary_secrets.py` (reusing the `gitleaks` image via `AnalyzerSpec.image_key`),
+  shared `scanners/secrets_rules.py` rule mapping, `binary.secrets` scanner plugin with 12 new
+  catalog rules (`binary.secrets.*`, `binary.references.internal_host`,
+  `binary.network.cleartext_endpoint`), `BINARY_STATIC_PROFILE` / `BINARY_SCANNERS` pipeline
+  wiring, and verified-root `RelationKind.REFERENCES` asset graph linking.
 - AI risk summary per repository scan (`#100`, ADR 0042): extended `trivy` (`config` v2) and
   `osv-scanner` (`deps` v2) sandbox analyzers with bounded repository inventory extraction
   (languages by extension, manifest paths, frameworks, Dockerfile exposed ports/executable-only

@@ -2,45 +2,52 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-12 · **Branch:** `100-repo-risk-summary` · **Issue:** #100
+**Updated:** 2026-12-14 · **Branch:** `103-binary-secrets-endpoints` · **Issue:** #103
 
 ## Status
 
-AI risk summary per repository scan (#100, ADR 0042) is implemented on `100-repo-risk-summary`,
-extending `trivy` (`config` v2) and `osv-scanner` (`deps` v2) with bounded repository inventory,
-adding `RepoSummary` / `StoredRepoSummary` (`kind: "repo"`), prompt `repo_summary/v1`, redacted
-`RepoSummaryInput` with real finding ID and secret-only rotation validation, `ai.summarize`
-support for `AssetType.REPO`, the AI risk summary card on `/repositories/<id>` and `/scans/<id>`,
-and `ai_summary` on `GET /api/v1/repositories/<id>`.
+Embedded secrets and endpoint extraction for binaries (#103, ADR 0043) is implemented on
+`103-binary-secrets-endpoints` (cut from updated `main` at PR #252). The `binary.secrets` scanner
+runs inside the `gitleaks` sandbox image via `AnalyzerSpec.image_key="gitleaks"`, extracts bounded
+ASCII/UTF-16LE strings per section (ELF, PE, Mach-O thin/fat), APK (`classes*.dex`,
+`res/values*/strings.xml`, `resources.arsc`), and IPA (`Payload/*.app/**/*.plist` and `*.json`),
+redacts secrets with ADR 0035 previews and per-org HMAC-SHA256 keying (`binary.secrets.*`),
+links verified-root endpoints into the asset graph (`RelationKind.REFERENCES`), and emits
+`binary.references.internal_host` and `binary.network.cleartext_endpoint` findings.
 
 ## Last task
 
-- Added `extract_dockerfile_inventory` (`docker_checks.py`), `extract_workflow_deploy_targets`
-  (`ci_checks.py`), contract v2 `inventory` in `sandbox_tools/config.py`, and contract v2
-  `frameworks` in `sandbox_tools/deps.py`, with v1/v2 backward-compatible parsers in
-  `config_output.py` and `deps_output.py`.
-- Added `RepoSummary`, `SecretRotationItem`, `StoredSecretRotation`, and `StoredRepoSummary` in
-  `ai/schemas.py`, `ai/prompts/repo_summary/v1.md` (pinned in `test_prompts.py`), and
-  `ai/repo_summary.py` (`build_repo_summary_messages`, `validate_repo_summary`).
-- Enabled `AssetType.REPO` in `services/summary.py`, updated `notifications._summary_headline`,
-  extended `services/summary_views.py`, updated `_scan_summary.html`, `repository_detail.html`,
-  `web/ui.py`, and `web/api/v1.py`, and wrote ADR 0042, `DESIGN.md`, `CHANGELOG.md`, and tests.
-
-- Addressed Codex review feedback on PR #252: preserved inherited `EXPOSE`/`ENTRYPOINT`/`CMD`
-  inventory across named Dockerfile `FROM <stage>` derivations in `docker_checks.py`, and
-  snapshotted scan-specific repository inventory onto `Scan.stats["repo_summary_inventory"]` in
-  `analysis_scans.py` / `scan_results.py` so `services/summary.py` reads each scan's own facts.
+- Added shared gitleaks rule mapping (`scanners/secrets_rules.py`), updated
+  `scanners/code/secrets_output.py`, and added 12 new rules (`binary.secrets.*`,
+  `binary.references.internal_host`, `binary.network.cleartext_endpoint`) in
+  `domain/rules/binary.py`.
+- Implemented stdlib-only `sandbox_tools/binary_strings.py`, `extract_binary_references` in
+  `sandbox_tools/references.py`, and `sandbox_tools/binary_secrets.py`.
+- Added `AnalyzerSpec.image_key` in `sandbox_launcher/catalog.py` and registered `binary-secrets`
+  (`image_key="gitleaks"`).
+- Added `scanners/binary/secrets_output.py` and `scanners/binary/secrets.py`, registered
+  `binary.secrets` in `app.py` and `workers/app.py`, and updated `BINARY_STATIC_PROFILE`
+  (`scanners/profiles.py`) and `BINARY_SCANNERS` (`services/binaries.py`).
+- Wrote unit, Postgres integration, and real-container sandbox tests (`test_binary_strings.py`,
+  `test_binary_secrets.py`, `test_references.py`, `test_secrets.py`,
+  `test_binary_secrets_integration.py`, `tests/integration/sandbox/test_binary_secrets.py`),
+  updated existing binary/catalog/profile tests, and wrote ADR 0043, `docs/scanners.md`, and
+  `CHANGELOG.md`.
 
 ## Next step
 
-Wait for CI (including `analyzer-lock`) and Codex re-review on PR #252, optionally run `make eval`
-against a configured LLM key in `.env`, mark PR #252 ready for review, and merge.
+Open a PR for `103-binary-secrets-endpoints`, refresh `sandbox-images.lock` with the updated
+`sandbox_tools/` digests from CI's `analyzer-lock` job (local Docker Desktop uses BuildKit v0.26.2
+rather than CI's pinned `moby/buildkit:v0.35.0`), wait for CI checks (including `sandbox (runsc)`),
+and merge; next epic #68 issue is #104 (done) -> #105 (Android APK analysis) / #107 (iOS IPA
+analysis).
 
 ## Notes for the next agent
 
-- `sandbox-images.lock` has been refreshed with the `moby/buildkit:v0.35.0` digests from CI's
-  `analyzer-lock` run on commit `5e011ee`.
-- `config_output.py` and `deps_output.py` accept both contract v1 and v2 payloads for zero-downtime
-  rollout.
+- `sandbox-images.lock` was intentionally left at `main`'s digests because local `docker buildx`
+  runs BuildKit v0.26.2 instead of CI's pinned `moby/buildkit:v0.35.0`. Grab the candidate lock
+  from CI's `analyzer-lock` diff once pushed.
+- On macOS, run `TMPDIR=/tmp` when executing `tests/unit/sandbox_proxy/test_server.py` so the
+  temporary Unix domain socket path stays under the 104-byte `AF_UNIX` limit.
 - Use `SCALE_BUDGET_SECONDS=180` and a disposable `*_test` PostgreSQL database for the full test
   suite.

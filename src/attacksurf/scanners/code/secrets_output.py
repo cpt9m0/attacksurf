@@ -1,7 +1,6 @@
 """Strict contract parser and normalizer for `sandbox_tools/secrets.py` output (ADR 0035, #217)."""
 
 import json
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
@@ -24,6 +23,14 @@ from attacksurf.domain.scanners import (
     ScanOutput,
 )
 from attacksurf.domain.secrets import SecretHasher, SecretHashError
+from attacksurf.scanners.secrets_rules import (
+    FALLBACK_RULE_TYPE,
+    GITLEAKS_RULE_TYPES,
+    PREVIEW_RE,
+    RULE_RE,
+    SHA256_RE,
+    map_gitleaks_rule_for,
+)
 
 MAX_ANALYZER_STDOUT_BYTES = 1024 * 1024
 MAX_FINDINGS = 1000
@@ -32,11 +39,8 @@ MAX_OCCURRENCES = 20
 _EXIT_REJECTED = 3
 _EXIT_ERROR = 4
 
-FALLBACK_RULE = "code.secrets.other"
-
-PREVIEW_RE = re.compile(r"^(?:\[redacted\]|…[^…]{2}|[^…]{4}…[^…]{4})$")
-RULE_RE = re.compile(r"^[a-z0-9-]{1,64}$")
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_RULE_PREFIX = "code.secrets"
+FALLBACK_RULE = f"{_RULE_PREFIX}.{FALLBACK_RULE_TYPE}"
 
 _REJECTED_REASONS = frozenset(
     {
@@ -78,43 +82,7 @@ _TEST_PATH_SEGMENTS = frozenset(
 )
 
 GITLEAKS_RULE_MAP: dict[str, str] = {
-    "aws-access-token": "code.secrets.aws_access_key",
-    "aws-amazon-bedrock-api-key-long-lived": "code.secrets.aws_access_key",
-    "aws-amazon-bedrock-api-key-short-lived": "code.secrets.aws_access_key",
-    "github-pat": "code.secrets.github_token",
-    "github-fine-grained-pat": "code.secrets.github_token",
-    "github-oauth": "code.secrets.github_token",
-    "github-app-token": "code.secrets.github_token",
-    "github-refresh-token": "code.secrets.github_token",
-    "gitlab-pat": "code.secrets.gitlab_token",
-    "gitlab-pat-routable": "code.secrets.gitlab_token",
-    "gitlab-deploy-token": "code.secrets.gitlab_token",
-    "gitlab-runner-authentication-token": "code.secrets.gitlab_token",
-    "gitlab-runner-authentication-token-routable": "code.secrets.gitlab_token",
-    "gitlab-cicd-job-token": "code.secrets.gitlab_token",
-    "gitlab-incoming-mail-token": "code.secrets.gitlab_token",
-    "gitlab-feed-token": "code.secrets.gitlab_token",
-    "gitlab-feature-flag-client-token": "code.secrets.gitlab_token",
-    "gitlab-kubernetes-agent-token": "code.secrets.gitlab_token",
-    "gitlab-oauth-app-secret": "code.secrets.gitlab_token",
-    "gitlab-ptt": "code.secrets.gitlab_token",
-    "gitlab-rrt": "code.secrets.gitlab_token",
-    "gitlab-scim-token": "code.secrets.gitlab_token",
-    "gitlab-session-cookie": "code.secrets.gitlab_token",
-    "private-key": "code.secrets.private_key",
-    "slack-webhook-url": "code.secrets.slack_webhook",
-    "slack-access-token": "code.secrets.slack_token",
-    "slack-bot-token": "code.secrets.slack_token",
-    "slack-user-token": "code.secrets.slack_token",
-    "slack-app-token": "code.secrets.slack_token",
-    "slack-config-access-token": "code.secrets.slack_token",
-    "slack-config-refresh-token": "code.secrets.slack_token",
-    "slack-legacy-bot-token": "code.secrets.slack_token",
-    "slack-legacy-token": "code.secrets.slack_token",
-    "slack-legacy-workspace-token": "code.secrets.slack_token",
-    "stripe-access-token": "code.secrets.stripe_key",
-    "gcp-api-key": "code.secrets.google_api_key",
-    "generic-api-key": "code.secrets.generic_api_key",
+    rule: f"{_RULE_PREFIX}.{rule_type}" for rule, rule_type in GITLEAKS_RULE_TYPES.items()
 }
 
 
@@ -216,7 +184,7 @@ def is_test_path(path: str) -> bool:
 
 
 def map_gitleaks_rule(gitleaks_rule: str) -> str:
-    return GITLEAKS_RULE_MAP.get(gitleaks_rule, FALLBACK_RULE)
+    return map_gitleaks_rule_for(_RULE_PREFIX, gitleaks_rule)
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

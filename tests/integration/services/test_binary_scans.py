@@ -18,6 +18,7 @@ from attacksurf.domain.findings import Confidence, FindingStatus, Severity
 from attacksurf.domain.jobs import TransientJobError
 from attacksurf.domain.sandbox import SandboxError, SandboxResult
 from attacksurf.domain.scans import JobStatus, ScanStatus
+from attacksurf.infra.crypto import HmacSecretHasher
 from attacksurf.infra.db.models import (
     Artifact,
     Asset,
@@ -30,6 +31,7 @@ from attacksurf.infra.db.models import (
 )
 from attacksurf.infra.scope_guard import ScopeGuard, UnverifiedOwnership
 from attacksurf.scanners.binary import native as _binary_native  # noqa: F401
+from attacksurf.scanners.binary import secrets as _binary_secrets  # noqa: F401
 from attacksurf.scanners.registry import registry
 from attacksurf.services import (
     binaries,
@@ -57,7 +59,7 @@ POLICY_KEEP = ArtifactPolicy(
 
 
 class _FakeSandbox:
-    def __init__(self, outcome: SandboxResult | Exception) -> None:
+    def __init__(self, outcome: SandboxResult | Exception | dict[str, SandboxResult]) -> None:
         self.outcome = outcome
         self.calls: list[tuple[str, UUID]] = []
 
@@ -65,6 +67,8 @@ class _FakeSandbox:
         self.calls.append((analyzer, artifact_id))
         if isinstance(self.outcome, Exception):
             raise self.outcome
+        if isinstance(self.outcome, dict):
+            return self.outcome[analyzer]
         return self.outcome
 
 
@@ -82,6 +86,7 @@ def _gate(sandbox: _FakeSandbox) -> ScopeGuard:
         http=StubHttp(),  # type: ignore[arg-type]
         ownership=UnverifiedOwnership(),
         sandbox=sandbox,
+        secret_hasher=HmacSecretHasher(b"k" * 32),
     )
 
 
@@ -105,11 +110,29 @@ def _upload_sample(
         source=io.BytesIO(CORPUS["elf64-le"]),
         actor_id=None,
     )
-    jobs_by_stage = {
-        row.stage: row
-        for row in session.scalars(select(Job).where(Job.scan_id == upload.scan_id)).all()
-    }
-    return upload, jobs_by_stage
+    jobs_by_key: dict[str, Job] = {}
+    for row in session.scalars(select(Job).where(Job.scan_id == upload.scan_id)).all():
+        if row.stage == "analysis":
+            if row.scanner == "binary.native":
+                jobs_by_key["analysis"] = row
+            if row.scanner:
+                jobs_by_key[row.scanner] = row
+        else:
+            jobs_by_key[row.stage] = row
+    return upload, jobs_by_key
+
+
+def _empty_secrets_json() -> bytes:
+    return json.dumps(
+        {
+            "version": 1,
+            "status": "ok",
+            "format": "elf",
+            "extraction": {"sources_scanned": 1, "strings_bytes": 16, "truncated": False},
+            "findings": [],
+            "references": [],
+        }
+    ).encode()
 
 
 def _unhardened_elf_json() -> bytes:
@@ -168,12 +191,25 @@ def test_run_binary_scan_persists_findings_metadata_unstages_and_deletes_at_zero
 
     assert sandbox.calls == [("binary-native", upload.artifact_id)]
     assert upload.artifact_id not in store.staged
-    assert (org_id, upload.artifact_id) in store.deleted
+    assert store.deleted == []  # kept while `binary.secrets` is still queued
     asset = db_session.get_one(Asset, upload.asset_id)
     assert asset.details["binary"]["format"] == "elf"
     findings = db_session.scalars(select(Finding).where(Finding.asset_id == asset.id)).all()
     assert len(findings) == 6
     assert db_session.get_one(Job, jobs_by_stage["analysis"].id).status == JobStatus.COMPLETED
+
+    binary_scans.run_binary_scan(
+        db_session,
+        org_id,
+        jobs_by_stage["binary.secrets"].id,
+        store=store,
+        policy=POLICY_ZERO,
+        registry=registry,
+        gate=_gate(_FakeSandbox(SandboxResult(0, _empty_secrets_json()))),
+        events=events,
+        retry_allowed=True,
+    )
+    assert (org_id, upload.artifact_id) in store.deleted
 
     # Run diff + finalize -> scan completes and findings diff normally.
     scan_diff.diff_scan(db_session, org_id, jobs_by_stage["diff"].id, events)
@@ -217,6 +253,17 @@ def test_rescanning_hardened_binary_marks_previous_findings_fixed(db_session: Se
         policy=POLICY_KEEP,
         registry=registry,
         gate=_gate(_FakeSandbox(SandboxResult(0, _unhardened_elf_json()))),
+        events=_RecordingEvents(),
+        retry_allowed=True,
+    )
+    binary_scans.run_binary_scan(
+        db_session,
+        org_id,
+        first_jobs["binary.secrets"].id,
+        store=store,
+        policy=POLICY_KEEP,
+        registry=registry,
+        gate=_gate(_FakeSandbox(SandboxResult(0, _empty_secrets_json()))),
         events=_RecordingEvents(),
         retry_allowed=True,
     )
@@ -383,6 +430,7 @@ def test_finalize_scan_never_completes_when_analysis_job_is_not_completed(
     # Simulate an analysis job that was skipped or marked failed by Celery max_attempts.
     analysis_job = db_session.get_one(Job, jobs_by_stage["analysis"].id)
     analysis_job.status = JobStatus.SKIPPED
+    db_session.get_one(Job, jobs_by_stage["binary.secrets"].id).status = JobStatus.COMPLETED
     db_session.get_one(Job, jobs_by_stage["diff"].id).status = JobStatus.COMPLETED
     db_session.commit()
 
@@ -428,6 +476,17 @@ def test_binary_findings_and_scans_are_excluded_from_ai_triage_and_summary(
         policy=POLICY_KEEP,
         registry=registry,
         gate=_gate(_FakeSandbox(SandboxResult(0, _unhardened_elf_json()))),
+        events=_RecordingEvents(),
+        retry_allowed=True,
+    )
+    binary_scans.run_binary_scan(
+        db_session,
+        org_id,
+        jobs_by_stage["binary.secrets"].id,
+        store=store,
+        policy=POLICY_KEEP,
+        registry=registry,
+        gate=_gate(_FakeSandbox(SandboxResult(0, _empty_secrets_json()))),
         events=_RecordingEvents(),
         retry_allowed=True,
     )
@@ -641,6 +700,17 @@ def test_run_binary_scan_matches_db_vuln_intel_and_resolves_on_upgrade(
                 events=_RecordingEvents(),
                 retry_allowed=True,
             )
+            binary_scans.run_binary_scan(
+                s1,
+                org_id,
+                first_jobs["binary.secrets"].id,
+                store=store,
+                policy=POLICY_KEEP,
+                registry=registry,
+                gate=db_gate(_FakeSandbox(SandboxResult(0, _empty_secrets_json()))),
+                events=_RecordingEvents(),
+                retry_allowed=True,
+            )
             scan_diff.diff_scan(s1, org_id, first_jobs["diff"].id, _RecordingEvents())
             jobs.mark_job_completed(s1, org_id, first_jobs["diff"].id)
             scans.finalize_scan(
@@ -685,6 +755,17 @@ def test_run_binary_scan_matches_db_vuln_intel_and_resolves_on_upgrade(
                 policy=POLICY_KEEP,
                 registry=registry,
                 gate=db_gate(_FakeSandbox(SandboxResult(0, upgraded_payload))),
+                events=_RecordingEvents(),
+                retry_allowed=True,
+            )
+            binary_scans.run_binary_scan(
+                s2,
+                org_id,
+                second_jobs["binary.secrets"].id,
+                store=store,
+                policy=POLICY_KEEP,
+                registry=registry,
+                gate=db_gate(_FakeSandbox(SandboxResult(0, _empty_secrets_json()))),
                 events=_RecordingEvents(),
                 retry_allowed=True,
             )

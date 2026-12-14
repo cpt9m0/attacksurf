@@ -8,6 +8,7 @@ from attacksurf.config import Settings, get_settings
 from attacksurf.infra.logging import configure_logging, init_request_logging
 from attacksurf.infra.sentry import init_sentry
 from attacksurf.scanners.binary import native as _binary_native  # noqa: F401
+from attacksurf.scanners.binary import secrets as _binary_secrets  # noqa: F401
 from attacksurf.scanners.code import config as _code_config  # noqa: F401
 from attacksurf.scanners.code import deps as _code_deps  # noqa: F401
 from attacksurf.scanners.code import sast as _code_sast  # noqa: F401
