@@ -31,12 +31,21 @@ from attacksurf.services.uploads import (
 BINARY_SCAN_TASK = "analysis.binary_static"
 BINARY_SCANNER = "binary.native"
 BINARY_SCANNERS = ("binary.native", "binary.secrets")
+MOBILE_BINARY_SCANNERS = ("binary.native", "binary.secrets", "binary.android")
 _BINARY_SCAN = AnalysisRequest(
     ArtifactKind.BINARY,
     BINARY_STATIC_PROFILE,
     BINARY_SCAN_TASK,
     "binary.uploaded",
     scanners=BINARY_SCANNERS,
+    pipeline=True,
+)
+_MOBILE_BINARY_SCAN = AnalysisRequest(
+    ArtifactKind.BINARY,
+    BINARY_STATIC_PROFILE,
+    BINARY_SCAN_TASK,
+    "binary.uploaded",
+    scanners=MOBILE_BINARY_SCANNERS,
     pipeline=True,
 )
 _CHUNK = 1024 * 1024
@@ -79,12 +88,13 @@ def upload_binary(
     asset.details = {**asset.details, "upload": upload}
     asset_id, value = asset.id, asset.value
     session.commit()  # `store_artifact` holds no transaction while it streams
+    request = _MOBILE_BINARY_SCAN if hint == "zip" else _BINARY_SCAN
     artifact_id, scan_id = store_and_queue_analysis(
         session,
         store,
         policy,
         queue,
-        _BINARY_SCAN,
+        request,
         org_id=org_id,
         asset_id=asset_id,
         source=source,

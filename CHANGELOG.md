@@ -6,6 +6,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
 ## [Unreleased]
 
 ### Added
+- Static Android APK analysis (`#105`, ADR 0044): added the networkless `binary-android` sandbox
+  image (`androguard==4.1.4`), `binary.android` scanner with nine manifest, signing, and Network
+  Security Config rules (`binary.android.debuggable`, `allow_backup`, `cleartext_traffic`,
+  `user_cas_trusted`, `exported_component` with `high` severity for `provider`, `old_min_sdk`,
+  `v1_signature_only`, `debug_certificate`, `dangerous_permissions`), deep-link/app-link
+  `StaticReference` linking via `#96`, same-scan `static_references` merging across scanners,
+  extended `binary-native` (`binary.native`) to inspect APK `lib/*/*.so` ELF libraries per ABI,
+  and added minimal deterministic APK fixtures (`tests/fixtures/binary_android/`).
 - Embedded secrets and endpoint extraction for uploaded binaries and mobile packages (`#103`,
   ADR 0043): added stdlib-only bounded string extraction (`sandbox_tools/binary_strings.py`) for
   ELF/PE/Mach-O sections (ASCII + UTF-16LE), APK (`classes*.dex`, `res/values*/strings.xml`,

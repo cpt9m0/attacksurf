@@ -333,6 +333,7 @@ def test_the_committed_images_lock_only_allows_the_production_pins() -> None:
     path = ROOT / "sandbox-images.lock"
     pins = json.loads(path.read_text())
     assert set(pins) == {
+        "binary-android",
         "binary-native",
         "gitleaks",
         "opengrep",

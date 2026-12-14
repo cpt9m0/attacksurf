@@ -8,12 +8,14 @@ outside the test directory and no connection is attempted.
 import ast
 import errno
 import importlib.util
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -504,6 +506,104 @@ def test_binary_native_image_matches_base_runs_as_sandbox_user_and_pins_lief() -
     notice = (ROOT / "NOTICE").read_text()
     assert "LIEF 1.0.0" in notice
     assert "Apache-2.0" in notice
+
+
+def test_binary_android_image_matches_base_runs_as_sandbox_user_and_pins_androguard() -> None:
+    image_dir = IMAGES / "binary-android"
+    dockerfile = (image_dir / "Dockerfile").read_text()
+    app_base = FROM_LINE.findall((ROOT / "Dockerfile").read_text())[0]
+
+    assert FROM_LINE.findall(dockerfile) == [app_base]
+    assert re.findall(r"^USER\s+(\S+)", dockerfile, re.MULTILINE) == [SANDBOX_USER]
+    assert "TMPDIR=/scratch" in dockerfile
+    assert "--require-hashes" in dockerfile
+    assert "--only-binary=:all:" in dockerfile
+    assert "--no-compile" in dockerfile
+    assert "COPY --chmod=0644 sandbox/images/binary-android/requirements.txt" in dockerfile
+    assert (
+        "COPY --chmod=0755 sandbox/images/binary-android/analyze.py /opt/binary-android/analyze.py"
+        in dockerfile
+    )
+    reqs = (image_dir / "requirements.txt").read_text()
+    assert "androguard==4.1.4" in reqs
+    assert "apkInspector==1.3.7" in reqs
+    assert "--hash=sha256:" in reqs
+    assert (image_dir / "LICENSE-ANDROGUARD.txt").is_file()
+    assert (image_dir / "LICENSE-APKINSPECTOR.txt").is_file()
+    notice = (ROOT / "NOTICE").read_text()
+    assert "androguard 4.1.4" in notice
+    assert "apkInspector 1.3.7" in notice
+
+
+def test_binary_native_rejects_apk_lib_ratio_bomb_and_path_traversal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    analyze = _load_binary_native_analyze(monkeypatch)
+    # Traversal entry outside lib/<abi>/<name>.so is ignored; valid non-ELF .so skipped cleanly.
+    apk_path = tmp_path / "weird.apk"
+    with zipfile.ZipFile(apk_path, "w") as zf:
+        zf.writestr("AndroidManifest.xml", b"manifest")
+        zf.writestr("lib/../evil.so", b"\x7fELF")
+        zf.writestr("lib/arm64-v8a/not_elf.so", b"not-an-elf")
+    res = analyze.analyze_binary(apk_path)
+    assert res["format"] == "apk"
+    assert res["slices"] == []
+
+    # Ratio bomb (>100:1 after 1 MiB) in lib/<abi>/*.so is rejected with ratio_cap.
+    bomb_buf = io.BytesIO()
+    with zipfile.ZipFile(bomb_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("AndroidManifest.xml", b"manifest")
+        zf.writestr("lib/arm64-v8a/libbomb.so", b"\x00" * (2 * 1024 * 1024))
+    bomb_path = tmp_path / "bomb.apk"
+    bomb_path.write_bytes(bomb_buf.getvalue())
+    with pytest.raises(analyze.BinaryRejected, match="ratio_cap"):
+        analyze.analyze_binary(bomb_path)
+
+
+def test_binary_android_rejects_xxe_doctype_in_plain_xml_nsc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stub_mods = (
+        "androguard",
+        "androguard.core",
+        "androguard.core.apk",
+        "androguard.core.axml",
+        "asn1crypto",
+        "asn1crypto.x509",
+        "lxml",
+        "lxml.etree",
+        "loguru",
+    )
+    for mod_name in stub_mods:
+        stub = ModuleType(mod_name)
+        if mod_name == "loguru":
+            stub.logger = SimpleNamespace(remove=lambda: None)  # type: ignore[attr-defined]
+        if mod_name == "androguard.core.apk":
+            stub.APK = object  # type: ignore[attr-defined]
+        if mod_name == "androguard.core.axml":
+            stub.AXMLPrinter = object  # type: ignore[attr-defined]
+        if mod_name == "asn1crypto":
+            stub.x509 = SimpleNamespace(Certificate=object)  # type: ignore[attr-defined]
+        if mod_name == "lxml":
+            stub.etree = SimpleNamespace(  # type: ignore[attr-defined]
+                _Element=object,
+                XMLParser=object,
+                fromstring=lambda *a, **k: None,
+            )
+        monkeypatch.setitem(sys.modules, mod_name, stub)
+    spec = importlib.util.spec_from_file_location(
+        "binary_android_analyze", IMAGES / "binary-android" / "analyze.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    with pytest.raises(mod.BinaryRejected, match="corrupt_binary"):
+        mod._parse_xml_bytes(
+            b'<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>'
+            b"<network-security-config/>"
+        )
 
 
 def test_gitleaks_image_matches_base_runs_as_sandbox_user_and_pins_release() -> None:

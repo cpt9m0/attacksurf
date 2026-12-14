@@ -7,6 +7,10 @@ respective open-source licenses:
 
 - LIEF 1.0.0 (https://github.com/lief-project/LIEF)
   License: Apache-2.0 (bundled in `binary-native` at `/usr/share/licenses/lief/LICENSE`)
+- androguard 4.1.4 (https://github.com/androguard/androguard)
+  License: Apache-2.0 (bundled in `binary-android` at `/usr/share/licenses/androguard/LICENSE`)
+- apkInspector 1.3.7 (https://github.com/erev0s/apkInspector)
+  License: Apache-2.0 (bundled in `binary-android` at `/usr/share/licenses/apkinspector/LICENSE`)
 - gitleaks 8.30.1 (https://github.com/gitleaks/gitleaks)
   License: MIT (bundled in `gitleaks` at `/usr/share/licenses/gitleaks/LICENSE`)
 - Git 2.47.3 (https://git-scm.com/)

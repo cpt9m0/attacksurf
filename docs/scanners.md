@@ -13,7 +13,7 @@ in this catalog (`src/attacksurf/domain/rules/`).
 | `dns_passive` | UI, API, CLI | `dns.discovery.ct` | `dns.resolve`, `dns.email`, `dns.takeover`, `dns.takeover.http`, `dns.dnssec`, `dns.ns`, `dns.mx`, `dns.caa`, `dns.whois`, `dns.axfr` | `1000` assets / root |
 | `web_active` | UI, API, CLI | `web.probe` | `web.components`, `web.tls`, `web.headers`, `web.cors`, `web.exposures`, `web.wordpress` | `1000` assets / root |
 | `dns_scheduled` | Scheduled rescans only (internal) | — | `dns.resolve`, `dns.email`, `dns.dnssec` | `1000` assets / root |
-| `binary_static` | Binary upload (`POST /assets/upload-binary`, internal) | — | `binary.native`, `binary.secrets` | — |
+| `binary_static` | Binary upload (`POST /assets/upload-binary`, internal) | — | `binary.native`, `binary.secrets`, `binary.android` | — |
 | `code` | Codebase upload (`POST /assets/upload`, internal) | — | `code.secrets`, `code.config`, `code.deps`, `code.sast` | — |
 
 > [!NOTE]
@@ -50,8 +50,9 @@ job status when active scans are disabled or the target is unverified.
 | `web.cors` | `url` | **Yes** (`TARGET`) | 15 s | `TARGET` HTTP (16 KiB GET, `follow_redirects=False`, allowed web ports), 4 DNS lookups | Issues one `GET` with `Origin: https://cors-probe.invalid` and flags reflected foreign `Access-Control-Allow-Origin` paired with `Access-Control-Allow-Credentials: true`. |
 | `web.exposures` | `url` | **Yes** (`TARGET`) | 120 s | `TARGET` HTTP (`GET`/`HEAD` on fixed `http_paths` allowlist + 1 soft-404 baseline, `follow_redirects=False`, allowed web ports), 40 DNS lookups | Calibrates a random soft-404 baseline and probes a fixed set of 33 sensitive/admin/API/security.txt paths with strict content validators (`HEAD`-only on backups & `/actuator/heapdump`, key names only on `.env*`, credential redaction on `.git/config`). |
 | `web.wordpress` | `url` | **Yes** (`TARGET`) | 60 s | `TARGET` HTTP (`GET` on fixed 6-path WP allowlist + 1 soft-404 baseline, `follow_redirects=False`, allowed web ports), 16 DNS lookups | Runs only when `web.probe` detects WordPress: matches core (`/feed/` / generator) and passive `?ver=` plugins/themes against local NVD intel, and checks XML-RPC, REST user enumeration (count only), `/wp-content/debug.log` (structural metadata only), and `/wp-content/uploads/` indexing. |
-| `binary.native` | `binary` | No | 180 s | Networkless sandbox analyzer `binary-native` (120 s wall time, no HTTP/DNS/TLS/RDAP grants) | Runs LIEF and signature extraction statically inside the isolated sandbox to extract ELF, PE, and Mach-O (incl. universal/fat) metadata, linked libraries, exploit mitigations (PIE, NX/DEP, RELRO, stack canary, FORTIFY_SOURCE, RPATH/RUNPATH, ASLR/HIGHENTROPYVA, CFG, signatures, Hardened Runtime, `get-task-allow`), and third-party components (`embedded_string`/`soname`/`import`) matched against local #74 CVE/KEV/EPSS intel. |
+| `binary.native` | `binary` | No | 180 s | Networkless sandbox analyzer `binary-native` (120 s wall time, no HTTP/DNS/TLS/RDAP grants) | Runs LIEF and signature extraction statically inside the isolated sandbox to extract ELF, PE, and Mach-O (incl. universal/fat and APK `lib/<abi>/*.so` per ABI) metadata, linked libraries, exploit mitigations (PIE, NX/DEP, RELRO, stack canary, FORTIFY_SOURCE, RPATH/RUNPATH, ASLR/HIGHENTROPYVA, CFG, signatures, Hardened Runtime, `get-task-allow`), and third-party components (`embedded_string`/`soname`/`import`) matched against local #74 CVE/KEV/EPSS intel. |
 | `binary.secrets` | `binary` | No | 240 s | Networkless sandbox analyzer `binary-secrets` (runs in `gitleaks` image, 180 s wall time, no HTTP/DNS/TLS/RDAP grants) | Extracts bounded ASCII/UTF-16LE strings per section (ELF, PE, Mach-O) and mobile resources (`classes*.dex`, `strings.xml`, `resources.arsc`, IPA `.plist`/`.json`) inside the isolated sandbox, runs `gitleaks dir` with ADR 0035 redaction and per-org HMAC-SHA256 keying (`binary.secrets.*`), emits `binary.references.internal_host` and `binary.network.cleartext_endpoint` findings, and feeds verified-root endpoints into `RelationKind.REFERENCES`. |
+| `binary.android` | `binary` | No | 180 s | Networkless sandbox analyzer `binary-android` (`androguard`, 120 s wall time, no HTTP/DNS/TLS/RDAP grants) | Parses Android `.apk` manifests, Network Security Config (`network_security_config.xml`), permissions, exported components, deep-link/app-link hosts, and v1/v2/v3/v3.1 signing certificates statically inside the isolated sandbox, emits `binary.android.*` findings, and feeds deep-link hosts into `RelationKind.REFERENCES`. |
 | `code.secrets` | `repo` | No | 240 s | Networkless sandbox analyzer `gitleaks` (180 s wall time, no HTTP/DNS/TLS/RDAP grants) | Safely unpacks an uploaded archive inside the isolated sandbox, runs `gitleaks dir` with the image's fixed config and empty ignore file, drops raw secrets in the sandbox, keys SHA-256 digests with per-org HMAC, and groups redacted previews/locations into deduped findings. Matches named in the repository’s `.gitleaksignore` remain visible with a reason; `secrets_scan` reports their count. |
 | `code.config` | `repo` | No | 240 s | Networkless sandbox analyzer `trivy` (180 s wall time, no HTTP/DNS/TLS/RDAP grants) | Safely unpacks an uploaded archive inside the isolated sandbox, skips vendored files, runs pure-Python GitHub Actions (`code.ci.*`) and Dockerfile (`code.docker.*`) checks plus offline pinned `trivy config` for Terraform and Kubernetes (`code.iac.*`), ignores repository `.trivyignore`, redacts `ENV`/`ARG` secrets (never emitting raw values), and rejects both capped results (`too_many_findings`) and non-vendored skips of Dockerfile/workflow/IaC candidates (`incomplete_coverage`) so finding lifecycle cannot treat a partial tree as full coverage. |
 | `code.deps` | `repo` | No | 240 s | Networkless sandbox analyzer `osv-scanner` (180 s wall time, read-only `/data/osv` volume, local `VulnIntelLookup`) | Safely unpacks an uploaded archive inside the isolated sandbox, runs `osv-scanner` offline against the daily OSV snapshot (failing closed if missing or older than 7 days) across PyPI, npm, Go, Maven, Cargo (`crates.io`), RubyGems, Packagist, and NuGet, enriches CVE aliases with CISA KEV and FIRST EPSS from `vuln_cves`, marks manifest-only matches `low` confidence, and emits one `code.deps.vulnerable` finding per `(ecosystem, package, version)`. |
@@ -59,7 +60,7 @@ job status when active scans are disabled or the target is unverified.
 
 ---
 
-## Detection Rules (100)
+## Detection Rules (109)
 
 ### DNS Records (`dns.resolve`)
 
@@ -215,6 +216,20 @@ up to 100 static endpoint references (filtering XML namespace hosts, RFC 2606 ex
 bare native filenames/reverse-DNS identifiers), links verified-root endpoints via
 `RelationKind.REFERENCES`, and flags up to 20 internal hosts and 20 non-loopback `http://`
 cleartext endpoints.
+
+### Android APK Analysis (`binary.android`)
+
+| Rule ID | Default severity | Title | References |
+|---|---|---|---|
+| `binary.android.debuggable` | `high` | Android APK has `android:debuggable` enabled | [OWASP MASTG-TEST-0039](https://mas.owasp.org/MASTG/tests/android/MASVS-RESILIENCE/MASTG-TEST-0039/) |
+| `binary.android.allow_backup` | `low` | Android APK allows application data backup | [OWASP MASTG-TEST-0009](https://mas.owasp.org/MASTG/tests/android/MASVS-STORAGE/MASTG-TEST-0009/) |
+| `binary.android.cleartext_traffic` | `medium` | Android APK permits cleartext HTTP network traffic | [Network Security Config](https://developer.android.com/privacy-and-security/security-config), [CWE-319](https://cwe.mitre.org/data/definitions/319.html) |
+| `binary.android.user_cas_trusted` | `medium` | Android APK trusts user-installed CA certificates | [Trusting Additional CAs](https://developer.android.com/privacy-and-security/security-config#TrustingAdditionalCas), [OWASP MASTG-TEST-0021](https://mas.owasp.org/MASTG/tests/android/MASVS-NETWORK/MASTG-TEST-0021/) |
+| `binary.android.exported_component` | `medium` *(high for `provider`)* | Android APK exports a component without permission protection | [OWASP MASTG-TEST-0029](https://mas.owasp.org/MASTG/tests/android/MASVS-PLATFORM/MASTG-TEST-0029/) |
+| `binary.android.old_min_sdk` | `low` | Android APK supports legacy Android versions (`minSdkVersion < 24`) | [Network Security Config](https://developer.android.com/privacy-and-security/security-config) |
+| `binary.android.v1_signature_only` | `medium` | Android APK is signed only with legacy JAR (v1) signature scheme | [APK Signature Scheme v2](https://source.android.com/docs/security/features/apksigning/v2), [CWE-345](https://cwe.mitre.org/data/definitions/345.html) |
+| `binary.android.debug_certificate` | `high` | Android APK is signed with a debug or AOSP test certificate | [OWASP MASTG-TEST-0041](https://mas.owasp.org/MASTG/tests/android/MASVS-CODE/MASTG-TEST-0041/) |
+| `binary.android.dangerous_permissions` | `info` | Android APK requests dangerous runtime permissions | [Android Permissions](https://developer.android.com/guide/topics/permissions/overview#runtime) |
 
 ### Code Analysis (`code.secrets`)
 

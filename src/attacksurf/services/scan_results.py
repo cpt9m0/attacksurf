@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid5
 
+from pydantic import JsonValue
 from sqlalchemy import case, func, literal, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
@@ -41,7 +42,7 @@ from attacksurf.services.assets import (
     record_relations,
 )
 from attacksurf.services.scans import TERMINAL
-from attacksurf.services.static_references import record_static_references
+from attacksurf.services.static_references import MAX_INFO_REFERENCES, record_static_references
 
 OBSERVED_AT = "observed_at"
 
@@ -127,27 +128,7 @@ def persist_scan_output(
         scan_id=scan.id,
     )
     if output.static_references is not None:
-        if asset.id != root.id or asset.type not in {AssetType.REPO, AssetType.BINARY}:
-            raise ValueError("static references require a repository or binary root")
-        details = record_static_references(
-            session, scan, asset, output.static_references, seen=seen
-        )
-        _observe(
-            asset,
-            AssetObservation(
-                asset=AssetRef(type=asset.type, value=asset.value),
-                details={"static_references": details},
-            ),
-            seen,
-            scan.id,
-        )
-        if asset.type is AssetType.REPO and isinstance(details, dict):
-            existing = (scan.stats or {}).get("repo_summary_inventory")
-            inv = dict(existing) if isinstance(existing, dict) else {}
-            info_only = details.get("info_only")
-            if isinstance(info_only, list):
-                inv["external_references"] = list(info_only)
-                scan.stats = {**(scan.stats or {}), "repo_summary_inventory": inv}
+        _apply_static_references(session, scan, asset, root, output.static_references, seen=seen)
     # The cap may have dropped a discovered name; links to it are skipped, never guessed.
     _persist_relations(
         session,
@@ -387,6 +368,63 @@ def _apply_observations(
         row = rows.get((observation.asset.type, observation.asset.value))
         if row is not None:
             _observe(row, observation, seen, scan_id)
+
+
+def _apply_static_references(
+    session: Session,
+    scan: Scan,
+    asset: Asset,
+    root: Asset,
+    references: tuple[Any, ...],
+    *,
+    seen: datetime,
+) -> None:
+    if asset.id != root.id or asset.type not in {AssetType.REPO, AssetType.BINARY}:
+        raise ValueError("static references require a repository or binary root")
+    details = record_static_references(session, scan, asset, references, seen=seen)
+    details_to_store: dict[str, JsonValue] = dict(details)
+    if (scan.stats or {}).get("static_references_written") and isinstance(
+        (asset.details or {}).get("static_references"), dict
+    ):
+        details_to_store = _merge_static_reference_details(
+            asset.details["static_references"], details_to_store
+        )
+    _observe(
+        asset,
+        AssetObservation(
+            asset=AssetRef(type=asset.type, value=asset.value),
+            details={"static_references": details_to_store},
+        ),
+        seen,
+        scan.id,
+    )
+    scan.stats = {**(scan.stats or {}), "static_references_written": True}
+    if asset.type is AssetType.REPO:
+        existing = (scan.stats or {}).get("repo_summary_inventory")
+        inv = dict(existing) if isinstance(existing, dict) else {}
+        info_only = details_to_store.get("info_only")
+        if isinstance(info_only, list):
+            inv["external_references"] = list(info_only)
+            scan.stats = {**(scan.stats or {}), "repo_summary_inventory": inv}
+
+
+def _merge_static_reference_details(
+    existing: Mapping[str, Any], incoming: Mapping[str, JsonValue]
+) -> dict[str, JsonValue]:
+    prev_raw = existing.get("info_only")
+    new_raw = incoming.get("info_only")
+    prev_items = [str(item) for item in prev_raw] if isinstance(prev_raw, list) else []
+    new_items = [str(item) for item in new_raw] if isinstance(new_raw, list) else []
+    merged = sorted({*prev_items, *new_items})
+    truncated = (
+        bool(existing.get("truncated"))
+        or bool(incoming.get("truncated"))
+        or (len(merged) > MAX_INFO_REFERENCES)
+    )
+    return {
+        "info_only": list(merged[:MAX_INFO_REFERENCES]),
+        "truncated": truncated,
+    }
 
 
 def _observe(row: Asset, observation: AssetObservation, seen: datetime, scan_id: UUID) -> None:

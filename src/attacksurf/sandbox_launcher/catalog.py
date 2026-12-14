@@ -89,6 +89,11 @@ class Analyzer:
 
 CATALOG: tuple[AnalyzerSpec, ...] = (
     AnalyzerSpec(
+        name="binary-android",
+        command=("/usr/local/bin/python", "/opt/binary-android/analyze.py", "/input/artifact"),
+        wall_time_seconds=120,
+    ),
+    AnalyzerSpec(
         name="binary-native",
         command=("/usr/local/bin/python", "/opt/binary-native/analyze.py", "/input/artifact"),
         wall_time_seconds=120,

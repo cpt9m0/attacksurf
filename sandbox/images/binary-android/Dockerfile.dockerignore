@@ -1,0 +1,4 @@
+*
+!sandbox/images/binary-android/
+!sandbox/images/binary-android/**
+**/__pycache__
