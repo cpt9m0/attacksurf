@@ -138,3 +138,32 @@ def test_extract_binary_references_caps_and_prefers_config(tmp_path: Path) -> No
     refs = extract_binary_references([(native_src, False), (cfg_src, True)])
     assert len(refs) == 100
     assert any(r.host == "priority.internal" and r.in_config for r in refs)
+
+
+def test_extract_binary_references_separates_standalone_host_and_ip_ports(
+    tmp_path: Path,
+) -> None:
+    native_src = tmp_path / "native.txt"
+    native_src.write_text(
+        "\n".join(
+            [
+                "api.acme.com:8443",
+                "10.20.30.40:8080",
+                "[fd01::2]:8080",
+                "fd01::3",
+                "::1",
+                "bad.acme.com:99999",
+                "zero.acme.com:0",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    refs = extract_binary_references([(native_src, False)])
+    assert {(r.host, r.scheme, r.port, r.in_config) for r in refs} == {
+        ("api.acme.com", None, None, False),
+        ("10.20.30.40", None, None, False),
+        ("fd01::2", None, None, False),
+        ("fd01::3", None, None, False),
+        ("::1", None, None, False),
+    }

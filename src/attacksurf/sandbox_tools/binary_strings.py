@@ -15,10 +15,11 @@ import struct
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
+from xml.parsers.expat import ExpatError
 
 from attacksurf.sandbox_tools.detect import BinaryRejected, detect_binary
 
@@ -32,6 +33,7 @@ MAX_SECTIONS = 128
 MAX_SECTION_HEADERS = 4096
 MAX_SECTION_READ_BYTES = 16 * 1024 * 1024
 MAX_SECTION_OUTPUT_BYTES = 2 * 1024 * 1024
+MAX_DECODED_POOL_BYTES = MAX_SECTION_OUTPUT_BYTES * 2
 MAX_TOTAL_READ_BYTES = 64 * 1024 * 1024
 MAX_TOTAL_OUTPUT_BYTES = 8 * 1024 * 1024
 MAX_SHSTRTAB_BYTES = 2 * 1024 * 1024
@@ -672,41 +674,47 @@ def _is_jvm_descriptor(text: str) -> bool:
     return bool(_JVM_CLASS_DESC_RE.fullmatch(text) or _JVM_METHOD_DESC_RE.fullmatch(text))
 
 
-def _dex_strings(data: bytes) -> list[str]:
+def _dex_strings(data: bytes) -> tuple[list[str], bool]:
     if len(data) < _DEX_MIN_HEADER_BYTES:
-        return []
+        return [], False
     magic = data[:_DEX_MAGIC_BYTES]
     if not (
         magic.startswith(b"dex\n") and magic.endswith(b"\x00") and len(magic) == _DEX_MAGIC_BYTES
     ):
-        return []
+        return [], False
     endian_tag = struct.unpack_from("<I", data, 40)[0]
     if endian_tag != _DEX_ENDIAN_TAG:
-        return []
+        return [], False
     string_ids_size, string_ids_off = struct.unpack_from("<2I", data, 56)
     if string_ids_size == 0 or string_ids_off + string_ids_size * 4 > len(data):
-        return []
+        return [], False
+    truncated = string_ids_size > MAX_DEX_STRINGS
     count = min(string_ids_size, MAX_DEX_STRINGS)
     offsets = struct.unpack_from(f"<{count}I", data, string_ids_off)
     out: list[str] = []
+    decoded_bytes = 0
     for off in offsets:
+        if decoded_bytes >= MAX_DECODED_POOL_BYTES:
+            truncated = True
+            break
         if off >= len(data):
             continue
         _, str_start = _read_uleb128(data, off)
         end = data.find(b"\x00", str_start, min(len(data), str_start + MAX_SINGLE_STRING_CHARS * 4))
         if end < 0:
             end = min(len(data), str_start + MAX_SINGLE_STRING_CHARS * 4)
-        text = data[str_start:end].decode("utf-8", errors="replace")
+        text = data[str_start:end].decode("utf-8", errors="replace")[:MAX_SINGLE_STRING_CHARS]
+        decoded_bytes += max(1, len(text))
         if len(text) < MIN_STRING_LEN or _is_jvm_descriptor(text):
             continue
         out.append(text)
-    return out
+    return out, truncated
 
 
-def _decode_res_string_pool(data: bytes, offset: int) -> tuple[list[str], int]:
+def _decode_res_string_pool(data: bytes, offset: int) -> tuple[list[str], int, bool]:
     """Decode one Android `RES_STRING_POOL_TYPE` chunk starting at `offset`."""
     if offset + _RES_STRING_POOL_HDR_BYTES > len(data):
-        return [], offset
+        return [], offset, False
     chunk_type, header_size, chunk_size = struct.unpack_from("<HHI", data, offset)
     if (
         chunk_type != _RES_STRING_POOL_TYPE
@@ -714,36 +722,44 @@ def _decode_res_string_pool(data: bytes, offset: int) -> tuple[list[str], int]:
         or chunk_size < header_size
         or offset + chunk_size > len(data)
     ):
-        return [], offset
+        return [], offset, False
     string_count, _, flags, strings_start, _ = struct.unpack_from("<5I", data, offset + 8)
+    truncated = string_count > _MAX_STRING_POOL_STRINGS
     count = min(string_count, _MAX_STRING_POOL_STRINGS)
     offsets_pos = offset + header_size
     if offsets_pos + count * 4 > offset + chunk_size:
-        return [], offset + chunk_size
+        return [], offset + chunk_size, truncated
     str_base = offset + strings_start
     if str_base > offset + chunk_size:
-        return [], offset + chunk_size
+        return [], offset + chunk_size, truncated
     is_utf8 = bool(flags & _RES_STRING_POOL_UTF8_FLAG)
     chunk_end = offset + chunk_size
     raw_offsets = struct.unpack_from(f"<{count}I", data, offsets_pos)
 
     strings: list[str] = []
+    decoded_bytes = 0
     for rel in raw_offsets:
+        if decoded_bytes >= MAX_DECODED_POOL_BYTES:
+            truncated = True
+            break
         pos = str_base + rel
         if pos >= chunk_end:
             strings.append("")
+            decoded_bytes += 1
             continue
         if is_utf8:
             # Two length fields: UTF-16 char length, then UTF-8 byte length.
             _, pos = _read_res_len8(data, pos, chunk_end)
             byte_len, pos = _read_res_len8(data, pos, chunk_end)
-            end = min(pos + byte_len, chunk_end)
-            strings.append(data[pos:end].decode("utf-8", errors="replace"))
+            end = min(pos + min(byte_len, MAX_SINGLE_STRING_CHARS * 4), chunk_end)
+            text = data[pos:end].decode("utf-8", errors="replace")[:MAX_SINGLE_STRING_CHARS]
         else:
             char_len, pos = _read_res_len16(data, pos, chunk_end)
-            end = min(pos + char_len * 2, chunk_end)
-            strings.append(data[pos:end].decode("utf-16-le", errors="replace"))
-    return strings, chunk_end
+            end = min(pos + min(char_len, MAX_SINGLE_STRING_CHARS) * 2, chunk_end)
+            text = data[pos:end].decode("utf-16-le", errors="replace")[:MAX_SINGLE_STRING_CHARS]
+        strings.append(text)
+        decoded_bytes += max(1, len(text))
+    return strings, chunk_end, truncated
 
 
 def _read_res_len8(data: bytes, pos: int, end: int) -> tuple[int, int]:
@@ -774,21 +790,23 @@ def _read_res_len16(data: bytes, pos: int, end: int) -> tuple[int, int]:
     return first, pos
 
 
-def _strings_xml_lines(data: bytes) -> list[str]:
+def _strings_xml_lines(data: bytes) -> tuple[list[str], bool]:
     if len(data) >= _RES_CHUNK_HDR_BYTES and struct.unpack_from("<HH", data, 0) == (
         _RES_XML_TYPE,
         _RES_CHUNK_HDR_BYTES,
     ):
-        pool_strings, _ = _decode_res_string_pool(data, _RES_CHUNK_HDR_BYTES)
-        return [s for s in pool_strings if len(s) >= MIN_STRING_LEN]
+        pool_strings, _, truncated = _decode_res_string_pool(data, _RES_CHUNK_HDR_BYTES)
+        return [s for s in pool_strings if len(s) >= MIN_STRING_LEN], truncated
     lowered = data[:8192].lower()
     if b"<!doctype" in lowered or b"<!entity" in lowered:
-        return []
+        return [], False
     text = data.decode("utf-8", errors="replace")
     try:
         root = ET.fromstring(text)  # noqa: S314 (DOCTYPE/ENTITY rejected above)
-    except ET.ParseError:
-        return [line.strip() for line in text.splitlines() if len(line.strip()) >= MIN_STRING_LEN]
+    except (ET.ParseError, ExpatError):
+        return [
+            line.strip() for line in text.splitlines() if len(line.strip()) >= MIN_STRING_LEN
+        ], False
     lines: list[str] = []
     for elem in root.iter():
         tag = elem.tag.rsplit("}", 1)[-1]
@@ -803,42 +821,44 @@ def _strings_xml_lines(data: bytes) -> list[str]:
                 val = "".join(child.itertext()).strip()
                 if val:
                     lines.append(f'{name} = "{val}"' if name else val)
-    return lines
+    return lines, False
 
 
-def _arsc_lines(data: bytes) -> list[str]:
+def _arsc_lines(data: bytes) -> tuple[list[str], bool]:
     if len(data) < _RES_TABLE_HDR_BYTES:
-        return []
+        return [], False
     chunk_type, header_size, chunk_size = struct.unpack_from("<HHI", data, 0)
     if (
         chunk_type != _RES_TABLE_TYPE
         or header_size < _RES_TABLE_HDR_BYTES
         or chunk_size > len(data)
     ):
-        return []
+        return [], False
     pos = header_size
     global_strings: list[str] = []
     used_indices: set[int] = set()
     lines: list[str] = []
+    truncated = False
 
     while pos + _RES_CHUNK_HDR_BYTES <= chunk_size:
         sub_type, sub_hdr, sub_size = struct.unpack_from("<HHI", data, pos)
         if sub_size < _RES_CHUNK_HDR_BYTES or pos + sub_size > chunk_size:
             break
         if sub_type == _RES_STRING_POOL_TYPE and not global_strings:
-            global_strings, _ = _decode_res_string_pool(data, pos)
+            global_strings, _, pool_truncated = _decode_res_string_pool(data, pos)
+            truncated = truncated or pool_truncated
         elif sub_type == _RES_TABLE_PACKAGE_TYPE and sub_hdr >= _RES_PKG_MIN_HDR_BYTES:
-            lines.extend(
-                _walk_arsc_package(
-                    data[pos : pos + sub_size], sub_hdr, global_strings, used_indices
-                )
+            pkg_lines, pkg_truncated = _walk_arsc_package(
+                data[pos : pos + sub_size], sub_hdr, global_strings, used_indices
             )
+            lines.extend(pkg_lines)
+            truncated = truncated or pkg_truncated
         pos += sub_size
 
     for idx, text in enumerate(global_strings):
         if idx not in used_indices and len(text) >= MIN_STRING_LEN:
             lines.append(text)
-    return lines
+    return lines, truncated
 
 
 def _walk_arsc_package(
@@ -846,13 +866,14 @@ def _walk_arsc_package(
     pkg_hdr: int,
     global_strings: list[str],
     used_indices: set[int],
-) -> list[str]:
+) -> tuple[list[str], bool]:
     if len(pkg_data) < _RES_PKG_MIN_HDR_BYTES:
-        return []
+        return [], False
     key_strings_off = struct.unpack_from("<I", pkg_data, 276)[0]
     key_strings: list[str] = []
+    truncated = False
     if key_strings_off and key_strings_off < len(pkg_data):
-        key_strings, _ = _decode_res_string_pool(pkg_data, key_strings_off)
+        key_strings, _, truncated = _decode_res_string_pool(pkg_data, key_strings_off)
 
     lines: list[str] = []
     pos = pkg_hdr
@@ -874,7 +895,7 @@ def _walk_arsc_package(
                 lines=lines,
             )
         pos += sub_size
-    return lines
+    return lines, truncated
 
 
 def _collect_arsc_type_entries(
@@ -935,6 +956,32 @@ def _flatten_structured(value: Any, *, prefix: str = "") -> list[str]:
     return lines
 
 
+def _write_apk_entries(
+    zf: zipfile.ZipFile,
+    infos: list[zipfile.ZipInfo],
+    writer: _OutputWriter,
+    *,
+    remaining_read: int,
+    max_entry_bytes: int,
+    parser: Callable[[bytes], tuple[list[str], bool]],
+    in_config: bool,
+) -> int:
+    for info in infos:
+        if remaining_read <= 0 or writer.remaining_total_bytes == 0:
+            writer.truncated = True
+            break
+        data = _read_zip_entry(zf, info, max_bytes=max_entry_bytes, remaining_total=remaining_read)
+        if data is None:
+            writer.truncated = True
+            continue
+        remaining_read -= len(data)
+        lines, entry_truncated = parser(data)
+        if entry_truncated:
+            writer.truncated = True
+        writer.write_lines(_clean_label(info.filename), "utf-8", lines, in_config=in_config)
+    return remaining_read
+
+
 def _extract_apk_strings(source: BinaryIO, writer: _OutputWriter) -> None:
     try:
         with zipfile.ZipFile(source, "r") as zf:
@@ -949,51 +996,37 @@ def _extract_apk_strings(source: BinaryIO, writer: _OutputWriter) -> None:
             )
             arsc_infos = [info for info in infos if info.filename == "resources.arsc"]
 
-            remaining_read = MAX_TOTAL_READ_BYTES
-            for info in xml_infos[:MAX_BUNDLE_FILES]:
-                if remaining_read <= 0 or writer.remaining_total_bytes == 0:
-                    writer.truncated = True
-                    break
-                data = _read_zip_entry(
-                    zf, info, max_bytes=MAX_CONFIG_ENTRY_BYTES, remaining_total=remaining_read
-                )
-                if data is None:
-                    writer.truncated = True
-                    continue
-                remaining_read -= len(data)
-                writer.write_lines(
-                    _clean_label(info.filename), "utf-8", _strings_xml_lines(data), in_config=True
-                )
-
-            for info in arsc_infos:
-                if remaining_read <= 0 or writer.remaining_total_bytes == 0:
-                    writer.truncated = True
-                    break
-                data = _read_zip_entry(
-                    zf, info, max_bytes=MAX_ZIP_ENTRY_BYTES, remaining_total=remaining_read
-                )
-                if data is None:
-                    writer.truncated = True
-                    continue
-                remaining_read -= len(data)
-                writer.write_lines("resources.arsc", "utf-8", _arsc_lines(data), in_config=True)
-
+            if len(xml_infos) > MAX_BUNDLE_FILES:
+                writer.truncated = True
+            remaining_read = _write_apk_entries(
+                zf,
+                xml_infos[:MAX_BUNDLE_FILES],
+                writer,
+                remaining_read=MAX_TOTAL_READ_BYTES,
+                max_entry_bytes=MAX_CONFIG_ENTRY_BYTES,
+                parser=_strings_xml_lines,
+                in_config=True,
+            )
+            remaining_read = _write_apk_entries(
+                zf,
+                arsc_infos,
+                writer,
+                remaining_read=remaining_read,
+                max_entry_bytes=MAX_ZIP_ENTRY_BYTES,
+                parser=_arsc_lines,
+                in_config=True,
+            )
             if len(dex_infos) > MAX_DEX_FILES:
                 writer.truncated = True
-            for info in dex_infos[:MAX_DEX_FILES]:
-                if remaining_read <= 0 or writer.remaining_total_bytes == 0:
-                    writer.truncated = True
-                    break
-                data = _read_zip_entry(
-                    zf, info, max_bytes=MAX_ZIP_ENTRY_BYTES, remaining_total=remaining_read
-                )
-                if data is None:
-                    writer.truncated = True
-                    continue
-                remaining_read -= len(data)
-                writer.write_lines(
-                    _clean_label(info.filename), "utf-8", _dex_strings(data), in_config=False
-                )
+            _write_apk_entries(
+                zf,
+                dex_infos[:MAX_DEX_FILES],
+                writer,
+                remaining_read=remaining_read,
+                max_entry_bytes=MAX_ZIP_ENTRY_BYTES,
+                parser=_dex_strings,
+                in_config=False,
+            )
     except zipfile.BadZipFile as exc:
         raise BinaryStringRejected("corrupt_binary") from exc
 
@@ -1004,7 +1037,14 @@ def _plist_lines(data: bytes) -> list[str]:
         return []
     try:
         loaded = plistlib.loads(data)
-    except (plistlib.InvalidFileException, ValueError, TypeError, OverflowError):
+    except (
+        plistlib.InvalidFileException,
+        ExpatError,
+        ValueError,
+        TypeError,
+        OverflowError,
+        RecursionError,
+    ):
         return []
     return _flatten_structured(loaded)
 

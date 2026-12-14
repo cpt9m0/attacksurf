@@ -35,10 +35,15 @@ links verified-root endpoints into the asset graph (`RelationKind.REFERENCES`), 
   `CHANGELOG.md`.
 - Opened PR #253 and refreshed `sandbox-images.lock` with the multi-arch digests from CI's
   `analyzer-lock` run on commit `1641806`.
+- Addressed Codex review comments on PR #253: fixed standalone host/port regex parsing in
+  `sandbox_tools/references.py`, bounded decoded string-pool and DEX allocations during decoding
+  and caught `ExpatError` for malformed IPA plists in `sandbox_tools/binary_strings.py`, with
+  regression tests.
 
 ## Next step
 
-Wait for CI (including `analyzer-lock`) on PR #253, mark PR #253 ready for review, and merge;
+Wait for CI (including `analyzer-lock`) on PR #253, refresh `sandbox-images.lock` from CI's
+`analyzer-lock` output for the `sandbox_tools/` fixes, mark PR #253 ready for review, and merge;
 next epic #68 issue is #105 (Android APK analysis) / #107 (iOS IPA analysis).
 
 ## Notes for the next agent

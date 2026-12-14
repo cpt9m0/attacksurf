@@ -455,6 +455,7 @@ def test_extract_ipa_xml_binary_plist_and_json_and_blocks_entities(tmp_path: Pat
             "Payload/App.app/Info.plist": xml_plist,
             "Payload/App.app/Settings.plist": bin_plist,
             "Payload/App.app/Evil.plist": entity_plist,
+            "Payload/App.app/Broken.plist": b"<plist><dict>",
             "Payload/App.app/config.json": cfg_json,
         },
     )
@@ -468,6 +469,7 @@ def test_extract_ipa_xml_binary_plist_and_json_and_blocks_entities(tmp_path: Pat
     assert 'Token = "stripe_key_placeholder"' in by_source["Payload/App.app/Settings.plist"][1]
     assert 'endpoint = "https://json.acme.com"' in by_source["Payload/App.app/config.json"][1]
     assert "Payload/App.app/Evil.plist" not in by_source
+    assert "Payload/App.app/Broken.plist" not in by_source
 
 
 def test_rejects_zip_bomb_symlink_unsafe_path_and_non_binary(
@@ -498,3 +500,53 @@ def test_rejects_zip_bomb_symlink_unsafe_path_and_non_binary(
     with pytest.raises(BinaryStringRejected) as exc3:
         extract_binary_strings(text, tmp_path / "out_txt")
     assert exc3.value.reason == "unsupported_format"
+
+
+def test_bounds_repeated_offset_arsc_and_dex_string_pools(tmp_path: Path) -> None:
+    repeated_val = "A" * 4096
+    raw_val = repeated_val.encode("utf-8")
+    repeat_count = 1500
+
+    # 1. Repeated-offset ARSC string pool: 1,500 offsets pointing to one 4 KiB string (~6 MiB).
+    pool_entry = (
+        bytes([0x80 | (4096 >> 8), 4096 & 0xFF, 0x80 | (len(raw_val) >> 8), len(raw_val) & 0xFF])
+        + raw_val
+        + b"\x00"
+    )
+    pool_hdr_size = 28
+    strings_start = pool_hdr_size + repeat_count * 4
+    pool_size = strings_start + len(pool_entry)
+    pool = (
+        struct.pack(
+            "<HHI5I", 0x0001, pool_hdr_size, pool_size, repeat_count, 0, 1 << 8, strings_start, 0
+        )
+        + struct.pack(f"<{repeat_count}I", *([0] * repeat_count))
+        + pool_entry
+    )
+    arsc = struct.pack("<HHII", 0x0002, 12, 12 + len(pool), 1) + pool
+
+    # 2. Repeated-offset DEX string table: 1,500 offsets pointing to one 4 KiB string.
+    dex_hdr_size = 112
+    str_off = dex_hdr_size + repeat_count * 4
+    dex_buf = bytearray(str_off)
+    dex_buf[0:8] = b"dex\n035\x00"
+    struct.pack_into("<I", dex_buf, 40, 0x12345678)
+    struct.pack_into("<2I", dex_buf, 56, repeat_count, dex_hdr_size)
+    for idx in range(repeat_count):
+        struct.pack_into("<I", dex_buf, dex_hdr_size + idx * 4, str_off)
+    dex_buf.extend(_encode_uleb128(len(repeated_val)))
+    dex_buf.extend(raw_val + b"\x00")
+    struct.pack_into("<I", dex_buf, 32, len(dex_buf))
+
+    apk_path = _make_zip(
+        tmp_path / "repeated_pool.apk",
+        {
+            "AndroidManifest.xml": b"manifest",
+            "resources.arsc": arsc,
+            "classes.dex": bytes(dex_buf),
+        },
+    )
+    res = extract_binary_strings(apk_path, tmp_path / "out_pool")
+    assert res.format == "apk"
+    assert res.truncated is True
+    assert res.total_bytes <= binary_strings.MAX_TOTAL_OUTPUT_BYTES

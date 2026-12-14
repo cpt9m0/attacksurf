@@ -101,7 +101,12 @@ _REVERSE_DNS_PREFIXES = (
     "apple.",
 )
 _STANDALONE_HOST_PORT_RE = re.compile(
-    r"^\[?(?P<host>[a-z0-9.:-]+)\]?(?::(?P<port>[1-9][0-9]{0,4}))?$", re.IGNORECASE
+    r"^(?:"
+    r"\[(?P<ipv6>[a-f0-9:.]+)\](?::(?P<ipv6_port>[1-9][0-9]{0,4}))?"
+    r"|(?P<bare_ipv6>[a-f0-9]{0,4}:[a-f0-9:.]*:[a-f0-9:.]*)"
+    r"|(?P<host>[a-z0-9.-]+)(?::(?P<port>[1-9][0-9]{0,4}))?"
+    r")$",
+    re.IGNORECASE,
 )
 _MAX_PORT = 65535
 _MIN_REVERSE_DNS_LABELS = 3
@@ -270,9 +275,13 @@ def _standalone_binary_candidates(text: str) -> Iterable[Candidate]:
         if not stripped or len(stripped) > _MAX_HOST_LENGTH + 8:
             continue
         m = _STANDALONE_HOST_PORT_RE.fullmatch(stripped)
-        if m is None or (m["port"] is not None and int(m["port"]) > _MAX_PORT):
+        if m is None:
             continue
-        host = _host(m["host"])
+        raw_host = m["ipv6"] or m["bare_ipv6"] or m["host"]
+        raw_port = m["ipv6_port"] or m["port"]
+        if raw_host is None or (raw_port is not None and int(raw_port) > _MAX_PORT):
+            continue
+        host = _host(raw_host)
         if host is not None and not _is_binary_noise_hostname(host):
             yield Candidate(host, in_config=False)
 
