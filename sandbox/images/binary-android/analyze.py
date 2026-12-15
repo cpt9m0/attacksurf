@@ -55,6 +55,11 @@ MAX_NSC_DOMAINS = 50
 MAX_CERTIFICATES = 16
 MAX_STRING_LEN = 256
 MAX_DN_LEN = 512
+MAX_VERSION_NAME_LEN = 128
+MAX_VERSION_CODE_LEN = 64
+MAX_SCHEME_LEN = 64
+_MIN_SDK_INT = 1
+_MAX_SDK_INT = 1000
 
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
 _AXML_MAGIC = b"\x03\x00\x08\x00"
@@ -196,6 +201,20 @@ def _parse_int(value: str | int | None) -> int | None:
         return int(text, 0)
     except ValueError:
         return None
+
+
+def _parse_sdk_int(value: str | int | None) -> int | None:
+    parsed = _parse_int(value)
+    if parsed is None or not (_MIN_SDK_INT <= parsed <= _MAX_SDK_INT):
+        return None
+    return parsed
+
+
+def _clamp_sdk_int(value: str | int | None) -> int:
+    parsed = _parse_int(value)
+    if parsed is None:
+        return _MIN_SDK_INT
+    return max(_MIN_SDK_INT, min(parsed, _MAX_SDK_INT))
 
 
 def _read_exact(source: BinaryIO, offset: int, size: int) -> bytes:
@@ -577,7 +596,9 @@ def _collect_filter_links(
         hosts: set[str] = set()
         ports: set[int] = set()
         for data in flt.findall("data"):
-            if raw_scheme := _sanitize_optional(data.get(f"{ANDROID_NS}scheme")):
+            if raw_scheme := _sanitize_optional(
+                data.get(f"{ANDROID_NS}scheme"), max_len=MAX_SCHEME_LEN
+            ):
                 schemes.add(raw_scheme.lower())
             if raw_host := _sanitize_optional(data.get(f"{ANDROID_NS}host")):
                 host = raw_host.lower().removeprefix("*.")
@@ -647,6 +668,8 @@ def _extract_components_and_links(
 ) -> tuple[list[dict[str, Any]], bool, list[dict[str, Any]], bool]:
     app = manifest.find("application")
     if app is None:
+        return [], False, [], False
+    if _parse_bool(app.get(f"{ANDROID_NS}enabled")) is False:
         return [], False, [], False
 
     exported: list[dict[str, Any]] = []
@@ -809,12 +832,13 @@ def analyze_apk(path: Path) -> dict[str, Any]:
 
     package = _sanitize_optional(apk.get_package())
     version_code = _sanitize_optional(
-        str(apk.get_androidversion_code()) if apk.get_androidversion_code() is not None else None
+        str(apk.get_androidversion_code()) if apk.get_androidversion_code() is not None else None,
+        max_len=MAX_VERSION_CODE_LEN,
     )
-    version_name = _sanitize_optional(apk.get_androidversion_name())
-    min_sdk = _parse_int(apk.get_min_sdk_version())
-    target_sdk = _parse_int(apk.get_target_sdk_version())
-    effective_target = int(apk.get_effective_target_sdk_version())
+    version_name = _sanitize_optional(apk.get_androidversion_name(), max_len=MAX_VERSION_NAME_LEN)
+    min_sdk = _parse_sdk_int(apk.get_min_sdk_version())
+    target_sdk = _parse_sdk_int(apk.get_target_sdk_version())
+    effective_target = _clamp_sdk_int(apk.get_effective_target_sdk_version())
 
     app = manifest.find("application")
     debuggable = False

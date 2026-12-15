@@ -357,6 +357,101 @@ def test_binary_android_trims_oversized_observation_details_under_16kib() -> Non
     assert len(raw_bytes) <= MAX_ASSET_DETAILS_BYTES
 
 
+def test_binary_android_nsc_cleartext_uses_target_sdk_default_ignoring_manifest_flag() -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    # API 24+: parsed NSC overrides manifest android:usesCleartextTraffic, using targetSdk default.
+    nsc_without_base = {
+        "config_path": "res/xml/network_security_config.xml",
+        "parsed": True,
+        "base_cleartext_permitted": None,
+        "base_trusts_user_cas": False,
+        "cleartext_domains": [],
+        "user_ca_domains": [],
+        "debug_overrides_user_cas": False,
+    }
+    sdk27_manifest_false = _ok_bytes(
+        min_sdk=27,
+        target_sdk=27,
+        effective_target_sdk=27,
+        uses_cleartext_traffic=False,
+        network_security_config=nsc_without_base,
+    )
+    out_sdk27 = BinaryAndroid().run(_ctx(SandboxResult(0, sdk27_manifest_false)), asset)
+    assert len(out_sdk27.findings) == 1
+    assert out_sdk27.findings[0].rule_id == "binary.android.cleartext_traffic"
+    assert out_sdk27.findings[0].evidence[0].data["source"] == "nsc_implicit_target_sdk_under_28"
+
+    sdk34_manifest_true = _ok_bytes(
+        min_sdk=26,
+        target_sdk=34,
+        effective_target_sdk=34,
+        uses_cleartext_traffic=True,
+        network_security_config=nsc_without_base,
+    )
+    out_sdk34 = BinaryAndroid().run(_ctx(SandboxResult(0, sdk34_manifest_true)), asset)
+    assert out_sdk34.findings == ()
+
+    # When NSC failed to parse, manifest android:usesCleartextTraffic still applies.
+    unparsed_nsc = _ok_bytes(
+        min_sdk=26,
+        target_sdk=34,
+        effective_target_sdk=34,
+        uses_cleartext_traffic=True,
+        network_security_config={**nsc_without_base, "parsed": False},
+    )
+    out_unparsed = BinaryAndroid().run(_ctx(SandboxResult(0, unparsed_nsc)), asset)
+    assert len(out_unparsed.findings) == 1
+    assert out_unparsed.findings[0].evidence[0].data["source"] == "manifest_uses_cleartext_traffic"
+
+
+def test_binary_android_trims_oversized_nsc_domains_and_signing_certs_under_16kib() -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    long_domains = [f"d{i:02d}." + ("a" * 245) + ".org" for i in range(50)]
+    nsc_payload = _ok_bytes(
+        network_security_config={
+            "config_path": "res/xml/network_security_config.xml",
+            "parsed": True,
+            "base_cleartext_permitted": False,
+            "base_trusts_user_cas": False,
+            "cleartext_domains": long_domains,
+            "user_ca_domains": long_domains,
+            "debug_overrides_user_cas": False,
+        }
+    )
+    out_nsc = BinaryAndroid().run(_ctx(SandboxResult(0, nsc_payload)), asset)
+    assert {f.rule_id for f in out_nsc.findings} == {
+        "binary.android.cleartext_traffic",
+        "binary.android.user_cas_trusted",
+    }
+    nsc_bytes = json.dumps(out_nsc.observations[0].details, ensure_ascii=False).encode("utf-8")
+    assert len(nsc_bytes) <= MAX_ASSET_DETAILS_BYTES
+
+    long_dn = "Common Name: " + ("C" * 499)
+    certs = [
+        {
+            "sha256": f"{i:064x}",
+            "subject": long_dn,
+            "issuer": long_dn,
+            "not_before": "2026-01-01T00:00:00+00:00",
+            "not_after": "2035-12-30T00:00:00+00:00",
+            "self_signed": True,
+            "is_debug": i == 0,
+        }
+        for i in range(16)
+    ]
+    certs_payload = _ok_bytes(
+        signing={
+            "signed": True,
+            "schemes": ["v2"],
+            "certificates": certs,
+        }
+    )
+    out_certs = BinaryAndroid().run(_ctx(SandboxResult(0, certs_payload)), asset)
+    assert {f.rule_id for f in out_certs.findings} == {"binary.android.debug_certificate"}
+    cert_bytes = json.dumps(out_certs.observations[0].details, ensure_ascii=False).encode("utf-8")
+    assert len(cert_bytes) <= MAX_ASSET_DETAILS_BYTES
+
+
 @pytest.mark.parametrize(
     ("result", "expected_msg"),
     [

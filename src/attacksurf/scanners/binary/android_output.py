@@ -215,18 +215,11 @@ def _evaluate_cleartext(android: AndroidPayload, *, target_value: str) -> RawFin
             reason = "nsc_base_config"
         elif non_loopback_domains:
             reason = "nsc_domain_config"
-        elif nsc.base_cleartext_permitted is None and (
-            android.uses_cleartext_traffic is True
-            or (
-                android.uses_cleartext_traffic is None
-                and android.effective_target_sdk < _CLEARTEXT_DEFAULT_MIN_TARGET_SDK
-            )
+        elif (
+            nsc.base_cleartext_permitted is None
+            and android.effective_target_sdk < _CLEARTEXT_DEFAULT_MIN_TARGET_SDK
         ):
-            reason = (
-                "manifest_uses_cleartext_traffic"
-                if android.uses_cleartext_traffic is True
-                else "implicit_target_sdk_under_28"
-            )
+            reason = "nsc_implicit_target_sdk_under_28"
     elif android.uses_cleartext_traffic is True:
         reason = "manifest_uses_cleartext_traffic"
     elif (
@@ -340,6 +333,23 @@ def _extract_deep_link_references(android: AndroidPayload) -> tuple[StaticRefere
     return tuple(refs.values())
 
 
+def _trim_list_field(
+    container: dict[str, JsonValue],
+    key: str,
+    observation: Mapping[str, JsonValue],
+    *,
+    trunc_key: str | None = None,
+) -> None:
+    while (
+        isinstance(items := container.get(key), list)
+        and items
+        and _encoded_size(observation) > MAX_ASSET_DETAILS_BYTES
+    ):
+        container[key] = items[: len(items) // 2]
+        if trunc_key is not None:
+            container[trunc_key] = True
+
+
 def _build_android_details(android: AndroidPayload) -> dict[str, JsonValue]:
     details: dict[str, JsonValue] = android.model_dump(mode="json")
     observation: dict[str, JsonValue] = {"android": details}
@@ -350,31 +360,32 @@ def _build_android_details(android: AndroidPayload) -> dict[str, JsonValue]:
         ("permissions", "permissions_truncated"),
         ("exported_components", "exported_components_truncated"),
         ("deep_links", "deep_links_truncated"),
+        ("dangerous_permissions", None),
     ):
-        while (
-            isinstance(items := details.get(key), list)
-            and items
-            and _encoded_size(observation) > MAX_ASSET_DETAILS_BYTES
-        ):
-            details[key] = items[: len(items) // 2]
-            details[trunc_key] = True
+        _trim_list_field(details, key, observation, trunc_key=trunc_key)
 
-    while (
-        isinstance(perms := details.get("dangerous_permissions"), list)
-        and perms
-        and _encoded_size(observation) > MAX_ASSET_DETAILS_BYTES
-    ):
-        details["dangerous_permissions"] = perms[: len(perms) // 2]
+    if isinstance(nsc := details.get("network_security_config"), dict):
+        _trim_list_field(nsc, "cleartext_domains", observation)
+        _trim_list_field(nsc, "user_ca_domains", observation)
 
-    if _encoded_size(observation) > MAX_ASSET_DETAILS_BYTES:
-        details["permissions"] = []
-        details["permissions_truncated"] = True
-        details["exported_components"] = []
-        details["exported_components_truncated"] = True
-        details["deep_links"] = []
-        details["deep_links_truncated"] = True
-        details["dangerous_permissions"] = []
-    return observation
+    if isinstance(signing := details.get("signing"), dict):
+        _trim_list_field(signing, "certificates", observation)
+
+    if _encoded_size(observation) <= MAX_ASSET_DETAILS_BYTES:
+        return observation
+
+    return {
+        "android": {
+            "package": android.package,
+            "version_code": android.version_code,
+            "version_name": android.version_name,
+            "min_sdk": android.min_sdk,
+            "target_sdk": android.target_sdk,
+            "effective_target_sdk": android.effective_target_sdk,
+            "debuggable": android.debuggable,
+            "details_truncated": True,
+        }
+    }
 
 
 def parse_binary_android_output(result: SandboxResult, *, target: AssetRef) -> ScanOutput:

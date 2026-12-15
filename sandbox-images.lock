@@ -1,5 +1,5 @@
 {
-  "binary-android": "ghcr.io/cpt9m0/attacksurf-sandbox-binary-android@sha256:cdb810e9cb761495f1985a20fa164e5cf5cd9994c46657799a44848b7451b25d",
+  "binary-android": "ghcr.io/cpt9m0/attacksurf-sandbox-binary-android@sha256:11086053df482a8691bf92875ccc408952e554060703176f05668dcd3b81501b",
   "binary-native": "ghcr.io/cpt9m0/attacksurf-sandbox-binary-native@sha256:dbf4de1bbe6e287f11ca809e7e880afab02ac32509e8f4cc51841e735918a319",
   "gitleaks": "ghcr.io/cpt9m0/attacksurf-sandbox-gitleaks@sha256:9a811e130f1ee174134fe9bdcaf7574499fab74f295fbb38600ebd7aee93ed22",
   "opengrep": "ghcr.io/cpt9m0/attacksurf-sandbox-opengrep@sha256:32c86c8f52f95224bc0a2880c8fd5930a521b61242729592ece66779ad91e32b",
