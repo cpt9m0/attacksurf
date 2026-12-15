@@ -539,6 +539,9 @@ def test_binary_native_rejects_apk_lib_ratio_bomb_and_path_traversal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     analyze = _load_binary_native_analyze(monkeypatch)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("TMPDIR", str(scratch))
     # Traversal entry outside lib/<abi>/<name>.so is ignored; valid non-ELF .so skipped cleanly.
     apk_path = tmp_path / "weird.apk"
     with zipfile.ZipFile(apk_path, "w") as zf:
@@ -548,6 +551,7 @@ def test_binary_native_rejects_apk_lib_ratio_bomb_and_path_traversal(
     res = analyze.analyze_binary(apk_path)
     assert res["format"] == "apk"
     assert res["slices"] == []
+    assert list(scratch.iterdir()) == []
 
     # Ratio bomb (>100:1 after 1 MiB) in lib/<abi>/*.so is rejected with ratio_cap.
     bomb_buf = io.BytesIO()
@@ -558,6 +562,7 @@ def test_binary_native_rejects_apk_lib_ratio_bomb_and_path_traversal(
     bomb_path.write_bytes(bomb_buf.getvalue())
     with pytest.raises(analyze.BinaryRejected, match="ratio_cap"):
         analyze.analyze_binary(bomb_path)
+    assert list(scratch.iterdir()) == []
 
 
 def test_binary_android_rejects_xxe_doctype_in_plain_xml_nsc(
