@@ -2,7 +2,7 @@
 # Sandbox analyzer for native executables: ELF, PE, and Mach-O (ADR 0016, ADR 0018, #102).
 # Same digest-pinned base as the root Dockerfile; Dependabot watches both.
 
-FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
+FROM python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
 LABEL org.opencontainers.image.title="attacksurf binary-native analyzer" \
       org.opencontainers.image.description="Networkless LIEF static analyzer for ELF, PE, and Mach-O binaries."
 
