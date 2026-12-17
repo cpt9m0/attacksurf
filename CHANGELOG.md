@@ -6,6 +6,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
 ## [Unreleased]
 
 ### Added
+- Android APK SDK inventory and vulnerable library detection (`#106`, ADR 0045): added stdlib-only
+  `sandbox_tools/android_sdks.py` (reusing the `osv-scanner` image via `image_key` as
+  `binary-android-sdks` with read-only `/data/osv`), detecting bundled SDKs and privacy trackers
+  from `META-INF/*.version`, Gradle `dependencies.pb` / Play & Firebase `.properties`, Maven
+  `pom.properties`, and `classes*.dex` `type_ids` prefixes; added `binary.android.sdks` scanner
+  and `binary.android.vulnerable_library` rule matching offline OSV Maven advisories enriched with
+  CISA KEV and FIRST EPSS (`scanners/osv_matching.py`), storing bounded SDK/tracker inventory in
+  `Asset.details["android_sdks"]`, and adding `tests/fixtures/binary_android/apk_sdks.apk`.
 - Static Android APK analysis (`#105`, ADR 0044): added the networkless `binary-android` sandbox
   image (`androguard==4.1.4`), `binary.android` scanner with nine manifest, signing, and Network
   Security Config rules (`binary.android.debuggable`, `allow_backup`, `cleartext_traffic`,

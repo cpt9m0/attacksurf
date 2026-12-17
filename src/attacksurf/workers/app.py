@@ -12,6 +12,7 @@ from attacksurf.infra.queue import celery_config
 from attacksurf.infra.sentry import init_sentry
 from attacksurf.sandbox_staging import UnsafeStagingRoot, ensure_staging_root
 from attacksurf.scanners.binary import android as _binary_android  # noqa: F401
+from attacksurf.scanners.binary import android_sdks as _binary_android_sdks  # noqa: F401
 from attacksurf.scanners.binary import native as _binary_native  # noqa: F401
 from attacksurf.scanners.binary import secrets as _binary_secrets  # noqa: F401
 from attacksurf.scanners.code import config as _code_config  # noqa: F401

@@ -60,6 +60,7 @@ def write_lock(tmp_path: Path, content: str) -> Path:
 def test_catalog_contains_all_production_analyzers_with_bounded_wall_times() -> None:
     assert [spec.name for spec in CATALOG] == [
         "binary-android",
+        "binary-android-sdks",
         "binary-native",
         "binary-secrets",
         "gitleaks",
@@ -77,7 +78,19 @@ def test_catalog_contains_all_production_analyzers_with_bounded_wall_times() -> 
     assert android.wall_time_seconds == 120
     assert android.limits == SandboxLimits()
 
-    native = CATALOG[1]
+    android_sdks = CATALOG[1]
+    assert android_sdks.image_key == "osv-scanner"
+    assert android_sdks.command == (
+        "/usr/local/bin/python",
+        "-I",
+        "-m",
+        "attacksurf.sandbox_tools.android_sdks",
+        "/input/artifact",
+    )
+    assert android_sdks.wall_time_seconds == 180
+    assert android_sdks.limits == SandboxLimits()
+
+    native = CATALOG[2]
     assert native.command == (
         "/usr/local/bin/python",
         "/opt/binary-native/analyze.py",
@@ -86,7 +99,7 @@ def test_catalog_contains_all_production_analyzers_with_bounded_wall_times() -> 
     assert native.wall_time_seconds == 120
     assert native.limits == SandboxLimits()
 
-    binary_secrets = CATALOG[2]
+    binary_secrets = CATALOG[3]
     assert binary_secrets.image_key == "gitleaks"
     assert binary_secrets.command == (
         "/usr/local/bin/python",
@@ -98,7 +111,7 @@ def test_catalog_contains_all_production_analyzers_with_bounded_wall_times() -> 
     assert binary_secrets.wall_time_seconds == 180
     assert binary_secrets.limits == SandboxLimits()
 
-    gitleaks = CATALOG[3]
+    gitleaks = CATALOG[4]
     assert gitleaks.command == (
         "/usr/local/bin/python",
         "-I",
@@ -109,7 +122,7 @@ def test_catalog_contains_all_production_analyzers_with_bounded_wall_times() -> 
     assert gitleaks.wall_time_seconds == 180
     assert gitleaks.limits == SandboxLimits()
 
-    osv = CATALOG[4]
+    osv = CATALOG[5]
     assert osv.command == (
         "/usr/local/bin/python",
         "-I",
@@ -120,7 +133,7 @@ def test_catalog_contains_all_production_analyzers_with_bounded_wall_times() -> 
     assert osv.wall_time_seconds == 180
     assert osv.limits == SandboxLimits()
 
-    trivy = CATALOG[5]
+    trivy = CATALOG[6]
     assert trivy.command == (
         "/usr/local/bin/python",
         "-I",
@@ -131,7 +144,7 @@ def test_catalog_contains_all_production_analyzers_with_bounded_wall_times() -> 
     assert trivy.wall_time_seconds == 180
     assert trivy.limits == SandboxLimits()
 
-    opengrep = CATALOG[6]
+    opengrep = CATALOG[7]
     assert opengrep.command == (
         "/usr/local/bin/python",
         "-I",

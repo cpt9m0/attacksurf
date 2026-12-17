@@ -31,7 +31,9 @@ from attacksurf.sandbox_launcher.runner import run_sandbox
 from attacksurf.sandbox_launcher.server import make_server as make_launcher
 from attacksurf.sandbox_proxy.policy import SandboxPolicy, load_images
 from attacksurf.sandbox_proxy.server import make_server as make_proxy
+from attacksurf.scanners.binary.android_sdks import BinaryAndroidSdks
 from attacksurf.scanners.code.deps import CodeDeps
+from tests.binary_fixtures import CORPUS
 from tests.docker_fakes import serving
 from tests.git_pack_fixtures import single_commit_pack
 from tests.integration.sandbox.conftest import WALL_TIME_SECONDS, docker
@@ -39,6 +41,7 @@ from tests.unit.infra.test_scope_guard import StubDns, StubHttp
 
 ROOT = Path(__file__).resolve().parents[3]
 OSV_FIXTURES = ROOT / "tests" / "fixtures" / "osv"
+ANDROID_FIXTURES = ROOT / "tests" / "fixtures" / "binary_android"
 OSV_VOLUME = "attacksurf_osv"
 _TEST_VOLUME_LABEL = "1"
 
@@ -349,3 +352,63 @@ def test_osv_scanner_fails_closed_when_snapshot_is_stale(
     )
     with pytest.raises(ScannerError, match="older than 7 days"):
         CodeDeps().run(ctx, asset)
+
+
+def test_binary_android_sdks_matches_okhttp_and_extracts_trackers_in_sandbox(
+    osv_image_id: str,
+    osv_runner: LauncherSandboxRunner,
+    stage_archive: Callable[[bytes], UUID],
+) -> None:
+    _populate_osv_volume(osv_image_id, synced_at=datetime.now(UTC))
+    apk_id = stage_archive((ANDROID_FIXTURES / "apk_sdks.apk").read_bytes())
+    asset = AssetRef(type=AssetType.BINARY, value="sha256:" + "a" * 64)
+    ctx = ScanContext(
+        org_id=uuid4(),
+        scan_id=uuid4(),
+        root_asset=asset,
+        profile="binary_static",
+        runtime=ScannerRuntime(
+            dns=StubDns(),  # type: ignore[arg-type]
+            http=StubHttp(),  # type: ignore[arg-type]
+            sandbox=osv_runner,
+        ),
+        artifact_id=apk_id,
+    )
+    output = BinaryAndroidSdks().run(ctx, asset)
+    assert len(output.findings) == 1
+    finding = output.findings[0]
+    assert finding.rule_id == "binary.android.vulnerable_library"
+    assert finding.location == "Maven:com.squareup.okhttp3:okhttp@4.9.1"
+    assert finding.severity is Severity.HIGH
+    assert finding.confidence is Confidence.HIGH
+    ev = finding.evidence[0].data
+    assert ev["fixed_versions"] == ["4.9.2"]
+    assert ev["advisories"][0]["id"] == "GHSA-3cqm-mf7h-prrj"  # type: ignore[index]
+    assert ev["advisories"][0]["cve_aliases"] == ["CVE-2021-0341"]  # type: ignore[index]
+
+    details = output.observations[0].details["android_sdks"]
+    assert isinstance(details, dict)
+    assert details["build_metadata"]["agp_version"] == "8.3.1"  # type: ignore[index]
+    tracker_names = {t["name"] for t in details["trackers"]}  # type: ignore[index,union-attr]
+    assert {"Firebase Analytics", "Google Mobile Ads", "AppsFlyer"} <= tracker_names
+    sources = {src for sdk in details["sdks"] for src in sdk["sources"]}  # type: ignore[index,union-attr]
+    assert {"meta_inf_version", "gradle_metadata", "dex_package"} <= sources
+
+    # Non-APK ZIP (.ipa) passes through cleanly with 0 findings and no observation.
+    ipa_id = stage_archive(CORPUS["app.ipa"])
+    ipa_ctx = ScanContext(
+        org_id=uuid4(),
+        scan_id=uuid4(),
+        root_asset=asset,
+        profile="binary_static",
+        runtime=ctx.runtime,
+        artifact_id=ipa_id,
+    )
+    ipa_out = BinaryAndroidSdks().run(ipa_ctx, asset)
+    assert ipa_out.findings == ()
+    assert ipa_out.observations == ()
+
+    # Stale OSV snapshot fails closed for APKs.
+    _populate_osv_volume(osv_image_id, synced_at=datetime.now(UTC) - timedelta(days=8))
+    with pytest.raises(ScannerError, match="older than 7 days"):
+        BinaryAndroidSdks().run(ctx, asset)

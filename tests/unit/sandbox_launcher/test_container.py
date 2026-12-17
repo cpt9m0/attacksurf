@@ -150,6 +150,21 @@ def test_osv_scanner_gets_the_osv_bind() -> None:
     validate_create(body, proxy_policy(image=OSV_IMAGE, osv_image=OSV_IMAGE))
 
 
+def test_osv_image_key_gets_the_osv_bind_and_requires_matching_osv_image() -> None:
+    spec = AnalyzerSpec(
+        name="binary-android-sdks",
+        image_key="osv-scanner",
+        command=COMMAND,
+        wall_time_seconds=180,
+    )
+    body = build_create_body(Analyzer(spec, OSV_IMAGE), ARTIFACT_DIR, "runsc")
+
+    assert host_of(body)["Binds"] == [f"{ARTIFACT_DIR}:/input:ro", "attacksurf_osv:/data/osv:ro"]
+    validate_create(body, proxy_policy(image=OSV_IMAGE, osv_image=OSV_IMAGE))
+    with pytest.raises(PolicyViolation):
+        validate_create(body, proxy_policy(image=OSV_IMAGE, osv_image=IMAGE))
+
+
 def test_other_analyzers_never_get_the_osv_bind() -> None:
     body = build_create_body(analyzer(), ARTIFACT_DIR, "runsc")
 
@@ -189,8 +204,9 @@ def test_resolved_artifact_path_feeds_the_builder(tmp_path: Path) -> None:
 @pytest.mark.parametrize("runtime", ["runsc", "runc"])
 @pytest.mark.parametrize("spec", CATALOG + FIXTURE_SPECS, ids=lambda spec: spec.name)
 def test_every_catalog_spec_builds_an_accepted_body(spec: AnalyzerSpec, runtime: str) -> None:
-    image = OSV_IMAGE if spec.name == policy.OSV_ANALYZER else IMAGE
-    osv_image = OSV_IMAGE if spec.name == policy.OSV_ANALYZER else None
+    uses_osv = (spec.image_key or spec.name) == policy.OSV_ANALYZER
+    image = OSV_IMAGE if uses_osv else IMAGE
+    osv_image = OSV_IMAGE if uses_osv else None
 
     body = build_create_body(Analyzer(spec, image), ARTIFACT_DIR, runtime)
 

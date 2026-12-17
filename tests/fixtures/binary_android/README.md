@@ -19,3 +19,8 @@ uv run python tests/fixtures/binary_android/build_apks.py
   inactive because `debuggable=false`), and `lib/arm64-v8a/libhardened.so` (0 findings).
 - `apk_domain_nsc.apk`: v1+v2 release-signed with `@xml/nsc_domains` enabling domain-level
   cleartext and user CA trust for `legacy.acme.example`.
+- `apk_sdks.apk`: v2 release-signed APK (#106) with `META-INF/com.squareup.okhttp3_okhttp.version`
+  (`4.9.1`, triggers `binary.android.vulnerable_library` for `CVE-2021-0341`),
+  `META-INF/androidx.core_core.version`, `app-metadata.properties`, `dependencies.pb`,
+  `play-services-ads.properties`, and a minimal `classes.dex` containing OkHttp, Retrofit,
+  Firebase Analytics, Google Mobile Ads, and AppsFlyer descriptors.

@@ -5,8 +5,8 @@
       "size_bytes": 993
     },
     "Maven": {
-      "sha256": "fc4ec02c644b22c9dcab2f819a2ffdf0cc29ea34c515ed45e80a2b016dd43dee",
-      "size_bytes": 538
+      "sha256": "308c96fe2c7e3841d750a1a22dfdc90605b4f5d043efa905e3e74f3f7b608ad4",
+      "size_bytes": 1028
     },
     "NuGet": {
       "sha256": "901d9d5407dae1de9b7d09247b4d9c1439bfbd8477bf336bf3a0c58f5d9e2caf",
@@ -33,9 +33,9 @@
       "size_bytes": 970
     }
   },
-  "sha256": "04610b53784e27270880552cec92771b434724ee4fdac1c64e7ff7b0e4a34dba",
+  "sha256": "4c92601cdd035b4282454001f45688204b45000073e64e6749791f0ead893a64",
   "snapshot_id": "20261201T034500Z-fixture1",
   "synced_at": "2026-12-01T03:45:00+00:00",
-  "total_bytes": 4079,
+  "total_bytes": 4569,
   "version": 1
 }

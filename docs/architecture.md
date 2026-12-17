@@ -66,7 +66,8 @@ DB, Redis or Docker credentials. Each part refuses rather than guesses:
   may embed credentials, so it is a `SecretStr` unwrapped only where connecting, and must be
   plain `http://` with a host; wall time is at most 840 s, below the proxy's 900 s, so
   the launcher's own kill fires first; `runc` is refused in prod.
-- `catalog.py`: each analyzer's command, wall-time cap, and limits are code (`binary-native`,
+- `catalog.py`: each analyzer's command, wall-time cap, and limits are code (`binary-android`,
+  `binary-android-sdks` reusing `osv-scanner`, `binary-native`, `binary-secrets` reusing `gitleaks`,
   `gitleaks`, `osv-scanner`, `trivy`, `opengrep`, `repo-verify`), and its image digest comes from
   `SANDBOX_IMAGES_LOCK`
   (default `sandbox-images.lock`); `load_catalog` keeps only analyzers present in both. The

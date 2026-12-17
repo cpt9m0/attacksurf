@@ -31,7 +31,12 @@ from attacksurf.services.uploads import (
 BINARY_SCAN_TASK = "analysis.binary_static"
 BINARY_SCANNER = "binary.native"
 BINARY_SCANNERS = ("binary.native", "binary.secrets")
-MOBILE_BINARY_SCANNERS = ("binary.native", "binary.secrets", "binary.android")
+MOBILE_BINARY_SCANNERS = (
+    "binary.native",
+    "binary.secrets",
+    "binary.android",
+    "binary.android.sdks",
+)
 _BINARY_SCAN = AnalysisRequest(
     ArtifactKind.BINARY,
     BINARY_STATIC_PROFILE,

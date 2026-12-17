@@ -2,28 +2,30 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-16 · **Branch:** `dependabot/docker/docker-images-25c4702e9f` · **Issue:** PR #255 (docker-images base bump)
+**Updated:** 2026-12-16 · **Branch:** `106-android-sdk-inventory` · **Issue:** #106 (Android SDK inventory + vulnerable libraries)
 
 ## Status
 
-PR #254 (#105 Android APK analysis) is merged on `main`. PR #255 is updated with `main`,
-`sandbox/images/binary-android/Dockerfile` aligned to `python:3.15-slim@sha256:b70a7fb`, and
-`sandbox-images.lock` regenerated and verified for all 7 production analyzers.
+Done: Android APK SDK/tracker inventory and offline OSV Maven matching (`#106`, ADR 0045) are
+implemented and verified on branch `106-android-sdk-inventory`.
 
 ## Last task
 
-- Merged `origin/main` (`295c6ca`) into `dependabot/docker/docker-images-25c4702e9f`.
-- Bumped `sandbox/images/binary-android/Dockerfile` base digest from `08a4c22` to `b70a7fb` so
-  all 9 Dockerfiles share the same pinned `python:3.15-slim` digest.
-- Regenerated and verified `sandbox-images.lock` across all 7 production analyzers using the
-  CI-pinned `moby/buildkit:v0.35.0@sha256:aa632b921ef07411d2cb77292cd34213d4f7b384001d6fceef1e1f25bf9752bb`
-  builder.
-- Verified `ruff`, `lint-imports`, `pyright`, `pre-commit`, full `pytest`, and PR #255 CI checks.
+- Added stdlib-only `sandbox_tools/android_sdks.py` (parsing `META-INF/*.version`, Gradle
+  `dependencies.pb`, Play/Firebase `.properties`, Maven `pom.properties`, and `classes*.dex`
+  `type_ids` prefixes, running `osv-scanner --offline` against `/data/osv`).
+- Registered `binary-android-sdks` (`image_key="osv-scanner"`) in `sandbox_launcher/catalog.py`
+  and updated `sandbox_launcher/container.py` so `osv-scanner`-backed specs receive `/data/osv:ro`
+  without modifying `sandbox_proxy/policy.py`.
+- Added shared `scanners/osv_matching.py`, `binary.android.sdks` scanner, `binary.android.vulnerable_library`
+  rule, `Asset.details["android_sdks"]` inventory, `apk_sdks.apk` + OSV Maven `GHSA-3cqm-mf7h-prrj`
+  fixtures, unit/DB/container tests, ADR 0045, and refreshed `sandbox-images.lock`.
 
 ## Next step
 
-Merge PR #255 once ready, then start the next epic #68 issue (#106 Android SDK inventory +
-vulnerable libraries or #107 iOS IPA analysis).
+Open PR for `#106`, then implement `#107` (iOS IPA analysis: `Info.plist`, entitlements,
+`embedded.mobileprovision`, `ats_disabled` / `ats_exceptions` / `get_task_allow` /
+`encrypted_binary`, deep links, and framework analysis).
 
 ## Open threads
 
