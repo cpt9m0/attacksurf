@@ -3,7 +3,7 @@
 # Only the standard-library tools: no third-party program, so nothing else to license or pin.
 # Same digest-pinned base as the root Dockerfile; Dependabot watches both.
 
-FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
+FROM python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
 LABEL org.opencontainers.image.title="attacksurf repo-verify step" \
       org.opencontainers.image.description="Networkless reader of the ownership proof file in a fetched Git pack."
 
