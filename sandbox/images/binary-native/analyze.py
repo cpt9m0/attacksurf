@@ -9,6 +9,7 @@ Never executes, emulates, or decrypts the input. Prints one JSON document to std
 """
 
 import argparse
+import contextlib
 import json
 import os
 import plistlib
@@ -17,6 +18,8 @@ import re
 import stat
 import struct
 import sys
+import tempfile
+import zipfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -43,6 +46,14 @@ MAX_RPATH_ENTRIES = 50
 MAX_STRING_LEN = 256
 MAX_CD_BYTES = 4 * 1024 * 1024
 MAX_CD_ENTRIES = 50_000
+MAX_APK_NATIVE_LIBS = 64
+MAX_APK_LIB_BYTES = 32 * 1024 * 1024
+MAX_APK_TOTAL_LIB_BYTES = 128 * 1024 * 1024
+MAX_RATIO_CHECK_BYTES = 1024 * 1024
+MAX_COMPRESSION_RATIO = 100
+_ZIP_SYMLINK_MODE = 0o120000
+_ZIP_ENCRYPTED_FLAG = 0x1
+_APK_LIB_RE = re.compile(r"^lib/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+\.so)$")
 
 _ELF_MAGIC = b"\x7fELF"
 _PE_OPT_MAGICS = {0x10B, 0x20B}
@@ -556,11 +567,114 @@ def _parse_slices(
     return top_format, slices, slice_libs
 
 
+def _extract_apk_lib_to_scratch(
+    zf: zipfile.ZipFile, info: zipfile.ZipInfo, scratch_dir: str
+) -> Path:
+    fd, raw_path = tempfile.mkstemp(prefix="apk-lib-", suffix=".so", dir=scratch_dir)
+    tmp_path = Path(raw_path)
+    total = 0
+    try:
+        with os.fdopen(fd, "wb") as out, zf.open(info, "r") as entry:
+            while chunk := entry.read(65536):
+                total += len(chunk)
+                if total > MAX_APK_LIB_BYTES:
+                    raise BinaryRejected("input_too_large")
+                if total > MAX_RATIO_CHECK_BYTES:
+                    compressed = max(1, info.compress_size)
+                    if total / compressed > MAX_COMPRESSION_RATIO:
+                        raise BinaryRejected("ratio_cap")
+                out.write(chunk)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return tmp_path
+
+
+def _collect_apk_lib_candidates(
+    zf: zipfile.ZipFile,
+) -> list[tuple[str, str, zipfile.ZipInfo]]:
+    candidates: list[tuple[str, str, zipfile.ZipInfo]] = []
+    for info in zf.infolist():
+        if info.is_dir():
+            continue
+        match = _APK_LIB_RE.fullmatch(info.filename)
+        if match is None:
+            continue
+        abi, lib_name = match.group(1), match.group(2)
+        if abi in {".", ".."} or lib_name in {".", ".."}:
+            continue
+        if (info.external_attr >> 16) & 0o170000 == _ZIP_SYMLINK_MODE:
+            raise BinaryRejected("corrupt_binary")
+        if info.flag_bits & _ZIP_ENCRYPTED_FLAG:
+            raise BinaryRejected("corrupt_binary")
+        if info.file_size > MAX_APK_LIB_BYTES:
+            raise BinaryRejected("input_too_large")
+        if (
+            info.file_size > MAX_RATIO_CHECK_BYTES
+            and info.file_size / max(1, info.compress_size) > MAX_COMPRESSION_RATIO
+        ):
+            raise BinaryRejected("ratio_cap")
+        candidates.append((abi, lib_name, info))
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    return candidates[:MAX_APK_NATIVE_LIBS]
+
+
+def _analyze_apk_native_libs(
+    path: Path,
+) -> tuple[list[dict[str, Any]], list[dict[str, str | None]]]:
+    try:
+        with open(path, "rb", opener=_open_no_follow) as source, zipfile.ZipFile(source, "r") as zf:
+            candidates = _collect_apk_lib_candidates(zf)
+            scratch_dir = os.environ.get("TMPDIR", "/scratch")
+            slices: list[dict[str, Any]] = []
+            slice_libs: list[tuple[str | None, list[str]]] = []
+            embedded_all: list[dict[str, str | None]] = []
+            total_bytes = 0
+
+            for abi, _lib_name, info in candidates:
+                if total_bytes + info.file_size > MAX_APK_TOTAL_LIB_BYTES:
+                    break
+                tmp_path = _extract_apk_lib_to_scratch(zf, info, scratch_dir)
+                try:
+                    total_bytes += tmp_path.stat().st_size
+                    with tmp_path.open("rb") as fh:
+                        if fh.read(4) != _ELF_MAGIC:
+                            continue
+                    parsed = lief.ELF.parse(str(tmp_path))
+                    if parsed is None:
+                        raise BinaryRejected("corrupt_binary")
+                    sl, raw_libs = _elf_slice(parsed)
+                    sl["index"] = len(slices)
+                    sl["abi"] = _sanitize_str(abi, 64)
+                    sl["path"] = _sanitize_str(info.filename, MAX_STRING_LEN)
+                    slices.append(sl)
+                    slice_libs.append((sl.get("soname"), raw_libs))
+                    with contextlib.suppress(signatures.ScanLimitExceeded):
+                        embedded_all.extend(signatures.extract_components_from_file(tmp_path))
+                finally:
+                    tmp_path.unlink(missing_ok=True)
+    except zipfile.BadZipFile as exc:
+        raise BinaryRejected("corrupt_binary") from exc
+
+    imported = signatures.extract_components_from_libraries(slice_libs)
+    components = signatures.merge_components(embedded_all, imported)
+    return slices, components
+
+
 def analyze_binary(path: Path) -> dict[str, Any]:
     """Analyze a single binary file statically using LIEF. Raises `BinaryRejected` or `OSError`."""
     fmt = _sniff_format(path)
-    if fmt in {"apk", "ipa"}:
+    if fmt == "ipa":
         return {"version": VERSION, "status": "ok", "format": fmt, "slices": [], "components": []}
+    if fmt == "apk":
+        slices, components = _analyze_apk_native_libs(path)
+        return {
+            "version": VERSION,
+            "status": "ok",
+            "format": "apk",
+            "slices": slices,
+            "components": components,
+        }
     top_format, slices, slice_libs = _parse_slices(path, fmt)
     imported = signatures.extract_components_from_libraries(slice_libs)
     try:

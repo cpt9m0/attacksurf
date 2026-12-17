@@ -2,6 +2,7 @@
 analysis scanner."""
 
 from attacksurf.domain.scope import HttpPermission
+from attacksurf.scanners.binary import android as _binary_android  # noqa: F401
 from attacksurf.scanners.binary import native as _binary_native  # noqa: F401
 from attacksurf.scanners.binary import secrets as _binary_secrets  # noqa: F401
 from attacksurf.scanners.code import config as _code_config  # noqa: F401
@@ -131,7 +132,7 @@ def test_binary_static_profile_is_analysis_only_and_not_public() -> None:
     registry.validate(profile)
     assert BINARY_STATIC_PROFILE not in PROFILES
     assert not profile.discover
-    assert profile.checks == ("binary.native", "binary.secrets")
+    assert profile.checks == ("binary.native", "binary.secrets", "binary.android")
     scanner = registry.get("binary.native")
     assert scanner.queue == "analysis"
     assert scanner.grant.http is HttpPermission.NONE
@@ -142,6 +143,11 @@ def test_binary_static_profile_is_analysis_only_and_not_public() -> None:
     assert secrets_scanner.grant.http is HttpPermission.NONE
     assert secrets_scanner.grant.dns_lookups == 0
     assert secrets_scanner.grant.sandbox_analyzers == frozenset({"binary-secrets"})
+    android_scanner = registry.get("binary.android")
+    assert android_scanner.queue == "analysis"
+    assert android_scanner.grant.http is HttpPermission.NONE
+    assert android_scanner.grant.dns_lookups == 0
+    assert android_scanner.grant.sandbox_analyzers == frozenset({"binary-android"})
 
 
 def test_code_profile_is_analysis_only_and_not_public() -> None:

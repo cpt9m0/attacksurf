@@ -409,6 +409,177 @@ CLEARTEXT_ENDPOINT = Rule(
     references=("https://cwe.mitre.org/data/definitions/319.html",),
 )
 
+ANDROID_DEBUGGABLE = Rule(
+    id="binary.android.debuggable",
+    title="Android APK has android:debuggable enabled",
+    description=(
+        'The Android manifest sets android:debuggable="true", allowing attackers with physical '
+        "or ADB access to attach debuggers, inspect process memory, and read private application "
+        "files via run-as."
+    ),
+    default_severity=Severity.HIGH,
+    remediation=(
+        "Disable android:debuggable in release builds of $target (remove android:debuggable="
+        '"true" from AndroidManifest.xml and ensure release build variants set debuggable false).'
+    ),
+    references=(
+        "https://mas.owasp.org/MASTG/tests/android/MASVS-RESILIENCE/MASTG-TEST-0039/",
+        "https://developer.android.com/guide/topics/manifest/application-element#debug",
+    ),
+)
+
+ANDROID_ALLOW_BACKUP = Rule(
+    id="binary.android.allow_backup",
+    title="Android APK allows application data backup",
+    description=(
+        "The Android manifest sets or defaults android:allowBackup to true without modern "
+        "dataExtractionRules, permitting ADB or cloud backups to extract private app state, "
+        "shared preferences, and tokens."
+    ),
+    default_severity=Severity.LOW,
+    remediation=(
+        'Set android:allowBackup="false" on the <application> element in $target (or restrict '
+        "backup scope explicitly with android:dataExtractionRules and android:fullBackupContent)."
+    ),
+    references=(
+        "https://mas.owasp.org/MASTG/tests/android/MASVS-STORAGE/MASTG-TEST-0009/",
+        "https://developer.android.com/guide/topics/manifest/application-element#allowbackup",
+    ),
+)
+
+ANDROID_CLEARTEXT_TRAFFIC = Rule(
+    id="binary.android.cleartext_traffic",
+    title="Android APK permits cleartext HTTP network traffic",
+    description=(
+        "The APK's Network Security Config or manifest allows unencrypted cleartext HTTP traffic "
+        "globally or for non-local domains, exposing network requests and responses to passive "
+        "eavesdropping and active tampering."
+    ),
+    default_severity=Severity.MEDIUM,
+    remediation=(
+        'Disable cleartext traffic in $target by setting android:usesCleartextTraffic="false" '
+        'and <base-config cleartextTrafficPermitted="false"> in network_security_config.xml, '
+        "migrating endpoints to HTTPS."
+    ),
+    references=(
+        "https://developer.android.com/privacy-and-security/security-config",
+        "https://cwe.mitre.org/data/definitions/319.html",
+    ),
+)
+
+ANDROID_USER_CAS_TRUSTED = Rule(
+    id="binary.android.user_cas_trusted",
+    title="Android APK trusts user-installed CA certificates",
+    description=(
+        'The Network Security Config includes <certificates src="user"/> in <base-config> or '
+        "<domain-config> (or in <debug-overrides> on a debuggable build), allowing user-installed "
+        "root certificates to intercept HTTPS traffic without platform trust restrictions."
+    ),
+    default_severity=Severity.MEDIUM,
+    remediation=(
+        'Remove <certificates src="user"/> from <base-config> and <domain-config> in $target\'s '
+        "network_security_config.xml, keeping user CAs strictly inside <debug-overrides> for "
+        "non-debuggable release builds."
+    ),
+    references=(
+        "https://developer.android.com/privacy-and-security/security-config#TrustingAdditionalCas",
+        "https://mas.owasp.org/MASTG/tests/android/MASVS-NETWORK/MASTG-TEST-0021/",
+    ),
+)
+
+ANDROID_EXPORTED_COMPONENT = Rule(
+    id="binary.android.exported_component",
+    title="Android APK exports a component without permission protection",
+    description=(
+        "An Android application component is exported to other installed applications on the "
+        "device without requiring a custom or signature-level permission, exposing IPC "
+        "entry points (and for ContentProviders, stored data) to unauthorized callers."
+    ),
+    default_severity=Severity.MEDIUM,
+    remediation=(
+        'Review exported $component_kind $component_name in $target: set android:exported="false" '
+        "if external apps do not need access, or enforce an appropriate android:permission "
+        "(or readPermission/writePermission for providers)."
+    ),
+    references=(
+        "https://developer.android.com/guide/topics/manifest/activity-element#exported",
+        "https://mas.owasp.org/MASTG/tests/android/MASVS-PLATFORM/MASTG-TEST-0029/",
+    ),
+)
+
+ANDROID_OLD_MIN_SDK = Rule(
+    id="binary.android.old_min_sdk",
+    title="Android APK supports legacy Android versions (minSdkVersion < 24)",
+    description=(
+        "The APK declares minSdkVersion $min_sdk (below Android 7.0 / API 24). Devices running "
+        "older Android versions ignore network_security_config.xml (trusting user CAs by default) "
+        "and lack modern platform sandboxing and TLS defaults."
+    ),
+    default_severity=Severity.LOW,
+    remediation=(
+        "Raise minSdkVersion to at least 24 in $target if legacy Android compatibility is no "
+        "longer required, and verify defensive fallbacks for older devices."
+    ),
+    references=(
+        "https://developer.android.com/privacy-and-security/security-config",
+        "https://apilevels.com/",
+    ),
+)
+
+ANDROID_V1_SIGNATURE_ONLY = Rule(
+    id="binary.android.v1_signature_only",
+    title="Android APK is signed only with legacy JAR (v1) signature scheme",
+    description=(
+        "The APK carries only a v1 (JAR) signature without APK Signature Scheme v2, v3, or v3.1. "
+        "v1 signatures do not protect the full ZIP archive structure and have historically "
+        "enabled Janus and ZIP metadata tampering attacks."
+    ),
+    default_severity=Severity.MEDIUM,
+    remediation=(
+        "Re-sign $target with APK Signature Scheme v2/v3 enabled alongside or in place of v1 "
+        "(using apksigner or Android Gradle signingConfigs)."
+    ),
+    references=(
+        "https://source.android.com/docs/security/features/apksigning/v2",
+        "https://cwe.mitre.org/data/definitions/345.html",
+    ),
+)
+
+ANDROID_DEBUG_CERTIFICATE = Rule(
+    id="binary.android.debug_certificate",
+    title="Android APK is signed with a debug or AOSP test certificate",
+    description=(
+        "The APK is signed with an Android Debug or publicly known AOSP test certificate whose "
+        "private key is shared or trivial to reproduce, allowing anyone to forge updates or "
+        "spoof sharedUserId packages."
+    ),
+    default_severity=Severity.HIGH,
+    remediation=(
+        "Sign release builds of $target exclusively with a private production release key "
+        "managed in a secure keystore or Play App Signing."
+    ),
+    references=(
+        "https://developer.android.com/studio/publish/app-signing",
+        "https://mas.owasp.org/MASTG/tests/android/MASVS-CODE/MASTG-TEST-0041/",
+    ),
+)
+
+ANDROID_DANGEROUS_PERMISSIONS = Rule(
+    id="binary.android.dangerous_permissions",
+    title="Android APK requests dangerous runtime permissions",
+    description=(
+        "The APK manifest requests Android runtime permissions classified as dangerous (such as "
+        "camera, location, contacts, storage, SMS, or phone access), increasing privacy and "
+        "post-compromise impact if components or data flows are exposed."
+    ),
+    default_severity=Severity.INFO,
+    remediation=(
+        "Audit the dangerous permissions requested by $target and remove any that are not "
+        "strictly required by core application functionality."
+    ),
+    references=("https://developer.android.com/guide/topics/permissions/overview#runtime",),
+)
+
 BINARY_RULES: tuple[Rule, ...] = (
     NO_PIE,
     NO_NX,
@@ -436,4 +607,13 @@ BINARY_RULES: tuple[Rule, ...] = (
     SECRET_OTHER,
     INTERNAL_HOST,
     CLEARTEXT_ENDPOINT,
+    ANDROID_DEBUGGABLE,
+    ANDROID_ALLOW_BACKUP,
+    ANDROID_CLEARTEXT_TRAFFIC,
+    ANDROID_USER_CAS_TRUSTED,
+    ANDROID_EXPORTED_COMPONENT,
+    ANDROID_OLD_MIN_SDK,
+    ANDROID_V1_SIGNATURE_ONLY,
+    ANDROID_DEBUG_CERTIFICATE,
+    ANDROID_DANGEROUS_PERMISSIONS,
 )

@@ -346,6 +346,7 @@ def test_production_sandbox_starts_hardened_without_app_secrets(production: dict
 def test_production_lock_allows_only_real_analyzers_by_registry_digest() -> None:
     images = json.loads((ROOT / "sandbox-images.lock").read_text())
     assert set(images) == {
+        "binary-android",
         "binary-native",
         "gitleaks",
         "opengrep",

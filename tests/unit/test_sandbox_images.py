@@ -8,20 +8,26 @@ outside the test directory and no connection is attempted.
 import ast
 import errno
 import importlib.util
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
 import yaml
 
+from attacksurf.domain.assets import AssetType
+from attacksurf.domain.sandbox import SandboxResult
+from attacksurf.domain.scanners import AssetRef
 from attacksurf.sandbox_launcher.container import SANDBOX_USER
 from attacksurf.sandbox_launcher.stream import MAX_STDOUT_BYTES
+from attacksurf.scanners.binary.android_output import parse_binary_android_output
 
 ROOT = Path(__file__).resolve().parents[2]
 IMAGES = ROOT / "sandbox" / "images"
@@ -504,6 +510,291 @@ def test_binary_native_image_matches_base_runs_as_sandbox_user_and_pins_lief() -
     notice = (ROOT / "NOTICE").read_text()
     assert "LIEF 1.0.0" in notice
     assert "Apache-2.0" in notice
+
+
+def test_binary_android_image_matches_base_runs_as_sandbox_user_and_pins_androguard() -> None:
+    image_dir = IMAGES / "binary-android"
+    dockerfile = (image_dir / "Dockerfile").read_text()
+    app_base = FROM_LINE.findall((ROOT / "Dockerfile").read_text())[0]
+
+    assert FROM_LINE.findall(dockerfile) == [app_base]
+    assert re.findall(r"^USER\s+(\S+)", dockerfile, re.MULTILINE) == [SANDBOX_USER]
+    assert "TMPDIR=/scratch" in dockerfile
+    assert "--require-hashes" in dockerfile
+    assert "--only-binary=:all:" in dockerfile
+    assert "--no-compile" in dockerfile
+    assert "COPY --chmod=0644 sandbox/images/binary-android/requirements.txt" in dockerfile
+    assert (
+        "COPY --chmod=0755 sandbox/images/binary-android/analyze.py /opt/binary-android/analyze.py"
+        in dockerfile
+    )
+    reqs = (image_dir / "requirements.txt").read_text()
+    assert "androguard==4.1.4" in reqs
+    assert "apkInspector==1.3.7" in reqs
+    assert "--hash=sha256:" in reqs
+    assert (image_dir / "LICENSE-ANDROGUARD.txt").is_file()
+    assert (image_dir / "LICENSE-APKINSPECTOR.txt").is_file()
+    notice = (ROOT / "NOTICE").read_text()
+    assert "androguard 4.1.4" in notice
+    assert "apkInspector 1.3.7" in notice
+
+
+def test_binary_native_rejects_apk_lib_ratio_bomb_and_path_traversal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    analyze = _load_binary_native_analyze(monkeypatch)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("TMPDIR", str(scratch))
+    # Traversal entry outside lib/<abi>/<name>.so is ignored; valid non-ELF .so skipped cleanly.
+    apk_path = tmp_path / "weird.apk"
+    with zipfile.ZipFile(apk_path, "w") as zf:
+        zf.writestr("AndroidManifest.xml", b"manifest")
+        zf.writestr("lib/../evil.so", b"\x7fELF")
+        zf.writestr("lib/arm64-v8a/not_elf.so", b"not-an-elf")
+    res = analyze.analyze_binary(apk_path)
+    assert res["format"] == "apk"
+    assert res["slices"] == []
+    assert list(scratch.iterdir()) == []
+
+    # Ratio bomb (>100:1 after 1 MiB) in lib/<abi>/*.so is rejected with ratio_cap.
+    bomb_buf = io.BytesIO()
+    with zipfile.ZipFile(bomb_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("AndroidManifest.xml", b"manifest")
+        zf.writestr("lib/arm64-v8a/libbomb.so", b"\x00" * (2 * 1024 * 1024))
+    bomb_path = tmp_path / "bomb.apk"
+    bomb_path.write_bytes(bomb_buf.getvalue())
+    with pytest.raises(analyze.BinaryRejected, match="ratio_cap"):
+        analyze.analyze_binary(bomb_path)
+    assert list(scratch.iterdir()) == []
+
+
+class _FakeXmlElem:
+    def __init__(
+        self,
+        tag: str,
+        attrs: dict[str, str] | None = None,
+        children: list["_FakeXmlElem"] | None = None,
+    ) -> None:
+        self.tag = tag
+        self.attrib = attrs or {}
+        self.children = children or []
+
+    def get(self, key: str, default: str | None = None) -> str | None:
+        return self.attrib.get(key, default)
+
+    def find(self, tag: str) -> "_FakeXmlElem | None":
+        return next((child for child in self.children if child.tag == tag), None)
+
+    def findall(self, tag: str) -> list["_FakeXmlElem"]:
+        return [child for child in self.children if child.tag == tag]
+
+
+def _load_binary_android_analyze(
+    monkeypatch: pytest.MonkeyPatch, *, apk_cls: type[object] = object
+) -> object:
+    stub_mods = (
+        "androguard",
+        "androguard.core",
+        "androguard.core.apk",
+        "androguard.core.axml",
+        "asn1crypto",
+        "asn1crypto.x509",
+        "lxml",
+        "lxml.etree",
+        "loguru",
+    )
+    for mod_name in stub_mods:
+        stub = ModuleType(mod_name)
+        if mod_name == "loguru":
+            stub.logger = SimpleNamespace(remove=lambda: None)  # type: ignore[attr-defined]
+        if mod_name == "androguard.core.apk":
+            stub.APK = apk_cls  # type: ignore[attr-defined]
+        if mod_name == "androguard.core.axml":
+            stub.AXMLPrinter = object  # type: ignore[attr-defined]
+        if mod_name == "asn1crypto":
+            stub.x509 = SimpleNamespace(Certificate=object)  # type: ignore[attr-defined]
+        if mod_name == "lxml":
+            stub.etree = SimpleNamespace(  # type: ignore[attr-defined]
+                _Element=object,
+                XMLParser=object,
+                fromstring=lambda *a, **k: None,
+            )
+        monkeypatch.setitem(sys.modules, mod_name, stub)
+    spec = importlib.util.spec_from_file_location(
+        "binary_android_analyze", IMAGES / "binary-android" / "analyze.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_binary_android_rejects_xxe_doctype_in_plain_xml_nsc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod: object = _load_binary_android_analyze(monkeypatch)
+
+    with pytest.raises(mod.BinaryRejected, match="corrupt_binary"):  # type: ignore[attr-defined]
+        mod._parse_xml_bytes(  # type: ignore[attr-defined]
+            b'<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>'
+            b"<network-security-config/>"
+        )
+
+
+def test_binary_android_disabled_application_emits_no_exported_components(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod: object = _load_binary_android_analyze(monkeypatch)
+    ns = mod.ANDROID_NS  # type: ignore[attr-defined]
+
+    def _manifest(app_enabled: str) -> _FakeXmlElem:
+        link_data = _FakeXmlElem("data", {f"{ns}scheme": "https", f"{ns}host": "app.acme.example"})
+        flt = _FakeXmlElem("intent-filter", children=[link_data])
+        svc = _FakeXmlElem(
+            "service", {f"{ns}name": ".SyncService", f"{ns}exported": "true"}, children=[flt]
+        )
+        prov = _FakeXmlElem(
+            "provider",
+            {f"{ns}name": ".DataProvider", f"{ns}enabled": "true", f"{ns}exported": "true"},
+        )
+        app = _FakeXmlElem("application", {f"{ns}enabled": app_enabled}, children=[svc, prov])
+        return _FakeXmlElem("manifest", children=[app])
+
+    disabled_res = mod._extract_components_and_links(  # type: ignore[attr-defined]
+        _manifest("false"),
+        package="com.acme.app",
+        min_sdk=26,
+        target_sdk=34,
+        app_permission=None,
+    )
+    assert disabled_res == ([], False, [], False)
+
+    enabled_res = mod._extract_components_and_links(  # type: ignore[attr-defined]
+        _manifest("true"),
+        package="com.acme.app",
+        min_sdk=26,
+        target_sdk=34,
+        app_permission=None,
+    )
+    assert [comp["name"] for comp in enabled_res[0]] == [
+        "com.acme.app.DataProvider",
+        "com.acme.app.SyncService",
+    ]
+    assert len(enabled_res[2]) == 1
+
+
+def test_binary_android_truncates_version_name_code_and_scheme_to_contract_limits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ns = "{http://schemas.android.com/apk/res/android}"
+    long_scheme = "s" * 200
+    long_version_name = "v" * 200
+    long_version_code = "9" * 100
+    manifest = _FakeXmlElem(
+        "manifest",
+        children=[
+            _FakeXmlElem(
+                "application",
+                {f"{ns}debuggable": "true"},
+                children=[
+                    _FakeXmlElem(
+                        "activity",
+                        {f"{ns}name": ".DeepActivity", f"{ns}exported": "true"},
+                        children=[
+                            _FakeXmlElem(
+                                "intent-filter",
+                                children=[
+                                    _FakeXmlElem(
+                                        "data",
+                                        {f"{ns}scheme": long_scheme, f"{ns}host": "app.acme.org"},
+                                    )
+                                ],
+                            )
+                        ],
+                    )
+                ],
+            )
+        ],
+    )
+
+    class _StubAPK:
+        def __init__(self, _path: str) -> None:
+            pass
+
+        def is_valid_APK(self) -> bool:
+            return True
+
+        def get_android_manifest_xml(self) -> _FakeXmlElem:
+            return manifest
+
+        def get_package(self) -> str:
+            return "com.acme.longmeta"
+
+        def get_androidversion_code(self) -> str:
+            return long_version_code
+
+        def get_androidversion_name(self) -> str:
+            return long_version_name
+
+        def get_min_sdk_version(self) -> str:
+            return "26"
+
+        def get_target_sdk_version(self) -> str:
+            return "34"
+
+        def get_effective_target_sdk_version(self) -> int:
+            return 34
+
+        def get_permissions(self) -> list[str]:
+            return ["android.permission.INTERNET"]
+
+        def get_details_permissions(self) -> dict[str, list[str]]:
+            return {}
+
+        def is_signed_v1(self) -> bool:
+            return False
+
+        def is_signed_v2(self) -> bool:
+            return True
+
+        def is_signed_v3(self) -> bool:
+            return False
+
+        def is_signed_v31(self) -> bool:
+            return False
+
+        def get_certificates(self) -> list[object]:
+            return []
+
+        def get_certificates_v1(self) -> list[object]:
+            return []
+
+        def get_certificates_v2(self) -> list[object]:
+            return []
+
+        def get_certificates_v3(self) -> list[object]:
+            return []
+
+        def get_certificates_v31(self) -> list[object]:
+            return []
+
+    mod: object = _load_binary_android_analyze(monkeypatch, apk_cls=_StubAPK)
+    apk_path = tmp_path / "longmeta.apk"
+    with zipfile.ZipFile(apk_path, "w") as zf:
+        zf.writestr("AndroidManifest.xml", b"placeholder")
+
+    result = mod.analyze_apk(apk_path)  # type: ignore[attr-defined]
+    assert len(result["android"]["version_name"]) == 128
+    assert len(result["android"]["version_code"]) == 64
+    assert len(result["android"]["deep_links"][0]["scheme"]) == 64
+
+    parsed = parse_binary_android_output(
+        SandboxResult(0, json.dumps(result).encode()),
+        target=AssetRef(type=AssetType.BINARY, value="sha256:" + "a" * 64),
+    )
+    assert any(f.rule_id == "binary.android.debuggable" for f in parsed.findings)
 
 
 def test_gitleaks_image_matches_base_runs_as_sandbox_user_and_pins_release() -> None:
