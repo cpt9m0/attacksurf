@@ -15,6 +15,7 @@ import io
 import struct
 import xml.etree.ElementTree as ET
 import zipfile
+from collections.abc import Sequence
 from pathlib import Path
 
 from cryptography import x509
@@ -543,6 +544,78 @@ def _add_v2_signing_block(
     return contents + sig_block + cd + bytes(eocd)
 
 
+def _encode_uleb128(value: int) -> bytes:
+    out = bytearray()
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        if value:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            return bytes(out)
+
+
+def build_minimal_dex(type_descriptors: Sequence[str]) -> bytes:
+    """Build a minimal valid little-endian DEX 035 file with `string_ids` and `type_ids`."""
+    header_size = 112
+    sorted_strings = sorted(dict.fromkeys(type_descriptors))
+    string_ids_size = len(sorted_strings)
+    type_ids_size = len(sorted_strings)
+    string_ids_off = header_size
+    type_ids_off = string_ids_off + string_ids_size * 4
+    data_off = type_ids_off + type_ids_size * 4
+
+    string_offsets: list[int] = []
+    string_data = bytearray()
+    for text in sorted_strings:
+        string_offsets.append(data_off + len(string_data))
+        utf8 = text.encode("utf-8")
+        string_data.extend(_encode_uleb128(len(text)))
+        string_data.extend(utf8)
+        string_data.append(0)
+
+    while (data_off + len(string_data)) % 4 != 0:
+        string_data.append(0)
+
+    file_size = data_off + len(string_data)
+    header = bytearray(header_size)
+    header[0:8] = b"dex\n035\x00"
+    struct.pack_into("<I", header, 32, file_size)
+    struct.pack_into("<I", header, 36, header_size)
+    struct.pack_into("<I", header, 40, 0x12345678)
+    struct.pack_into("<2I", header, 56, string_ids_size, string_ids_off)
+    struct.pack_into("<2I", header, 64, type_ids_size, type_ids_off)
+    struct.pack_into("<2I", header, 104, len(string_data), data_off)
+
+    string_ids_bytes = (
+        struct.pack(f"<{string_ids_size}I", *string_offsets) if string_offsets else b""
+    )
+    type_ids_bytes = (
+        struct.pack(f"<{type_ids_size}I", *range(type_ids_size)) if type_ids_size else b""
+    )
+    return bytes(header) + string_ids_bytes + type_ids_bytes + bytes(string_data)
+
+
+def _encode_proto_bytes(field_num: int, payload: bytes) -> bytes:
+    tag = (field_num << 3) | 2
+    return _encode_uleb128(tag) + _encode_uleb128(len(payload)) + payload
+
+
+def build_app_dependencies_pb(libraries: Sequence[tuple[str, str, str]]) -> bytes:
+    """Build a minimal `android.bundle.AppDependencies` protobuf with `MavenLibrary` entries."""
+    out = bytearray()
+    for group_id, artifact_id, version in libraries:
+        maven_msg = (
+            _encode_proto_bytes(1, group_id.encode("utf-8"))
+            + _encode_proto_bytes(2, artifact_id.encode("utf-8"))
+            + _encode_proto_bytes(5, version.encode("utf-8"))
+        )
+        lib_msg = _encode_proto_bytes(1, maven_msg)
+        out.extend(_encode_proto_bytes(1, lib_msg))
+    return bytes(out)
+
+
 def _build_apk(
     out_path: Path,
     *,
@@ -755,6 +828,61 @@ def main() -> None:
         key=release_key,
         cert=release_cert,
         v1=True,
+        v2=True,
+    )
+
+    # 4. SDK inventory & vulnerable library APK (#106): OkHttp 4.9.1 + Gradle + trackers.
+    sdks_manifest = encode_axml(
+        """<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+            package="com.acme.sdks"
+            android:versionCode="3"
+            android:versionName="1.4.0">
+            <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+            <uses-permission android:name="android.permission.INTERNET" />
+            <application
+                android:debuggable="false"
+                android:allowBackup="false"
+                android:usesCleartextTraffic="false">
+                <activity android:name=".MainActivity" android:exported="true">
+                    <intent-filter>
+                        <action android:name="android.intent.action.MAIN" />
+                        <category android:name="android.intent.category.LAUNCHER" />
+                    </intent-filter>
+                </activity>
+            </application>
+        </manifest>"""
+    )
+    sdks_dex = build_minimal_dex(
+        [
+            "Lokhttp3/OkHttpClient;",
+            "Lcom/google/firebase/analytics/FirebaseAnalytics;",
+            "Lcom/appsflyer/AppsFlyerLib;",
+            "Lcom/google/android/gms/ads/MobileAds;",
+            "Lretrofit2/Retrofit;",
+        ]
+    )
+    sdks_deps_pb = build_app_dependencies_pb(
+        [
+            ("com.squareup.retrofit2", "retrofit", "2.9.0"),
+            ("com.google.code.gson", "gson", "2.10.1"),
+        ]
+    )
+    _build_apk(
+        OUT_DIR / "apk_sdks.apk",
+        entries={
+            "AndroidManifest.xml": sdks_manifest,
+            "classes.dex": sdks_dex,
+            "META-INF/com.squareup.okhttp3_okhttp.version": b"4.9.1\n",
+            "META-INF/androidx.core_core.version": b"1.12.0\n",
+            "META-INF/com/android/build/gradle/app-metadata.properties": (
+                b"appMetadataVersion=1.1\nandroidGradlePluginVersion=8.3.1\n"
+            ),
+            "BUNDLE-METADATA/com.android.tools.build.libraries/dependencies.pb": sdks_deps_pb,
+            "play-services-ads.properties": b"version=22.6.0\nclient=play-services-ads\n",
+        },
+        key=release_key,
+        cert=release_cert,
+        v1=False,
         v2=True,
     )
 

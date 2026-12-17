@@ -580,6 +580,28 @@ ANDROID_DANGEROUS_PERMISSIONS = Rule(
     references=("https://developer.android.com/guide/topics/permissions/overview#runtime",),
 )
 
+ANDROID_VULNERABLE_LIBRARY = Rule(
+    id="binary.android.vulnerable_library",
+    title="Android APK bundles a third-party library with known vulnerabilities",
+    description=(
+        "A bundled third-party Maven library detected from Android APK metadata "
+        "(META-INF/*.version, Gradle metadata, or Maven pom.properties) matches known advisories "
+        "in the offline OSV Maven database, enriched with CISA KEV and FIRST EPSS signals when "
+        "available."
+    ),
+    default_severity=Severity.MEDIUM,
+    remediation=(
+        "Upgrade $package ($ecosystem) from $version to $fixed_version in $target to address "
+        "$advisory_summary, prioritizing any advisories linked to CISA KEV entries."
+    ),
+    references=(
+        "https://osv.dev/",
+        "https://nvd.nist.gov/",
+        "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
+        "https://www.first.org/epss/",
+    ),
+)
+
 BINARY_RULES: tuple[Rule, ...] = (
     NO_PIE,
     NO_NX,
@@ -616,4 +638,5 @@ BINARY_RULES: tuple[Rule, ...] = (
     ANDROID_V1_SIGNATURE_ONLY,
     ANDROID_DEBUG_CERTIFICATE,
     ANDROID_DANGEROUS_PERMISSIONS,
+    ANDROID_VULNERABLE_LIBRARY,
 )

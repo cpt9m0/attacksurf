@@ -65,7 +65,7 @@ def build_create_body(analyzer: Analyzer, artifact_dir: Path, runtime: str) -> d
 
 def _binds(analyzer: Analyzer, artifact_dir: Path) -> list[str]:
     binds = [f"{artifact_dir}:/input:ro"]
-    if analyzer.spec.name == OSV_ANALYZER:
+    if (analyzer.spec.image_key or analyzer.spec.name) == OSV_ANALYZER:
         binds.append(OSV_BIND)
     return binds
 

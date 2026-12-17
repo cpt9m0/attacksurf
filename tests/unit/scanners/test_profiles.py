@@ -132,7 +132,12 @@ def test_binary_static_profile_is_analysis_only_and_not_public() -> None:
     registry.validate(profile)
     assert BINARY_STATIC_PROFILE not in PROFILES
     assert not profile.discover
-    assert profile.checks == ("binary.native", "binary.secrets", "binary.android")
+    assert profile.checks == (
+        "binary.native",
+        "binary.secrets",
+        "binary.android",
+        "binary.android.sdks",
+    )
     scanner = registry.get("binary.native")
     assert scanner.queue == "analysis"
     assert scanner.grant.http is HttpPermission.NONE
@@ -148,6 +153,11 @@ def test_binary_static_profile_is_analysis_only_and_not_public() -> None:
     assert android_scanner.grant.http is HttpPermission.NONE
     assert android_scanner.grant.dns_lookups == 0
     assert android_scanner.grant.sandbox_analyzers == frozenset({"binary-android"})
+    sdks_scanner = registry.get("binary.android.sdks")
+    assert sdks_scanner.queue == "analysis"
+    assert sdks_scanner.grant.http is HttpPermission.NONE
+    assert sdks_scanner.grant.dns_lookups == 0
+    assert sdks_scanner.grant.sandbox_analyzers == frozenset({"binary-android-sdks"})
 
 
 def test_code_profile_is_analysis_only_and_not_public() -> None:

@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from attacksurf.domain.artifacts import ArtifactPolicy
 from attacksurf.domain.assets import AssetSource, AssetType, RelationKind
 from attacksurf.domain.events import DomainEvent
-from attacksurf.domain.findings import Severity
+from attacksurf.domain.findings import FindingStatus, Severity
 from attacksurf.domain.sandbox import SandboxResult
 from attacksurf.domain.scans import ScanStatus
 from attacksurf.domain.verification import VerificationMethod, VerificationStatus, new_token
@@ -28,6 +28,7 @@ from attacksurf.infra.db.models import (
 )
 from attacksurf.infra.scope_guard import ScopeGuard, UnverifiedOwnership
 from attacksurf.scanners.binary import android as _binary_android  # noqa: F401
+from attacksurf.scanners.binary import android_sdks as _binary_android_sdks  # noqa: F401
 from attacksurf.scanners.binary import native as _binary_native  # noqa: F401
 from attacksurf.scanners.binary import secrets as _binary_secrets  # noqa: F401
 from attacksurf.scanners.registry import registry
@@ -95,6 +96,74 @@ def _gate(sandbox: _FakeSandbox) -> ScopeGuard:
     )
 
 
+def _android_sdks_res(
+    *,
+    snapshot_id: str = "20261201T034500Z-fixture1",
+    sha256: str = "b" * 64,
+) -> SandboxResult:
+    return SandboxResult(
+        0,
+        json.dumps(
+            {
+                "version": 1,
+                "status": "ok",
+                "format": "apk",
+                "android_sdks": {
+                    "osv_snapshot": {
+                        "snapshot_id": snapshot_id,
+                        "synced_at": datetime.now(UTC).isoformat(),
+                        "sha256": sha256,
+                    },
+                    "build_metadata": {
+                        "agp_version": "8.3.1",
+                        "build_system": "Gradle",
+                        "build_system_version": None,
+                        "kotlin_version": None,
+                    },
+                    "sdks": [
+                        {
+                            "name": "OkHttp",
+                            "package": "com.squareup.okhttp3:okhttp",
+                            "versions": ["4.9.1"],
+                            "category": "networking",
+                            "is_tracker": False,
+                            "sources": ["meta_inf_version"],
+                            "evidence_paths": ["META-INF/com.squareup.okhttp3_okhttp.version"],
+                        },
+                        {
+                            "name": "Firebase Analytics",
+                            "package": "com.google.firebase:firebase-analytics",
+                            "versions": [],
+                            "category": "analytics",
+                            "is_tracker": True,
+                            "sources": ["dex_package"],
+                            "evidence_paths": ["classes.dex"],
+                        },
+                    ],
+                    "sdks_truncated": False,
+                    "vulnerable_packages": [
+                        {
+                            "ecosystem": "Maven",
+                            "name": "com.squareup.okhttp3:okhttp",
+                            "version": "4.9.1",
+                            "advisories": [
+                                {
+                                    "id": "GHSA-3cqm-mf7h-prrj",
+                                    "aliases": ["CVE-2021-0341"],
+                                    "fixed_versions": ["4.9.2"],
+                                    "cvss_score": 7.5,
+                                    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+                                    "summary": "Square OkHttp can accept the wrong certificate",
+                                }
+                            ],
+                        }
+                    ],
+                },
+            }
+        ).encode(),
+    )
+
+
 def test_apk_scan_persists_android_findings_links_verified_deeplinks_and_merges_refs(
     db_session: Session,
 ) -> None:
@@ -118,7 +187,12 @@ def test_apk_scan_persists_android_findings_links_verified_deeplinks_and_merges_
     scan_jobs = db_session.scalars(select(Job).where(Job.scan_id == upload.scan_id)).all()
     analysis_jobs = {row.scanner: row for row in scan_jobs if row.stage == "analysis"}
     by_stage = {row.stage: row for row in scan_jobs if row.stage != "analysis"}
-    assert set(analysis_jobs) == {"binary.native", "binary.secrets", "binary.android"}
+    assert set(analysis_jobs) == {
+        "binary.native",
+        "binary.secrets",
+        "binary.android",
+        "binary.android.sdks",
+    }
 
     native_res = SandboxResult(
         0,
@@ -274,19 +348,21 @@ def test_apk_scan_persists_android_findings_links_verified_deeplinks_and_merges_
             }
         ).encode(),
     )
+    android_sdks_res = _android_sdks_res()
     gate = _gate(
         _FakeSandbox(
             {
                 "binary-native": native_res,
                 "binary-secrets": secrets_res,
                 "binary-android": android_res,
+                "binary-android-sdks": android_sdks_res,
             }
         )
     )
     events = _RecordingEvents()
 
-    # Run native + secrets first: artifact must stay until the 3rd analysis job completes.
-    for name in ("binary.native", "binary.secrets"):
+    # Run native + secrets + android first: artifact must stay until the 4th analysis job completes.
+    for name in ("binary.native", "binary.secrets", "binary.android"):
         binary_scans.run_binary_scan(
             db_session,
             org_a,
@@ -303,7 +379,7 @@ def test_apk_scan_persists_android_findings_links_verified_deeplinks_and_merges_
     binary_scans.run_binary_scan(
         db_session,
         org_a,
-        analysis_jobs["binary.android"].id,
+        analysis_jobs["binary.android.sdks"].id,
         store=store,
         policy=POLICY_ZERO,
         registry=registry,
@@ -335,6 +411,12 @@ def test_apk_scan_persists_android_findings_links_verified_deeplinks_and_merges_
         is Severity.MEDIUM
     )
     assert ("binary.hardening.no_nx", "lib/arm64-v8a/libunhardened.so") in by_key
+    assert (
+        by_key[
+            ("binary.android.vulnerable_library", "Maven:com.squareup.okhttp3:okhttp@4.9.1")
+        ].severity
+        is Severity.HIGH
+    )
 
     # Verified org_a root gains both binary.secrets (api.acme.example) and binary.android
     # (app.acme.example) discovered assets and edges; org_b's app.beta.example stays isolated.
@@ -358,7 +440,90 @@ def test_apk_scan_persists_android_findings_links_verified_deeplinks_and_merges_
 
     bin_asset = db_session.get_one(Asset, upload.asset_id)
     assert bin_asset.details["android"]["package"] == "com.acme.vulnerable"
+    assert bin_asset.details["android_sdks"]["summary"]["tracker_count"] == 1
+    assert bin_asset.details["android_sdks"]["summary"]["vulnerable_sdks"] == 1
     assert set(bin_asset.details["static_references"]["info_only"]) == {
         "https://app.beta.example",
         "https://secret.thirdparty.org",
     }
+
+
+def test_vulnerable_library_suppression_survives_osv_snapshot_refresh(
+    db_session: Session,
+) -> None:
+    org_id = _org(db_session, "org-suppress")
+    store = FakeArtifactStore()
+    apk_bytes = (APK_FIXTURES / "apk_sdks.apk").read_bytes()
+    events = _RecordingEvents()
+
+    first = binaries.upload_binary(
+        db_session,
+        store,
+        POLICY_ZERO,
+        FakeQueue(db_session),
+        org_id=org_id,
+        filename="sdks.apk",
+        source=io.BytesIO(apk_bytes),
+        actor_id=None,
+    )
+    first_jobs = {
+        row.scanner: row
+        for row in db_session.scalars(select(Job).where(Job.scan_id == first.scan_id)).all()
+        if row.stage == "analysis"
+    }
+    binary_scans.run_binary_scan(
+        db_session,
+        org_id,
+        first_jobs["binary.android.sdks"].id,
+        store=store,
+        policy=POLICY_ZERO,
+        registry=registry,
+        gate=_gate(_FakeSandbox({"binary-android-sdks": _android_sdks_res()})),
+        events=events,
+        retry_allowed=True,
+    )
+    vuln_finding = db_session.scalars(
+        select(Finding).where(
+            Finding.org_id == org_id,
+            Finding.rule_id == "binary.android.vulnerable_library",
+        )
+    ).one()
+    vuln_finding.status = FindingStatus.ACCEPTED_RISK
+    db_session.commit()
+
+    rescan = binaries.upload_binary(
+        db_session,
+        store,
+        POLICY_ZERO,
+        FakeQueue(db_session),
+        org_id=org_id,
+        filename="sdks.apk",
+        source=io.BytesIO(apk_bytes),
+        actor_id=None,
+    )
+    rescan_jobs = {
+        row.scanner: row
+        for row in db_session.scalars(select(Job).where(Job.scan_id == rescan.scan_id)).all()
+        if row.stage == "analysis"
+    }
+    binary_scans.run_binary_scan(
+        db_session,
+        org_id,
+        rescan_jobs["binary.android.sdks"].id,
+        store=store,
+        policy=POLICY_ZERO,
+        registry=registry,
+        gate=_gate(
+            _FakeSandbox(
+                {
+                    "binary-android-sdks": _android_sdks_res(
+                        snapshot_id="20261202T000000Z-fixture2", sha256="c" * 64
+                    )
+                }
+            )
+        ),
+        events=events,
+        retry_allowed=True,
+    )
+    db_session.refresh(vuln_finding)
+    assert vuln_finding.status is FindingStatus.ACCEPTED_RISK

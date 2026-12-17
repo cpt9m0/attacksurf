@@ -94,6 +94,18 @@ CATALOG: tuple[AnalyzerSpec, ...] = (
         wall_time_seconds=120,
     ),
     AnalyzerSpec(
+        name="binary-android-sdks",
+        image_key="osv-scanner",
+        command=(
+            "/usr/local/bin/python",
+            "-I",
+            "-m",
+            "attacksurf.sandbox_tools.android_sdks",
+            "/input/artifact",
+        ),
+        wall_time_seconds=180,
+    ),
+    AnalyzerSpec(
         name="binary-native",
         command=("/usr/local/bin/python", "/opt/binary-native/analyze.py", "/input/artifact"),
         wall_time_seconds=120,

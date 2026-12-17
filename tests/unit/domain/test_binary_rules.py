@@ -43,6 +43,7 @@ EXPECTED_IDS = frozenset(
         "binary.android.v1_signature_only",
         "binary.android.debug_certificate",
         "binary.android.dangerous_permissions",
+        "binary.android.vulnerable_library",
     }
 )
 
@@ -60,6 +61,7 @@ def test_binary_rules_are_registered_in_catalog() -> None:
             "binary.android.user_cas_trusted",
             "binary.android.exported_component",
             "binary.android.v1_signature_only",
+            "binary.android.vulnerable_library",
         }:
             assert rule.default_severity is Severity.MEDIUM
         elif rule_id in {
@@ -94,6 +96,10 @@ def test_every_binary_rule_renders_target_placeholder(rule_id: str) -> None:
             "component_kind": "service",
             "component_name": "com.acme.SyncService",
             "min_sdk": "21",
+            "ecosystem": "Maven",
+            "package": "com.squareup.okhttp3:okhttp",
+            "fixed_version": "4.9.2",
+            "advisory_summary": "CVE-2021-0341",
         }
     )
     assert "sha256:deadbeef" in rendered
@@ -101,3 +107,7 @@ def test_every_binary_rule_renders_target_placeholder(rule_id: str) -> None:
         assert "OpenSSL" in rendered
         assert "1.0.2k" in rendered
         assert "CVE-2022-0778" in rendered
+    if rule_id == "binary.android.vulnerable_library":
+        assert "com.squareup.okhttp3:okhttp" in rendered
+        assert "4.9.2" in rendered
+        assert "CVE-2021-0341" in rendered

@@ -1,18 +1,16 @@
 """Strict contract parser and normalizer for `sandbox_tools/deps.py` output (#93, ADR 0018)."""
 
-import hashlib
 import json
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
+from pydantic import Field, JsonValue, ValidationError
 
-from attacksurf.domain.findings import MAX_LOCATION_LENGTH, Confidence, EvidenceKind, Severity
+from attacksurf.domain.findings import Confidence, EvidenceKind
 from attacksurf.domain.net import VulnIntelLookup
-from attacksurf.domain.osv import OSV_ECOSYSTEMS, OSV_MAX_SNAPSHOT_AGE_DAYS
+from attacksurf.domain.osv import OSV_ECOSYSTEMS
 from attacksurf.domain.sandbox import SandboxResult
 from attacksurf.domain.scanners import (
     MAX_ASSET_DETAILS_BYTES,
@@ -24,24 +22,35 @@ from attacksurf.domain.scanners import (
     ScannerError,
     ScanOutput,
 )
-from attacksurf.domain.vulnintel import ProductVulnerability, normalize_cve_id
-from attacksurf.scanners.vuln_matching import CVSS_CRITICAL, CVSS_HIGH, CVSS_MEDIUM
+from attacksurf.scanners.osv_matching import (
+    MAX_ADVISORIES_PER_PACKAGE,
+    MAX_EVIDENCE_ADVISORIES,
+    AdvisoryPayload,
+    EnrichedAdvisory,
+    OsvSnapshotPayload,
+    StrictContractModel,
+    advisory_set_digest,
+    cve_aliases_for,
+    enrich_advisory,
+    package_location,
+    reject_duplicate_keys,
+    serialize_advisory,
+    severity_for_advisories,
+    sort_advisories,
+    summarize_advisories,
+    validate_snapshot_freshness,
+)
 
 RULE_ID = "code.deps.vulnerable"
 MAX_ANALYZER_STDOUT_BYTES = 1024 * 1024
 MAX_PACKAGES = 1000
-MAX_ADVISORIES_PER_PACKAGE = 100
-MAX_EVIDENCE_ADVISORIES = 25
 MAX_EVIDENCE_SOURCES = 20
 MAX_MANIFEST_PATHS = 20
 MAX_FRAMEWORKS = 20
-MAX_SUMMARY_ADVISORIES = 3
 MAX_SKIPPED_SAMPLE = 50
 _EXIT_REJECTED = 3
 _EXIT_ERROR = 4
 
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_SNAPSHOT_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _ECOSYSTEM_LITERAL = Literal[
     "PyPI", "npm", "Go", "Maven", "crates.io", "RubyGems", "Packagist", "NuGet"
 ]
@@ -72,16 +81,12 @@ _ERROR_REASONS = frozenset(
 )
 
 
-class _StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-
-class SkippedSampleEntry(_StrictModel):
+class SkippedSampleEntry(StrictContractModel):
     path: str = Field(min_length=1, max_length=256)
     reason: Literal["symlink", "hardlink", "device", "fifo", "unsupported_type", "gitlink"]
 
 
-class ExtractionPayload(_StrictModel):
+class ExtractionPayload(StrictContractModel):
     format: Literal["zip", "tar", "tar.gz", "tar.bz2", "tar.xz", "git_pack"]
     files: int = Field(ge=0)
     total_bytes: int = Field(ge=0)
@@ -89,28 +94,13 @@ class ExtractionPayload(_StrictModel):
     skipped_sample: tuple[SkippedSampleEntry, ...] = Field(max_length=MAX_SKIPPED_SAMPLE)
 
 
-class OsvSnapshotPayload(_StrictModel):
-    snapshot_id: str = Field(pattern=_SNAPSHOT_ID_RE.pattern)
-    synced_at: datetime
-    sha256: str = Field(pattern=_SHA256_RE.pattern)
-
-
-class SourcePayload(_StrictModel):
+class SourcePayload(StrictContractModel):
     path: str = Field(min_length=1, max_length=512)
     ecosystem: _ECOSYSTEM_LITERAL
     kind: Literal["lockfile", "manifest"]
 
 
-class AdvisoryPayload(_StrictModel):
-    id: str = Field(min_length=1, max_length=128)
-    aliases: tuple[str, ...] = Field(default=(), max_length=32)
-    fixed_versions: tuple[str, ...] = Field(default=(), max_length=20)
-    cvss_score: float | None = Field(default=None, ge=0.0, le=10.0)
-    cvss_vector: str | None = Field(default=None, max_length=160)
-    summary: str = Field(default="", max_length=240)
-
-
-class VulnerablePackagePayload(_StrictModel):
+class VulnerablePackagePayload(StrictContractModel):
     ecosystem: _ECOSYSTEM_LITERAL
     name: str = Field(min_length=1, max_length=256)
     version: str = Field(min_length=1, max_length=128)
@@ -123,7 +113,7 @@ class VulnerablePackagePayload(_StrictModel):
     )
 
 
-class DepsOkPayload(_StrictModel):
+class DepsOkPayload(StrictContractModel):
     version: Literal[1, 2]
     status: Literal["ok"]
     osv_snapshot: OsvSnapshotPayload
@@ -133,24 +123,10 @@ class DepsOkPayload(_StrictModel):
     frameworks: tuple[str, ...] = Field(default=(), max_length=20)
 
 
-class DepsFailurePayload(_StrictModel):
+class DepsFailurePayload(StrictContractModel):
     version: Literal[1, 2]
     status: Literal["rejected", "error"]
     reason: str = Field(min_length=1, max_length=64)
-
-
-@dataclass(frozen=True)
-class _EnrichedAdvisory:
-    id: str
-    cve_aliases: tuple[str, ...]
-    fixed_versions: tuple[str, ...]
-    cvss: float | None
-    cvss_vector: str | None
-    in_kev: bool
-    kev_date_added: str | None
-    epss_score: float | None
-    epss_percentile: float | None
-    summary: str
 
 
 @dataclass
@@ -160,13 +136,6 @@ class _PackageGroup:
     version: str
     sources: dict[str, tuple[str, str, bool | None]] = field(default_factory=dict)
     advisories: dict[str, AdvisoryPayload] = field(default_factory=dict)
-
-
-def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("duplicate key")
-    return result
 
 
 def _raise_failure(parsed: Mapping[str, Any], exit_code: int | None) -> None:
@@ -197,7 +166,7 @@ def _parse_contract(result: SandboxResult) -> DepsOkPayload:
     if result.output_exceeded or len(result.stdout) > MAX_ANALYZER_STDOUT_BYTES:
         raise ScannerError("Dependency analyzer output exceeded the size limit.")
     try:
-        parsed = json.loads(result.stdout.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys)
+        parsed = json.loads(result.stdout.decode("utf-8"), object_pairs_hook=reject_duplicate_keys)
     except (UnicodeDecodeError, ValueError, RecursionError):
         raise ScannerError("Dependency analyzer returned an invalid result.") from None
     if not isinstance(parsed, Mapping):
@@ -212,154 +181,6 @@ def _parse_contract(result: SandboxResult) -> DepsOkPayload:
     raise AssertionError("unreachable")  # pragma: no cover
 
 
-def _package_location(ecosystem: str, name: str, version: str) -> str:
-    raw = f"{ecosystem}:{name}@{version}"
-    if len(raw) <= MAX_LOCATION_LENGTH:
-        return raw
-    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
-    prefix = raw[: MAX_LOCATION_LENGTH - 18]
-    return f"{prefix}…:{digest}"
-
-
-def _cve_aliases_for(advisory: AdvisoryPayload) -> tuple[str, ...]:
-    found: set[str] = set()
-    if (cid := normalize_cve_id(advisory.id)) is not None:
-        found.add(cid)
-    for alias in advisory.aliases:
-        if (cid := normalize_cve_id(alias)) is not None:
-            found.add(cid)
-    return tuple(sorted(found))
-
-
-def _enrich_advisory(
-    advisory: AdvisoryPayload, cve_meta: Mapping[str, ProductVulnerability]
-) -> _EnrichedAdvisory:
-    cve_aliases = _cve_aliases_for(advisory)
-    matched = [cve_meta[cid] for cid in cve_aliases if cid in cve_meta]
-
-    cvss = advisory.cvss_score
-    cvss_vector = advisory.cvss_vector
-    if cvss is None:
-        scores = [v.max_cvss for v in matched if v.max_cvss is not None]
-        if scores:
-            cvss = max(scores)
-    if cvss_vector is None:
-        for v in matched:
-            vec = v.cvss_v4_vector or v.cvss_v3_vector
-            if vec:
-                cvss_vector = vec
-                break
-
-    in_kev = any(v.in_kev for v in matched)
-    kev_dates = sorted(
-        v.kev_date_added.isoformat() for v in matched if v.in_kev and v.kev_date_added
-    )
-    kev_date_added = kev_dates[0] if kev_dates else None
-
-    best_epss: ProductVulnerability | None = None
-    for v in matched:
-        if v.epss_score is not None and (
-            best_epss is None or (best_epss.epss_score or -1.0) < v.epss_score
-        ):
-            best_epss = v
-    epss_score = (
-        round(best_epss.epss_score, 4)
-        if best_epss is not None and best_epss.epss_score is not None
-        else None
-    )
-    epss_percentile = (
-        round(best_epss.epss_percentile, 4)
-        if best_epss is not None and best_epss.epss_percentile is not None
-        else None
-    )
-    return _EnrichedAdvisory(
-        id=advisory.id,
-        cve_aliases=cve_aliases,
-        fixed_versions=tuple(dict.fromkeys(advisory.fixed_versions)),
-        cvss=round(cvss, 1) if cvss is not None else None,
-        cvss_vector=cvss_vector,
-        in_kev=in_kev,
-        kev_date_added=kev_date_added,
-        epss_score=epss_score,
-        epss_percentile=epss_percentile,
-        summary=advisory.summary,
-    )
-
-
-def _bump_severity(severity: Severity) -> Severity:
-    order = (Severity.LOW, Severity.MEDIUM, Severity.HIGH, Severity.CRITICAL)
-    idx = order.index(severity) if severity in order else 0
-    return order[min(idx + 1, len(order) - 1)]
-
-
-def _severity_for_advisories(advisories: Sequence[_EnrichedAdvisory]) -> Severity:
-    max_cvss = max((a.cvss for a in advisories if a.cvss is not None), default=None)
-    if max_cvss is not None and max_cvss >= CVSS_CRITICAL:
-        severity = Severity.CRITICAL
-    elif max_cvss is not None and max_cvss >= CVSS_HIGH:
-        severity = Severity.HIGH
-    elif max_cvss is not None and max_cvss >= CVSS_MEDIUM:
-        severity = Severity.MEDIUM
-    else:
-        severity = Severity.LOW
-    if any(a.in_kev for a in advisories):
-        return _bump_severity(severity)
-    return severity
-
-
-def _sort_advisories(advisories: Sequence[_EnrichedAdvisory]) -> list[_EnrichedAdvisory]:
-    return sorted(
-        advisories,
-        key=lambda a: (
-            not a.in_kev,
-            -(a.cvss if a.cvss is not None else -1.0),
-            -(a.epss_score if a.epss_score is not None else -1.0),
-            a.id,
-        ),
-    )
-
-
-def _advisory_set_digest(advisories: Sequence[_EnrichedAdvisory]) -> str:
-    """Stable SHA-256 over the matched advisories, independent of EPSS or snapshot date."""
-    canonical = [
-        {
-            "id": a.id,
-            "cve_aliases": list(a.cve_aliases),
-            "fixed_versions": list(a.fixed_versions),
-            "cvss": a.cvss,
-            "in_kev": a.in_kev,
-            "kev_date_added": a.kev_date_added,
-        }
-        for a in sorted(advisories, key=lambda item: item.id)
-    ]
-    encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-
-
-def _serialize_advisory(advisory: _EnrichedAdvisory) -> dict[str, JsonValue]:
-    return {
-        "id": advisory.id,
-        "cve_aliases": list(advisory.cve_aliases),
-        "fixed_versions": list(advisory.fixed_versions),
-        "cvss": advisory.cvss,
-        "cvss_vector": advisory.cvss_vector,
-        "in_kev": advisory.in_kev,
-        "kev_date_added": advisory.kev_date_added,
-        "epss_score": advisory.epss_score,
-        "epss_percentile": advisory.epss_percentile,
-        "summary": advisory.summary,
-    }
-
-
-def _summarize_advisories(advisories: Sequence[_EnrichedAdvisory]) -> str:
-    labels = [a.cve_aliases[0] if a.cve_aliases else a.id for a in advisories]
-    unique = list(dict.fromkeys(labels))
-    shown = unique[:MAX_SUMMARY_ADVISORIES]
-    extra = len(unique) - len(shown)
-    text = ", ".join(shown)
-    return f"{text} (+{extra} more)" if extra > 0 else text
-
-
 def _bounded_package_evidence(
     *,
     group: _PackageGroup,
@@ -367,7 +188,7 @@ def _bounded_package_evidence(
     scope: str,
     dev_only: bool | None,
     direct: bool | None,
-    advisories: Sequence[_EnrichedAdvisory],
+    advisories: Sequence[EnrichedAdvisory],
     snapshot: OsvSnapshotPayload,
 ) -> dict[str, JsonValue]:
     sorted_sources = sorted(group.sources.items(), key=lambda pair: pair[0])
@@ -377,7 +198,7 @@ def _bounded_package_evidence(
     ]
     fixed_versions = sorted(dict.fromkeys(v for adv in advisories for v in adv.fixed_versions))[:20]
     serialized: list[JsonValue] = [
-        _serialize_advisory(a) for a in advisories[:MAX_EVIDENCE_ADVISORIES]
+        serialize_advisory(a) for a in advisories[:MAX_EVIDENCE_ADVISORIES]
     ]
     max_cvss = max((a.cvss for a in advisories if a.cvss is not None), default=None)
     max_epss = max((a.epss_score for a in advisories if a.epss_score is not None), default=None)
@@ -398,7 +219,7 @@ def _bounded_package_evidence(
         "max_epss": max_epss,
         "total_advisories": len(advisories),
         "advisories_truncated": len(advisories) > len(serialized),
-        "vuln_set_sha256": _advisory_set_digest(advisories),
+        "vuln_set_sha256": advisory_set_digest(advisories),
         "osv_snapshot": {
             "snapshot_id": snapshot.snapshot_id,
             "synced_at": snapshot.synced_at.astimezone(UTC).isoformat(),
@@ -482,12 +303,11 @@ def parse_deps_output(
     """Validate wrapper output, enforce snapshot freshness, enrich KEV/EPSS, and emit findings."""
     ok = _parse_contract(result)
 
-    synced_at = ok.osv_snapshot.synced_at
-    if synced_at.tzinfo is None:
-        raise ScannerError("Dependency analyzer returned an invalid result.")
-    current_time = (now or datetime.now(UTC)).astimezone(UTC)
-    if current_time - synced_at.astimezone(UTC) > timedelta(days=OSV_MAX_SNAPSHOT_AGE_DAYS):
-        raise ScannerError("OSV vulnerability snapshot is older than 7 days.")
+    validate_snapshot_freshness(
+        ok.osv_snapshot,
+        now=now,
+        error_message="Dependency analyzer returned an invalid result.",
+    )
 
     groups: dict[tuple[str, str, str], _PackageGroup] = {}
     all_cve_ids: set[str] = set()
@@ -516,15 +336,15 @@ def parse_deps_output(
             group.sources[pkg.source_path] = (merged_kind, merged_scope, merged_direct)
         for adv in pkg.advisories:
             group.advisories.setdefault(adv.id, adv)
-            all_cve_ids.update(_cve_aliases_for(adv))
+            all_cve_ids.update(cve_aliases_for(adv))
 
     cve_meta = vuln_intel.lookup_cves(sorted(all_cve_ids)) if all_cve_ids else {}
 
     findings: list[RawFinding] = []
     for key in sorted(groups):
         group = groups[key]
-        enriched = _sort_advisories(
-            [_enrich_advisory(adv, cve_meta) for adv in group.advisories.values()]
+        enriched = sort_advisories(
+            [enrich_advisory(adv, cve_meta) for adv in group.advisories.values()]
         )
         source_kinds = {kind for kind, _, _ in group.sources.values()}
         source_kind = "lockfile" if "lockfile" in source_kinds else "manifest"
@@ -562,8 +382,8 @@ def parse_deps_output(
         findings.append(
             RawFinding(
                 rule_id=RULE_ID,
-                location=_package_location(group.ecosystem, group.name, group.version),
-                severity=_severity_for_advisories(enriched),
+                location=package_location(group.ecosystem, group.name, group.version),
+                severity=severity_for_advisories(enriched),
                 confidence=confidence,
                 remediation_context={
                     "ecosystem": group.ecosystem,
@@ -571,7 +391,7 @@ def parse_deps_output(
                     "version": group.version,
                     "fixed_version": fixed_display,
                     "target": target.value,
-                    "advisory_summary": _summarize_advisories(enriched),
+                    "advisory_summary": summarize_advisories(enriched),
                 },
                 evidence=(RawEvidence(kind=EvidenceKind.RAW, data=evidence_data),),
             )
