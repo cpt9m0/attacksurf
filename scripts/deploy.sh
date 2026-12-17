@@ -12,7 +12,8 @@
 #      such as deploy/attacksurf.env)
 #   2. refuse to deploy from a dirty tree, from a commit that is not on origin/main, or from a
 #      checkout that is stale relative to both origin/main and what production runs
-#   3. checkout the target commit and build its images tagged with the short SHA
+#   3. hand over to the target commit's own copy of this script if it differs, then checkout the
+#      target and build its images tagged with the short SHA
 #   4. run the one-off `migrate` service, which uses the new code, before `web` is replaced
 #   5. replace the long-running services (`up -d --wait`: no `down`, no `-v`, so postgres/redis
 #      keep running with their pgdata volume intact)
@@ -147,6 +148,25 @@ check_checkout() {
   # Newer than what prod runs but not the tip: an interrupted earlier deploy. The checkout
   # below fixes it, so this is not a reason to refuse.
   log "note: HEAD ($head_sha) is not the tip; moving to $main_sha"
+}
+
+# The script on disk belongs to whatever commit is checked out, and a rollback leaves the
+# previous one there. An older script can miss host preparation that the target's compose file
+# needs, so the target commit's own script does the deploy. Nothing is checked out first: that
+# script runs its safety checks against the tree as it is. DEPLOY_HANDOFF limits this to once.
+hand_off_to_target() {
+  local target=$1 script next=$STATE_DIR/target-deploy.sh
+  [ -z "${DEPLOY_HANDOFF:-}" ] || return 0
+  script=$(git_ show "$target:scripts/deploy.sh") ||
+    die "cannot read scripts/deploy.sh at $target; nothing was changed"
+  [ "$script" != "$(cat "$0")" ] || return 0
+
+  log "handing over to scripts/deploy.sh from $target"
+  install -d -m 0755 "$STATE_DIR"
+  # Renamed into place so that a script being executed is never rewritten under bash.
+  printf '%s\n' "$script" >"$next.tmp"
+  mv -f "$next.tmp" "$next"
+  DEPLOY_HANDOFF=1 exec bash "$next" "$target"
 }
 
 # --- deployment steps --------------------------------------------------------
@@ -314,6 +334,7 @@ main() {
   prev_sha=$deployed
 
   check_checkout "$(git_ rev-parse --verify HEAD 2>/dev/null || true)" "$main_sha" "$deployed"
+  hand_off_to_target "$target"
 
   log "deploying $target ($target_short), previously ${prev_sha:-none}"
 

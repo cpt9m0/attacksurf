@@ -185,17 +185,20 @@ systemctl list-timers attacksurf-deploy.timer      # NEXT / LAST / PASSED
   3. refuse to deploy from a dirty tracked tree, from local commits not on `main`, or from a
      checkout that is behind `main` and is not what production runs (untracked files are fine
      and are left in place);
-  4. exit 0 with no container churn if that SHA is already deployed and its image is running;
-  5. `git checkout --detach <sha>`, build `web` as `attacksurf-web:<short-sha>`, rebuild `caddy`
+  4. if the target's `scripts/deploy.sh` differs from the running one, hand over to it (saved as
+     `/var/lib/attacksurf/target-deploy.sh`), so a commit is always deployed by its own script,
+     even when a rollback left an older one in the checkout;
+  5. exit 0 with no container churn if that SHA is already deployed and its image is running;
+  6. `git checkout --detach <sha>`, build `web` as `attacksurf-web:<short-sha>`, rebuild `caddy`
      (a cache no-op unless the Caddyfile changed);
-  6. run the one-off `migrate` service **before** `web` is replaced — a migration failure exits
+  7. run the one-off `migrate` service **before** `web` is replaced — a migration failure exits
      non-zero with the old `web` still serving;
-  7. `up -d --wait` on the long-running services (no `down`, no `-v`: `postgres`/`redis` and
+  8. `up -d --wait` on the long-running services (no `down`, no `-v`: `postgres`/`redis` and
      their volumes keep running);
-  8. smoke-test `/healthz` through Caddy to `web:5000` (15 attempts, 2 s apart); on a failed
+  9. smoke-test `/healthz` through Caddy to `web:5000` (15 attempts, 2 s apart); on a failed
      `up` or a failed smoke test, roll back to the previously deployed SHA, rebuild and
      `up -d --wait` it again, then exit non-zero;
-  9. write the full SHA to `/var/lib/attacksurf/deployed-sha` and log it.
+  10. write the full SHA to `/var/lib/attacksurf/deployed-sha` and log it.
 
   Rollback does **not** reverse migrations: schema changes are forward-only, and the previous
   code is expected to run against the migrated database. A `[deploy] CRITICAL:` line means the
@@ -365,9 +368,13 @@ fire, or when you need to go back further than one commit.
 
 5. **Fix forward before restarting the timer.** The timer deploys `origin/main`, so while the bad
    commit is still on `main`, re-enabling it redeploys the bad SHA. Revert it on `main`
-   (`git revert <bad-sha>` through a PR) or leave the timer stopped until the fix merges, then:
+   (`git revert <bad-sha>` through a PR) or leave the timer stopped until the fix merges, then
+   move the checkout back to `main`: a commit older than the script handover (#259) would
+   otherwise keep deploying with its own old script.
 
    ```bash
+   sudo git -C /opt/attacksurf fetch origin
+   sudo git -C /opt/attacksurf checkout --detach origin/main
    sudo systemctl start attacksurf-deploy.timer
    ```
 
