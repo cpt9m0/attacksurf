@@ -695,3 +695,86 @@ def test_binary_native_maps_input_too_large_rejection_to_scanner_error() -> None
 
     with pytest.raises(ScannerError, match=r"input_too_large"):
         BinaryNative().run(_ctx(SandboxResult(3, payload)), asset)
+
+
+def test_binary_native_maps_ratio_cap_rejection_to_scanner_error() -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    payload = json.dumps({"version": 1, "status": "rejected", "reason": "ratio_cap"}).encode()
+
+    with pytest.raises(ScannerError, match=r"ratio_cap"):
+        BinaryNative().run(_ctx(SandboxResult(3, payload)), asset)
+
+
+def test_binary_native_analyzes_apk_native_libraries_per_abi() -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    arm_slice = {
+        **_elf_slice(
+            file_type="shared_library",
+            pie=None,
+            nx=False,
+            relro="none",
+            stack_canary=False,
+            fortify=False,
+        ),
+        "index": 0,
+        "arch": "arm64",
+        "abi": "arm64-v8a",
+        "path": "lib/arm64-v8a/libunhardened.so",
+    }
+    x86_slice = {
+        **_elf_slice(file_type="shared_library", pie=None),
+        "index": 1,
+        "arch": "x86_64",
+        "abi": "x86_64",
+        "path": "lib/x86_64/libhardened.so",
+    }
+
+    output = BinaryNative().run(
+        _ctx(SandboxResult(0, _ok_payload("apk", [arm_slice, x86_slice]))), asset
+    )
+
+    assert {(f.rule_id, f.location) for f in output.findings} == {
+        ("binary.hardening.no_nx", "lib/arm64-v8a/libunhardened.so"),
+        ("binary.hardening.no_relro", "lib/arm64-v8a/libunhardened.so"),
+        ("binary.hardening.no_stack_canary", "lib/arm64-v8a/libunhardened.so"),
+        ("binary.hardening.no_fortify", "lib/arm64-v8a/libunhardened.so"),
+    }
+    for finding in output.findings:
+        assert finding.evidence[0].data["abi"] == "arm64-v8a"
+        assert finding.evidence[0].data["path"] == "lib/arm64-v8a/libunhardened.so"
+    binary_details = output.observations[0].details["binary"]
+    assert isinstance(binary_details, dict)
+    slices = binary_details["slices"]
+    assert isinstance(slices, list)
+    assert len(slices) == 2
+    assert slices[0]["abi"] == "arm64-v8a"  # type: ignore[index]
+
+
+def test_binary_native_rejects_apk_slice_without_abi_or_path_and_fat_macho_over_16() -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    bad_apk = _ok_payload("apk", [_elf_slice(file_type="shared_library", pie=None)])
+    with pytest.raises(ScannerError, match="invalid result"):
+        BinaryNative().run(_ctx(SandboxResult(0, bad_apk)), asset)
+
+    macho_slice = {
+        "index": 0,
+        "format": "macho",
+        "arch": "arm64",
+        "bitness": 64,
+        "endianness": "little",
+        "file_type": "executable",
+        "soname": None,
+        "libraries": [],
+        "libraries_truncated": False,
+        "stripped": True,
+        "signed": True,
+        "hardening": {
+            "pie": True,
+            "signed": True,
+            "hardened_runtime": True,
+            "get_task_allow": False,
+        },
+    }
+    too_many_macho = [{**macho_slice, "index": i} for i in range(17)]
+    with pytest.raises(ScannerError, match="invalid result"):
+        BinaryNative().run(_ctx(SandboxResult(0, _ok_payload("macho_fat", too_many_macho))), asset)

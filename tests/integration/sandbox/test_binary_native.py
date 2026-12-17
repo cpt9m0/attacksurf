@@ -37,6 +37,7 @@ from tests.unit.infra.test_scope_guard import StubDns, StubHttp
 
 ROOT = Path(__file__).resolve().parents[3]
 NATIVE_FIXTURES = ROOT / "tests" / "fixtures" / "binary_native"
+ANDROID_FIXTURES = ROOT / "tests" / "fixtures" / "binary_android"
 
 pytestmark = [
     pytest.mark.sandbox_runtime,
@@ -242,6 +243,36 @@ def test_text_file_is_rejected_by_binary_native_sandbox(
 ) -> None:
     with pytest.raises(ScannerError, match="unsupported_format"):
         _scan_bytes(binary_runner, stage_bytes, CORPUS["text.txt"])
+
+
+def test_apk_native_libraries_are_analyzed_per_abi_in_sandbox(
+    binary_runner: LauncherSandboxRunner,
+    stage_bytes: Callable[[bytes], UUID],
+) -> None:
+    vuln_findings, vuln_details = _scan_bytes(
+        binary_runner, stage_bytes, (ANDROID_FIXTURES / "apk_vulnerable.apk").read_bytes()
+    )
+    assert vuln_findings == {
+        ("binary.hardening.no_nx", "lib/arm64-v8a/libunhardened.so"),
+        ("binary.hardening.no_relro", "lib/arm64-v8a/libunhardened.so"),
+        ("binary.hardening.no_stack_canary", "lib/arm64-v8a/libunhardened.so"),
+        ("binary.hardening.no_fortify", "lib/arm64-v8a/libunhardened.so"),
+        ("binary.hardening.unsafe_rpath", "lib/arm64-v8a/libunhardened.so"),
+    }
+    binary_meta = vuln_details["binary"]
+    assert isinstance(binary_meta, dict)
+    assert [sl["path"] for sl in binary_meta["slices"]] == [  # type: ignore[index]
+        "lib/arm64-v8a/libunhardened.so",
+        "lib/x86_64/libhardened.so",
+    ]
+
+    hardened_findings, hardened_details = _scan_bytes(
+        binary_runner, stage_bytes, (ANDROID_FIXTURES / "apk_hardened.apk").read_bytes()
+    )
+    assert hardened_findings == set()
+    hardened_meta = hardened_details["binary"]
+    assert isinstance(hardened_meta, dict)
+    assert [sl["path"] for sl in hardened_meta["slices"]] == ["lib/arm64-v8a/libhardened.so"]  # type: ignore[index]
 
 
 def test_elf_with_unsafe_rpath_past_50_entries_is_flagged_in_sandbox(

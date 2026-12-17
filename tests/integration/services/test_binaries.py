@@ -21,7 +21,12 @@ from attacksurf.domain.assets import AssetSource, AssetType
 from attacksurf.domain.scans import JobStatus, ScanNotQueued, ScanStatus
 from attacksurf.infra.db.models import Artifact, Asset, AuditLog, Job, Org, Scan
 from attacksurf.scanners.profiles import BINARY_STATIC_PROFILE, PROFILES, WORKER_PROFILES
-from attacksurf.services.binaries import BINARY_SCAN_TASK, BINARY_SCANNERS, upload_binary
+from attacksurf.services.binaries import (
+    BINARY_SCAN_TASK,
+    BINARY_SCANNERS,
+    MOBILE_BINARY_SCANNERS,
+    upload_binary,
+)
 from attacksurf.services.uploads import AssetUpload
 from tests.binary_fixtures import CORPUS, DETECTED
 from tests.fakes import FakeArtifactStore, FakeQueue
@@ -107,11 +112,31 @@ def test_upload_creates_binary_asset_artifact_and_queued_static_scan(db_session:
     )
 
 
-def test_binary_static_profile_is_worker_only_and_selects_binary_native() -> None:
+def test_binary_static_profile_is_worker_only_and_selects_binary_scanners() -> None:
     assert BINARY_STATIC_PROFILE == "binary_static"
     assert BINARY_STATIC_PROFILE not in PROFILES
-    assert WORKER_PROFILES[BINARY_STATIC_PROFILE].checks == BINARY_SCANNERS
+    assert WORKER_PROFILES[BINARY_STATIC_PROFILE].checks == MOBILE_BINARY_SCANNERS
     assert BINARY_SCAN_TASK == "analysis.binary_static"
+
+
+def test_zip_upload_queues_mobile_binary_scanners_while_elf_skips_android(
+    db_session: Session,
+) -> None:
+    org_id, store, queue = _org(db_session), FakeArtifactStore(), FakeQueue(db_session)
+
+    zip_upload = _upload(
+        db_session, store, org_id, queue=queue, data=CORPUS["app.apk"], filename="app.apk"
+    )
+    zip_jobs = db_session.scalars(
+        select(Job).where(Job.scan_id == zip_upload.scan_id, Job.stage == "analysis")
+    ).all()
+    assert [j.scanner for j in zip_jobs] == list(MOBILE_BINARY_SCANNERS)
+
+    elf_upload = _upload(db_session, store, org_id, queue=queue, data=ELF, filename="tool.bin")
+    elf_jobs = db_session.scalars(
+        select(Job).where(Job.scan_id == elf_upload.scan_id, Job.stage == "analysis")
+    ).all()
+    assert [j.scanner for j in elf_jobs] == list(BINARY_SCANNERS)
 
 
 @pytest.mark.parametrize("name", sorted(DETECTED))

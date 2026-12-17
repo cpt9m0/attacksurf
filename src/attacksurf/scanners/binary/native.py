@@ -30,6 +30,7 @@ MAX_RPATH_CONTEXT_ITEMS = 10
 _EXIT_REJECTED = 3
 _EXIT_ERROR = 4
 _BITS_64 = 64
+_MAX_MACHO_FAT_SLICES = 16
 _REJECTED_REASONS = frozenset(
     {
         "unsupported_format",
@@ -37,6 +38,7 @@ _REJECTED_REASONS = frozenset(
         "too_many_slices",
         "output_too_large",
         "input_too_large",
+        "ratio_cap",
     }
 )
 _ERROR_REASONS = frozenset({"io_error", "parse_error"})
@@ -73,12 +75,14 @@ class _MachoHardening(_StrictModel):
 
 
 class _SliceReport(_StrictModel):
-    index: int = Field(ge=0, le=15)
+    index: int = Field(ge=0, le=63)
     format: Literal["elf", "pe", "macho"]
     arch: str = Field(min_length=1, max_length=64)
     bitness: Literal[32, 64]
     endianness: Literal["little", "big"]
     file_type: str = Field(min_length=1, max_length=64)
+    abi: str | None = Field(default=None, min_length=1, max_length=64)
+    path: str | None = Field(default=None, min_length=1, max_length=256)
     soname: str | None = Field(default=None, max_length=256)
     libraries: tuple[str, ...] = Field(default=(), max_length=200)
     libraries_truncated: bool = False
@@ -91,20 +95,33 @@ class _NativeOk(_StrictModel):
     version: Literal[1]
     status: Literal["ok"]
     format: Literal["elf", "pe", "macho", "macho_fat", "apk", "ipa"]
-    slices: tuple[_SliceReport, ...] = Field(max_length=16)
+    slices: tuple[_SliceReport, ...] = Field(max_length=64)
     components: tuple[DetectedComponent, ...] = Field(default=(), max_length=100)
 
     @model_validator(mode="after")
     def validate_format_slices(self) -> Self:
-        if self.format in {"apk", "ipa"}:
+        if self.format == "ipa":
             if self.slices:
-                raise ValueError("mobile package format must have empty slices")
+                raise ValueError("ipa format must have empty slices")
+            return self
+        if self.format == "apk":
+            if any(sl.format != "elf" or sl.abi is None or sl.path is None for sl in self.slices):
+                raise ValueError("apk slices must be elf with abi and path")
             return self
         if self.format == "macho_fat":
-            if not self.slices or any(sl.format != "macho" for sl in self.slices):
-                raise ValueError("macho_fat must contain only macho slices")
+            if (
+                not self.slices
+                or len(self.slices) > _MAX_MACHO_FAT_SLICES
+                or any(sl.format != "macho" for sl in self.slices)
+            ):
+                raise ValueError("macho_fat must contain 1..16 macho slices")
             return self
-        if len(self.slices) != 1 or self.slices[0].format != self.format:
+        if (
+            len(self.slices) != 1
+            or self.slices[0].format != self.format
+            or self.slices[0].abi is not None
+            or self.slices[0].path is not None
+        ):
             raise ValueError("native format must contain exactly one matching slice")
         return self
 
@@ -158,19 +175,26 @@ def _parse_analyzer_output(result: SandboxResult) -> _NativeOk:
 
 
 def _slice_location(top_format: str, sl: _SliceReport) -> str:
+    if top_format == "apk" and sl.path is not None:
+        return sl.path
     if top_format == "macho_fat":
         return f"slice:{sl.index}:{sl.arch}"
     return ""
 
 
 def _base_evidence(sl: _SliceReport) -> dict[str, JsonValue]:
-    return {
+    base: dict[str, JsonValue] = {
         "slice_index": sl.index,
         "format": sl.format,
         "arch": sl.arch,
         "bitness": sl.bitness,
         "file_type": sl.file_type,
     }
+    if sl.abi is not None:
+        base["abi"] = sl.abi
+    if sl.path is not None:
+        base["path"] = sl.path
+    return base
 
 
 def _encoded_size(payload: Mapping[str, JsonValue]) -> int:
@@ -446,8 +470,17 @@ def _trim_slice_hardening(slices: list[dict[str, JsonValue]]) -> None:
                     hardening[key] = val[:5]
 
 
+def _dump_slice(sl: _SliceReport) -> dict[str, JsonValue]:
+    dumped: dict[str, JsonValue] = sl.model_dump(mode="json")
+    if dumped.get("abi") is None:
+        dumped.pop("abi", None)
+    if dumped.get("path") is None:
+        dumped.pop("path", None)
+    return dumped
+
+
 def _build_details(output: _NativeOk) -> dict[str, JsonValue]:
-    slices: list[dict[str, JsonValue]] = [sl.model_dump(mode="json") for sl in output.slices]
+    slices: list[dict[str, JsonValue]] = [_dump_slice(sl) for sl in output.slices]
     binary_details: dict[str, JsonValue] = {"format": output.format, "slices": slices}  # type: ignore[dict-item]
     components = _component_details(output.components)
     observation_details: dict[str, JsonValue] = {

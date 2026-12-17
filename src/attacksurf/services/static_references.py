@@ -17,7 +17,8 @@ from attacksurf.infra.db.models import Asset, Scan, Verification
 from attacksurf.infra.db.tenancy import scoped
 from attacksurf.services.assets import record_assets, record_relation, record_relations
 
-_MAX_INFO_REFERENCES = 50  # Keeps a list of maximum-length origins below the 16 KiB details cap.
+MAX_INFO_REFERENCES = 50  # Keeps a list of maximum-length origins below the 16 KiB details cap.
+_MAX_INFO_REFERENCES = MAX_INFO_REFERENCES
 
 
 def _suffixes(host: str) -> Iterator[str]:

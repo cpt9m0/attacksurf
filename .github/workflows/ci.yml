@@ -123,6 +123,8 @@ jobs:
         run: |
           built=$(scripts/build-sandbox-images.sh fixture)
           echo "SANDBOX_FIXTURE_IMAGE=${built#fixture }" >> "$GITHUB_ENV"
+          built_android=$(scripts/build-sandbox-images.sh binary-android)
+          echo "SANDBOX_BINARY_ANDROID_IMAGE=${built_android#binary-android }" >> "$GITHUB_ENV"
           built_native=$(scripts/build-sandbox-images.sh binary-native)
           echo "SANDBOX_BINARY_NATIVE_IMAGE=${built_native#binary-native }" >> "$GITHUB_ENV"
           built_gitleaks=$(scripts/build-sandbox-images.sh gitleaks)

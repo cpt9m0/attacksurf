@@ -34,6 +34,15 @@ EXPECTED_IDS = frozenset(
         "binary.secrets.other",
         "binary.references.internal_host",
         "binary.network.cleartext_endpoint",
+        "binary.android.debuggable",
+        "binary.android.allow_backup",
+        "binary.android.cleartext_traffic",
+        "binary.android.user_cas_trusted",
+        "binary.android.exported_component",
+        "binary.android.old_min_sdk",
+        "binary.android.v1_signature_only",
+        "binary.android.debug_certificate",
+        "binary.android.dangerous_permissions",
     }
 )
 
@@ -47,9 +56,16 @@ def test_binary_rules_are_registered_in_catalog() -> None:
             "binary.components.known_vulnerable",
             "binary.secrets.generic_api_key",
             "binary.secrets.other",
+            "binary.android.cleartext_traffic",
+            "binary.android.user_cas_trusted",
+            "binary.android.exported_component",
+            "binary.android.v1_signature_only",
         }:
             assert rule.default_severity is Severity.MEDIUM
-        elif rule_id.startswith("binary.secrets."):
+        elif rule_id in {
+            "binary.android.debuggable",
+            "binary.android.debug_certificate",
+        } or rule_id.startswith("binary.secrets."):
             assert rule.default_severity is Severity.HIGH
         else:
             assert rule.default_severity in {Severity.LOW, Severity.INFO}
@@ -75,6 +91,9 @@ def test_every_binary_rule_renders_target_placeholder(rule_id: str) -> None:
             "product": "OpenSSL",
             "version": "1.0.2k",
             "cve_summary": "CVE-2022-0778",
+            "component_kind": "service",
+            "component_name": "com.acme.SyncService",
+            "min_sdk": "21",
         }
     )
     assert "sha256:deadbeef" in rendered
