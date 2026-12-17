@@ -35,9 +35,15 @@ requires three architectural decisions:
     (`app-metadata.properties`, `kotlin-tooling-metadata.json`),
   - `classes*.dex` `type_ids` descriptors matched against a curated catalog of ~40 Android SDKs
     and privacy trackers (`ads`, `analytics`, `attribution`, `crash_reporting`, `push`).
-- Versioned Maven `(groupId, artifactId, version)` coordinates are written to a synthetic
-  `/scratch/osv/pom.xml` and scanned offline via `osv-scanner --offline --x-plugins java/pomxml`
-  against `/data/osv/current` (failing closed when missing or older than 7 days per ADR 0018).
+- Versioned Maven `(groupId, artifactId, version)` coordinates preserve exact case as inventory and
+  OSV query identity (case-insensitive matching is used only for human-readable catalog display
+  metadata), are written to a synthetic `/scratch/osv/pom.xml`, and are scanned offline via
+  `osv-scanner --offline --x-plugins java/pomxml` against `/data/osv/current` (failing closed when
+  missing or older than 7 days per ADR 0018).
+- Incomplete APK inspection or dependency-query overflow fails closed via `EXIT_REJECTED`
+  (`input_too_large` when an entry, DEX `type_ids`/protobuf table, DEX file count, or cumulative
+  read budget exceeds bounds; `too_many_packages` when Maven coordinates exceed `MAX_PACKAGES` or
+  `MAX_VERSIONS_PER_SDK`) so partial inventories cannot complete or auto-fix prior findings.
 - Non-APK formats (`elf`, `pe`, `macho`, `macho_fat`, `ipa`) exit `0` with `"android_sdks": null`
   before touching `/data/osv`.
 

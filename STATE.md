@@ -2,34 +2,33 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-16 · **Branch:** `106-android-sdk-inventory` · **Issue:** #106 (Android SDK inventory + vulnerable libraries)
+**Updated:** 2026-12-17 · **Branch:** `106-android-sdk-inventory` · **Issue:** #106 / PR #256
 
 ## Status
 
-Done: Android APK SDK/tracker inventory and offline OSV Maven matching (`#106`, ADR 0045) are
-implemented and verified on branch `106-android-sdk-inventory`.
+Done: Codex review comments on PR #256 (`binary.android.sdks`, `#106`) are addressed and verified
+on branch `106-android-sdk-inventory`.
 
 ## Last task
 
-- Added stdlib-only `sandbox_tools/android_sdks.py` (parsing `META-INF/*.version`, Gradle
-  `dependencies.pb`, Play/Firebase `.properties`, Maven `pom.properties`, and `classes*.dex`
-  `type_ids` prefixes, running `osv-scanner --offline` against `/data/osv`).
-- Registered `binary-android-sdks` (`image_key="osv-scanner"`) in `sandbox_launcher/catalog.py`
-  and updated `sandbox_launcher/container.py` so `osv-scanner`-backed specs receive `/data/osv:ro`
-  without modifying `sandbox_proxy/policy.py`.
-- Added shared `scanners/osv_matching.py`, `binary.android.sdks` scanner, `binary.android.vulnerable_library`
-  rule, `Asset.details["android_sdks"]` inventory, `apk_sdks.apk` + OSV Maven `GHSA-3cqm-mf7h-prrj`
-  fixtures, unit/DB/container tests, ADR 0045, and refreshed `sandbox-images.lock`.
+- Tightened `sandbox_tools/android_sdks.py` so oversized entries, DEX `type_ids` / file counts,
+  protobuf field/depth caps, or cumulative read-budget exhaustion reject with `input_too_large`
+  instead of silently skipping entries.
+- Updated `_record_maven_lib` and `_collect_maven_queries` (plus `android_sdks_output.py`) to
+  reject `MAX_PACKAGES` / `MAX_VERSIONS_PER_SDK` overflows with `too_many_packages`.
+- Preserved exact Maven `groupId:artifactId` case across SDK grouping, POM query generation, and
+  `android_sdks_output.py` vulnerability/evidence matching, added unit tests, updated ADR 0045
+  and `docs/scanners.md`, and refreshed `sandbox-images.lock`.
 
 ## Next step
 
-Open PR for `#106`, then implement `#107` (iOS IPA analysis: `Info.plist`, entitlements,
-`embedded.mobileprovision`, `ats_disabled` / `ats_exceptions` / `get_task_allow` /
-`encrypted_binary`, deep links, and framework analysis).
+Wait for CI and re-review on PR #256, merge once green, then implement `#107` (iOS IPA analysis:
+`Info.plist`, entitlements, `embedded.mobileprovision`, `ats_disabled` / `ats_exceptions` /
+`get_task_allow` / `encrypted_binary`, deep links, and framework analysis).
 
 ## Open threads
 
-none
+- PR #256 Codex review threads addressed in the follow-up commit; awaiting CI / merge.
 
 ## Notes for the next agent
 

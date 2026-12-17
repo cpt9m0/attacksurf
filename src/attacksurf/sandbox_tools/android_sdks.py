@@ -64,6 +64,7 @@ _DEX_MAGIC_BYTES = 8
 _DEX_ENDIAN_TAG = 0x12345678
 _DEX_STRING_IDS_OFFSET = 56
 _DEX_TYPE_IDS_OFFSET = 64
+_MAX_DEX_DESC_SCAN_BYTES = 4096
 _DEX_FILE_RE = re.compile(r"^classes\d*\.dex$")
 _MAVEN_POM_RE = re.compile(r"^META-INF/maven/([^/]+)/([^/]+)/pom\.properties$")
 _META_VERSION_RE = re.compile(r"^META-INF/([^/]+)\.version$")
@@ -404,24 +405,35 @@ def _is_safe_zip_member(info: zipfile.ZipInfo) -> bool:
     return not any(part in {"", ".", ".."} for part in name.split("/"))
 
 
+def _preflight_zip_member(
+    info: zipfile.ZipInfo,
+    *,
+    max_bytes: int,
+    budget_remaining: int,
+) -> int:
+    if info.is_dir() or not _is_safe_zip_member(info) or (info.flag_bits & _ZIP_ENCRYPTED_FLAG):
+        raise _SdkOutcome(EXIT_REJECTED, "rejected", "corrupt_binary")
+    if info.file_size > max_bytes or info.file_size > budget_remaining:
+        raise _SdkOutcome(EXIT_REJECTED, "rejected", "input_too_large")
+    compressed = max(1, info.compress_size)
+    if (
+        info.compress_size == 0 and info.file_size > 0 and info.compress_type != zipfile.ZIP_STORED
+    ) or (
+        info.file_size > _RATIO_CHECK_MIN_BYTES
+        and info.file_size > compressed * MAX_COMPRESSION_RATIO
+    ):
+        raise _SdkOutcome(EXIT_REJECTED, "rejected", "ratio_cap")
+    return compressed
+
+
 def _read_zip_member(
     zf: zipfile.ZipFile,
     info: zipfile.ZipInfo,
     *,
     max_bytes: int,
     budget_remaining: int,
-) -> tuple[bytes | None, int]:
-    if info.is_dir():
-        return None, 0
-    if not _is_safe_zip_member(info):
-        raise _SdkOutcome(EXIT_REJECTED, "rejected", "corrupt_binary")
-    if info.flag_bits & _ZIP_ENCRYPTED_FLAG:
-        raise _SdkOutcome(EXIT_REJECTED, "rejected", "corrupt_binary")
-    if info.file_size > max_bytes or info.file_size > budget_remaining:
-        return None, 0
-    compressed = max(1, info.compress_size)
-    if info.compress_size == 0 and info.file_size > 0 and info.compress_type != zipfile.ZIP_STORED:
-        raise _SdkOutcome(EXIT_REJECTED, "rejected", "ratio_cap")
+) -> tuple[bytes, int]:
+    compressed = _preflight_zip_member(info, max_bytes=max_bytes, budget_remaining=budget_remaining)
     chunks: list[bytes] = []
     total = 0
     try:
@@ -431,7 +443,7 @@ def _read_zip_member(
                 if total > _RATIO_CHECK_MIN_BYTES and total > compressed * MAX_COMPRESSION_RATIO:
                     raise _SdkOutcome(EXIT_REJECTED, "rejected", "ratio_cap")
                 if total > max_bytes or total > budget_remaining:
-                    return None, total
+                    raise _SdkOutcome(EXIT_REJECTED, "rejected", "input_too_large")
                 chunks.append(chunk)
     except NotImplementedError as exc:
         raise _SdkOutcome(EXIT_REJECTED, "rejected", "unsupported_method") from exc
@@ -476,7 +488,7 @@ def _record_maven_lib(
     if version is not None and not _is_valid_version(version):
         return
     coord = f"{group_id}:{artifact_id}"
-    key = coord.lower()
+    key = f"maven:{coord}"
     name, category, is_tracker = _classify_maven_package(group_id, artifact_id)
     rec = records.get(key)
     if rec is None:
@@ -488,8 +500,12 @@ def _record_maven_lib(
             is_tracker=is_tracker,
         )
         records[key] = rec
-    if version is not None and len(rec.versions) < MAX_VERSIONS_PER_SDK:
-        rec.versions.add(version[:MAX_VER_LEN])
+    if version is not None:
+        cleaned_version = version[:MAX_VER_LEN]
+        if cleaned_version not in rec.versions:
+            if len(rec.versions) >= MAX_VERSIONS_PER_SDK:
+                raise _SdkOutcome(EXIT_REJECTED, "rejected", "too_many_packages")
+            rec.versions.add(cleaned_version)
     rec.sources.add(source)
     if len(rec.evidence_paths) < MAX_EVIDENCE_PATHS:
         rec.evidence_paths.add(evidence_path[:MAX_STR_LEN])
@@ -502,10 +518,10 @@ def _record_dex_signature(
     dex_path: str,
 ) -> None:
     if sig.package is not None:
-        key = sig.package.lower()
+        key = f"maven:{sig.package}"
     else:
         slug = re.sub(r"[^a-z0-9]+", "-", sig.name.lower()).strip("-")
-        key = f"sdk:{slug}"
+        key = f"dex:{slug}"
     rec = records.get(key)
     if rec is None:
         rec = _SdkRecord(
@@ -683,7 +699,9 @@ def _iter_proto_fields(buf: bytes) -> Iterator[tuple[int, int, int | bytes]]:
     pos = 0
     count = 0
     end = len(buf)
-    while pos < end and count < MAX_PROTO_FIELDS:
+    while pos < end:
+        if count >= MAX_PROTO_FIELDS:
+            raise _SdkOutcome(EXIT_REJECTED, "rejected", "input_too_large")
         count += 1
         item = _read_one_proto_field(buf, pos, end)
         if item is None:
@@ -718,7 +736,7 @@ def _parse_dependencies_pb(
     records: dict[str, _SdkRecord], *, path: str, raw: bytes, depth: int = 0
 ) -> None:
     if depth > _PROTO_MAX_DEPTH:
-        return
+        raise _SdkOutcome(EXIT_REJECTED, "rejected", "input_too_large")
     for top_field, top_wire, lib_bytes in _iter_proto_fields(raw):
         if top_field != 1 or top_wire != _PROTO_BYTES or not isinstance(lib_bytes, bytes):
             continue
@@ -797,16 +815,18 @@ def _read_uleb128(data: bytes, pos: int) -> tuple[int, int]:
     return value, pos
 
 
-def _decode_dex_string(data: bytes, string_offsets: Sequence[int], idx: int) -> str | None:
-    if idx < 0 or idx >= len(string_offsets):
+def _decode_dex_string(
+    data: bytes, string_ids_off: int, string_ids_size: int, idx: int
+) -> str | None:
+    if idx < 0 or idx >= string_ids_size:
         return None
-    off = string_offsets[idx]
+    off = struct.unpack_from("<I", data, string_ids_off + idx * 4)[0]
     if off >= len(data):
         return None
     _, str_start = _read_uleb128(data, off)
-    end = data.find(b"\x00", str_start, min(len(data), str_start + MAX_STR_LEN * 2))
+    end = data.find(b"\x00", str_start, min(len(data), str_start + _MAX_DEX_DESC_SCAN_BYTES))
     if end < 0:
-        end = min(len(data), str_start + MAX_STR_LEN * 2)
+        end = min(len(data), str_start + _MAX_DEX_DESC_SCAN_BYTES)
     return data[str_start:end].decode("utf-8", errors="replace")
 
 
@@ -838,16 +858,15 @@ def _parse_dex_types(records: dict[str, _SdkRecord], *, path: str, data: bytes) 
         or type_ids_off + type_ids_size * 4 > len(data)
     ):
         return
+    if type_ids_size > MAX_DEX_TYPES:
+        raise _SdkOutcome(EXIT_REJECTED, "rejected", "input_too_large")
 
-    max_strings = min(string_ids_size, MAX_DEX_TYPES * 2)
-    max_types = min(type_ids_size, MAX_DEX_TYPES)
-    string_offsets = struct.unpack_from(f"<{max_strings}I", data, string_ids_off)
-    type_indices = struct.unpack_from(f"<{max_types}I", data, type_ids_off)
+    type_indices = struct.unpack_from(f"<{type_ids_size}I", data, type_ids_off)
     seen_pkgs: set[str] = set()
     matched_sigs: set[str] = set()
 
     for desc_idx in type_indices:
-        raw_desc = _decode_dex_string(data, string_offsets, desc_idx)
+        raw_desc = _decode_dex_string(data, string_ids_off, string_ids_size, desc_idx)
         if not raw_desc:
             continue
         desc = raw_desc.lstrip("[")
@@ -897,38 +916,32 @@ def _process_metadata_entry(
         raw, consumed = _read_zip_member(
             zf, info, max_bytes=MAX_VERSION_FILE_BYTES, budget_remaining=budget
         )
-        if raw is not None:
-            _parse_meta_inf_version(records, path=name, stem=match.group(1), raw=raw)
+        _parse_meta_inf_version(records, path=name, stem=match.group(1), raw=raw)
     elif _is_dependencies_pb_entry(name):
         raw, consumed = _read_zip_member(
             zf, info, max_bytes=MAX_PROTO_BYTES, budget_remaining=budget
         )
-        if raw is not None:
-            _parse_dependencies_pb(records, path=name, raw=raw)
+        _parse_dependencies_pb(records, path=name, raw=raw)
     elif _MAVEN_POM_RE.fullmatch(name):
         raw, consumed = _read_zip_member(
             zf, info, max_bytes=MAX_PROPERTIES_BYTES, budget_remaining=budget
         )
-        if raw is not None:
-            _parse_pom_properties(records, path=name, raw=raw)
+        _parse_pom_properties(records, path=name, raw=raw)
     elif _is_aar_properties_entry(name):
         raw, consumed = _read_zip_member(
             zf, info, max_bytes=MAX_PROPERTIES_BYTES, budget_remaining=budget
         )
-        if raw is not None:
-            _parse_aar_properties(records, path=name, raw=raw)
+        _parse_aar_properties(records, path=name, raw=raw)
     elif name == "META-INF/com/android/build/gradle/app-metadata.properties":
         raw, consumed = _read_zip_member(
             zf, info, max_bytes=MAX_PROPERTIES_BYTES, budget_remaining=budget
         )
-        if raw is not None:
-            _parse_app_metadata(build_meta, raw)
+        _parse_app_metadata(build_meta, raw)
     elif name == "kotlin-tooling-metadata.json":
         raw, consumed = _read_zip_member(
             zf, info, max_bytes=MAX_PROPERTIES_BYTES, budget_remaining=budget
         )
-        if raw is not None:
-            _parse_kotlin_tooling_metadata(build_meta, raw)
+        _parse_kotlin_tooling_metadata(build_meta, raw)
     return max(0, budget - consumed)
 
 
@@ -936,7 +949,6 @@ def _extract_from_apk(apk_path: Path) -> tuple[dict[str, _SdkRecord], _BuildMeta
     records: dict[str, _SdkRecord] = {}
     build_meta = _BuildMetadata()
     budget = MAX_TOTAL_READ_BYTES
-    dex_count = 0
 
     try:
         with (
@@ -962,16 +974,15 @@ def _extract_from_apk(apk_path: Path) -> tuple[dict[str, _SdkRecord], _BuildMeta
                         zf, info, records=records, build_meta=build_meta, budget=budget
                     )
 
+            if len(dex_infos) > MAX_DEX_FILES:
+                raise _SdkOutcome(EXIT_REJECTED, "rejected", "input_too_large")
+
             for info in sorted(dex_infos, key=lambda item: item.filename):
-                if dex_count >= MAX_DEX_FILES or budget <= 0:
-                    break
-                dex_count += 1
                 raw, consumed = _read_zip_member(
                     zf, info, max_bytes=MAX_DEX_BYTES, budget_remaining=budget
                 )
                 budget = max(0, budget - consumed)
-                if raw is not None:
-                    _parse_dex_types(records, path=info.filename, data=raw)
+                _parse_dex_types(records, path=info.filename, data=raw)
     except zipfile.BadZipFile as exc:
         raise _SdkOutcome(EXIT_REJECTED, "rejected", "corrupt_binary") from exc
     return records, build_meta
@@ -987,10 +998,10 @@ def _collect_maven_queries(records: Mapping[str, _SdkRecord]) -> list[tuple[str,
         for version in sorted(rec.versions):
             triple = (group_id, artifact_id, version)
             if triple not in seen:
+                if len(triples) >= MAX_PACKAGES:
+                    raise _SdkOutcome(EXIT_REJECTED, "rejected", "too_many_packages")
                 seen.add(triple)
                 triples.append(triple)
-                if len(triples) >= MAX_PACKAGES:
-                    return triples
     return triples
 
 
@@ -1129,7 +1140,7 @@ def _serialize_sdks(
     ordered = sorted(
         records.values(),
         key=lambda rec: (
-            rec.key not in vulnerable_names,
+            rec.package is None or rec.package not in vulnerable_names,
             not rec.is_tracker,
             not bool(rec.versions),
             rec.name.lower(),
@@ -1220,7 +1231,7 @@ def analyze_android_sdks(
                 osv_bin=osv_bin,
             )
 
-        vuln_names = {str(pkg["name"]).lower() for pkg in vulnerable_packages}
+        vuln_names = {str(pkg["name"]) for pkg in vulnerable_packages}
         sdks, sdks_truncated = _serialize_sdks(records, vuln_names)
         payload: dict[str, Any] = {
             "version": CONTRACT_VERSION,

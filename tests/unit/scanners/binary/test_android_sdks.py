@@ -340,6 +340,24 @@ def test_details_and_evidence_respect_byte_budgets() -> None:
         ),
         (
             SandboxResult(
+                3,
+                json.dumps(
+                    {"version": 1, "status": "rejected", "reason": "input_too_large"}
+                ).encode(),
+            ),
+            "input_too_large",
+        ),
+        (
+            SandboxResult(
+                3,
+                json.dumps(
+                    {"version": 1, "status": "rejected", "reason": "too_many_packages"}
+                ).encode(),
+            ),
+            "too_many_packages",
+        ),
+        (
+            SandboxResult(
                 4, json.dumps({"version": 1, "status": "error", "reason": "osv_db_stale"}).encode()
             ),
             "older than 7 days",
@@ -378,3 +396,60 @@ def test_contract_rejections_and_errors(result: SandboxResult, match: str) -> No
         parse_binary_android_sdks_output(
             result, target=TARGET, vuln_intel=_StubVulnIntel(), now=NOW
         )
+
+
+def test_case_distinct_maven_packages_match_exact_sdk_and_vulnerability_status() -> None:
+    res = _ok_result(
+        sdks=[
+            {
+                "name": "Client Upper",
+                "package": "com.example:Client",
+                "versions": ["1.0.0"],
+                "category": "library",
+                "is_tracker": False,
+                "sources": ["gradle_metadata"],
+                "evidence_paths": ["META-INF/com/android/build/gradle/dependencies.pb"],
+            },
+            {
+                "name": "client lower",
+                "package": "com.example:client",
+                "versions": ["9.0.0"],
+                "category": "library",
+                "is_tracker": False,
+                "sources": ["pom_properties"],
+                "evidence_paths": ["META-INF/maven/com.example/client/pom.properties"],
+            },
+        ],
+        vulnerable_packages=[
+            {
+                "ecosystem": "Maven",
+                "name": "com.example:client",
+                "version": "9.0.0",
+                "advisories": [
+                    {
+                        "id": "GHSA-0000-0000-0001",
+                        "aliases": [],
+                        "fixed_versions": ["9.0.1"],
+                        "cvss_score": 7.5,
+                        "summary": "Lowercase artifact bug",
+                    }
+                ],
+            }
+        ],
+    )
+    out = parse_binary_android_sdks_output(res, target=TARGET, vuln_intel=_StubVulnIntel(), now=NOW)
+    assert len(out.findings) == 1
+    finding = out.findings[0]
+    assert finding.location == "Maven:com.example:client@9.0.0"
+    ev = finding.evidence[0].data
+    assert ev["sdk_name"] == "client lower"
+    assert ev["sources"] == ["pom_properties"]
+    assert ev["evidence_paths"] == ["META-INF/maven/com.example/client/pom.properties"]
+
+    details = out.observations[0].details["android_sdks"]
+    assert isinstance(details, dict)
+    sdks = details["sdks"]
+    assert isinstance(sdks, list)
+    by_pkg = {item["package"]: item for item in sdks if isinstance(item, dict)}
+    assert by_pkg["com.example:Client"]["vulnerable"] is False
+    assert by_pkg["com.example:client"]["vulnerable"] is True

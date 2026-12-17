@@ -52,6 +52,7 @@ _REJECTED_REASONS = frozenset(
         "input_too_large",
         "ratio_cap",
         "unsupported_method",
+        "too_many_packages",
         "too_many_findings",
         "output_too_large",
     }
@@ -216,7 +217,7 @@ def _bounded_android_sdks_details(
     *,
     vulnerable_packages: Mapping[tuple[str, str], Sequence[EnrichedAdvisory]],
 ) -> dict[str, JsonValue]:
-    vulnerable_pkg_names = {name.lower() for name, _ in vulnerable_packages}
+    vulnerable_pkg_names = {name for name, _ in vulnerable_packages}
     trackers_list: list[JsonValue] = [
         {
             "name": sdk.name,
@@ -236,7 +237,7 @@ def _bounded_android_sdks_details(
             "category": sdk.category,
             "is_tracker": sdk.is_tracker,
             "sources": list(sdk.sources),
-            "vulnerable": bool(sdk.package and sdk.package.lower() in vulnerable_pkg_names),
+            "vulnerable": bool(sdk.package and sdk.package in vulnerable_pkg_names),
         }
         for sdk in payload.sdks
     ]
@@ -304,7 +305,7 @@ def parse_binary_android_sdks_output(
     )
 
     sdks_by_pkg: dict[str, DetectedSdkPayload] = {
-        sdk.package.lower(): sdk for sdk in payload.sdks if sdk.package is not None
+        sdk.package: sdk for sdk in payload.sdks if sdk.package is not None
     }
     grouped: dict[tuple[str, str], dict[str, AdvisoryPayload]] = {}
     all_cve_ids: set[str] = set()
@@ -329,7 +330,7 @@ def parse_binary_android_sdks_output(
         evidence_data = _bounded_library_evidence(
             package_name=name,
             version=version,
-            sdk=sdks_by_pkg.get(name.lower()),
+            sdk=sdks_by_pkg.get(name),
             advisories=enriched,
             snapshot=payload.osv_snapshot,
         )
