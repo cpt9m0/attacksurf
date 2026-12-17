@@ -5,6 +5,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
 
 ## [Unreleased]
 
+### Fixed
+- Production `beat` memory limit raised from 256m to 512m: with the healthcheck running next to
+  the scheduler the container was OOM-killed in a loop (`#257`).
+
 ### Added
 - Android APK SDK inventory and vulnerable library detection (`#106`, ADR 0045): added stdlib-only
   `sandbox_tools/android_sdks.py` (reusing the `osv-scanner` image via `image_key` as
