@@ -6,6 +6,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
 ## [Unreleased]
 
 ### Fixed
+- Deploys now run the target commit's own `scripts/deploy.sh` (#259). A rollback left the
+  previous commit checked out, so the next timer run used its older script against the newer
+  `compose.prod.yaml`, which could fail every retry and take the site down.
 - Production `beat` memory limit raised from 256m to 512m: with the healthcheck running next to
   the scheduler the container was OOM-killed in a loop (`#257`).
 
