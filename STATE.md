@@ -7,7 +7,8 @@ target commit's script)
 
 ## Status
 
-In review: the fix for #259 is up as a PR, waiting for CI and the user to merge.
+Done: #259 (deploy each commit with its own deploy script) is ready to merge. #106 / PR #256 and
+#257 / PR #258 are merged.
 
 ## Last task
 
@@ -18,10 +19,14 @@ In review: the fix for #259 is up as a PR, waiting for CI and the user to merge.
 
 ## Next step
 
-Merge the PR once green. The separate PR #258 (`beat` memory limit, #257) is also open.
+Implement `#107` (iOS IPA analysis: `Info.plist`, entitlements, `embedded.mobileprovision`,
+`ats_disabled` / `ats_exceptions` / `get_task_allow` / `encrypted_binary`, deep links, and
+framework analysis).
 
 ## Open threads
 
+- The production database has no scheduled backup: `deploy/systemd/attacksurf-backup.timer` is
+  not installed on the host.
 - `scripts/deploy.sh`: with no running `web` container, `prev_image` is never assigned, so
   `set -u` aborts before a rollback can run. Not filed yet.
 - `sudo make deploy` runs the script without the unit's `flock` lock, so it can overlap a timer run.
@@ -29,4 +34,9 @@ Merge the PR once green. The separate PR #258 (`beat` memory limit, #257) is als
 ## Notes for the next agent
 
 - The first deploy that ships #259 is still performed by the old script on the host.
-- #106 / PR #256 is merged; the next roadmap item is #107 (iOS IPA analysis).
+- On macOS, run `TMPDIR=/tmp` when executing `tests/unit/sandbox_proxy/test_server.py` so the
+  temporary Unix domain socket path stays under the 104-byte `AF_UNIX` limit, and note the two
+  `gcc -Wl,--disable-new-dtags` tests in `tests/integration/sandbox/test_binary_native.py` target GNU
+  `ld` on Linux.
+- Use `SCALE_BUDGET_SECONDS=300` and a disposable `*_test` PostgreSQL database for the full test
+  suite on local macOS.

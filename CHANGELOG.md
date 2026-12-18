@@ -5,6 +5,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
 
 ## [Unreleased]
 
+### Fixed
+- Deploys now run the target commit's own `scripts/deploy.sh` (#259). A rollback left the
+  previous commit checked out, so the next timer run used its older script against the newer
+  `compose.prod.yaml`, which could fail every retry and take the site down.
+- Production `beat` memory limit raised from 256m to 512m: with the healthcheck running next to
+  the scheduler the container was OOM-killed in a loop (`#257`).
+
 ### Added
 - Android APK SDK inventory and vulnerable library detection (`#106`, ADR 0045): added stdlib-only
   `sandbox_tools/android_sdks.py` (reusing the `osv-scanner` image via `image_key` as
@@ -71,9 +78,6 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   mounted it read-only into the proxy so its check sees the real host path.
 
 ### Fixed
-- Deploys now run the target commit's own `scripts/deploy.sh` (#259). A rollback left the
-  previous commit checked out, so the next timer run used its older script against the newer
-  `compose.prod.yaml`, which could fail every retry and take the site down.
 - Standalone repository verification jobs use their own fetched packs. Terminal verifier failures
   discard the scan's pack, and non-default refs preserve the stored default-branch proof.
 - Older repository proof checks cannot undo a newer revocation or renewal, even when fetches

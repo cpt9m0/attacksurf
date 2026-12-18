@@ -351,7 +351,9 @@ services:
     <<: *app
     pids_limit: 64
     cpus: "0.5"
-    mem_limit: 256m
+    # The healthcheck starts a second interpreter that imports the app, so the limit has to hold
+    # both processes: at 256m the kernel OOM-killed beat in a loop (#257).
+    mem_limit: 512m
     # Schedule state in /tmp: the image's /app is not meant to be written at runtime.
     command:
       ["celery", "-A", "attacksurf.workers.app", "beat", "--loglevel", "INFO",
