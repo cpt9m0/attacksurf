@@ -137,6 +137,11 @@ def test_production_containers_are_hardened(services: dict[str, Any]) -> None:
         assert opts.get("max-file"), f"{name} must set log max-file"
 
 
+def test_production_beat_has_room_for_its_healthcheck(services: dict[str, Any]) -> None:
+    # The probe imports the app in a second process next to the scheduler (#257).
+    assert int(services["beat"]["mem_limit"]) >= 512 * 1024 * 1024
+
+
 def test_production_internal_network_isolates_db_redis_caddy_and_migrate(
     compose_config: dict[str, Any],
 ) -> None:

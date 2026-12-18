@@ -2,33 +2,29 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-17 · **Branch:** `106-android-sdk-inventory` · **Issue:** #106 / PR #256
+**Updated:** 2026-12-17 · **Branch:** `257-beat-memory-limit` · **Issue:** #257
 
 ## Status
 
-Done: Codex review comments on PR #256 (`binary.android.sdks`, `#106`) are addressed and verified
-on branch `106-android-sdk-inventory`.
+Done: production `beat` memory limit raised to 512m (#257). #106 / PR #256 is merged.
 
 ## Last task
 
-- Tightened `sandbox_tools/android_sdks.py` so oversized entries, DEX `type_ids` / file counts,
-  protobuf field/depth caps, or cumulative read-budget exhaustion reject with `input_too_large`
-  instead of silently skipping entries.
-- Updated `_record_maven_lib` and `_collect_maven_queries` (plus `android_sdks_output.py`) to
-  reject `MAX_PACKAGES` / `MAX_VERSIONS_PER_SDK` overflows with `too_many_packages`.
-- Preserved exact Maven `groupId:artifactId` case across SDK grouping, POM query generation, and
-  `android_sdks_output.py` vulnerability/evidence matching, added unit tests, updated ADR 0045
-  and `docs/scanners.md`, and refreshed `sandbox-images.lock`.
+- `compose.prod.yaml`: `beat` `mem_limit` 256m -> 512m; regression test in
+  `tests/unit/test_production_workers.py`.
+- Production host: installed the pinned `runsc` and created the sandbox staging directory, the
+  prerequisites in `docs/deployment.md` that had been blocking deploys since #215.
 
 ## Next step
 
-Wait for CI and re-review on PR #256, merge once green, then implement `#107` (iOS IPA analysis:
-`Info.plist`, entitlements, `embedded.mobileprovision`, `ats_disabled` / `ats_exceptions` /
-`get_task_allow` / `encrypted_binary`, deep links, and framework analysis).
+Implement `#107` (iOS IPA analysis: `Info.plist`, entitlements, `embedded.mobileprovision`,
+`ats_disabled` / `ats_exceptions` / `get_task_allow` / `encrypted_binary`, deep links, and
+framework analysis).
 
 ## Open threads
 
-- PR #256 Codex review threads addressed in the follow-up commit; awaiting CI / merge.
+- The production database has no scheduled backup: `deploy/systemd/attacksurf-backup.timer` is
+  not installed on the host.
 
 ## Notes for the next agent
 
