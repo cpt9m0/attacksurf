@@ -12,7 +12,6 @@ import argparse
 import contextlib
 import json
 import os
-import plistlib
 import posixpath
 import re
 import stat
@@ -30,6 +29,7 @@ _ANALYZER_DIR = str(Path(__file__).resolve().parent)
 if _ANALYZER_DIR not in sys.path:
     sys.path.insert(0, _ANALYZER_DIR)
 
+import ipa_common  # noqa: E402
 import signatures  # noqa: E402
 
 lief.logging.disable()
@@ -49,6 +49,10 @@ MAX_CD_ENTRIES = 50_000
 MAX_APK_NATIVE_LIBS = 64
 MAX_APK_LIB_BYTES = 32 * 1024 * 1024
 MAX_APK_TOTAL_LIB_BYTES = 128 * 1024 * 1024
+MAX_IPA_BINARIES = ipa_common.MAX_IPA_BINARIES
+MAX_IPA_BIN_BYTES = ipa_common.MAX_IPA_BIN_BYTES
+MAX_IPA_TOTAL_BIN_BYTES = ipa_common.MAX_IPA_TOTAL_BIN_BYTES
+MAX_TOTAL_SLICES = 64
 MAX_RATIO_CHECK_BYTES = 1024 * 1024
 MAX_COMPRESSION_RATIO = 100
 _ZIP_SYMLINK_MODE = 0o120000
@@ -76,13 +80,6 @@ _PE_HIGH_ENTROPY_VA = 0x0020
 _PE_NX_COMPAT = 0x0100
 _PE_GUARD_CF = 0x4000
 
-# Mach-O code signature constants
-_CS_MAGIC_SUPERBLOB = 0xFADE0CC0
-_CS_MAGIC_CODEDIRECTORY = 0xFADE0C02
-_CS_MAGIC_ENTITLEMENTS = 0xFADE7171
-_CS_RUNTIME_FLAG = 0x00010000
-_MAX_CS_BLOBS = 64
-
 _CANARY_SYMBOLS = frozenset({"__stack_chk_fail", "__stack_chk_guard", "__intel_security_cookie"})
 _UNSAFE_RPATH_PREFIXES = ("/tmp", "/var/tmp", "/dev/shm")  # noqa: S108 (RPATH pattern list)
 _PE_DOS_HEADER_BYTES = 64
@@ -90,9 +87,6 @@ _PE_LFANEW_OFFSET = 60
 _JAVA_CLASS_MIN_MAJOR = 45
 _BITS_32 = 32
 _BITS_64 = 64
-_CS_SUPERBLOB_HEADER_BYTES = 12
-_CS_BLOB_HEADER_BYTES = 8
-_CS_CODEDIR_HEADER_BYTES = 16
 
 _ELF_ARCH_MAP = {
     "X86_64": "x86_64",
@@ -447,47 +441,6 @@ def _pe_slice(binary: lief.PE.Binary) -> tuple[dict[str, Any], list[str]]:
     }, raw_libs
 
 
-def _parse_macho_signature(blob: bytes) -> tuple[bool, bool]:
-    """Return `(hardened_runtime, get_task_allow)` from a Mach-O LC_CODE_SIGNATURE SuperBlob."""
-    if len(blob) < _CS_SUPERBLOB_HEADER_BYTES:
-        return False, False
-    magic, total_len, count = struct.unpack_from(">III", blob, 0)
-    if (
-        magic != _CS_MAGIC_SUPERBLOB
-        or total_len > len(blob)
-        or count > _MAX_CS_BLOBS
-        or _CS_SUPERBLOB_HEADER_BYTES + count * _CS_BLOB_HEADER_BYTES > total_len
-    ):
-        return False, False
-
-    hardened_runtime = False
-    get_task_allow = False
-    for idx in range(count):
-        _slot_type, offset = struct.unpack_from(
-            ">II", blob, _CS_SUPERBLOB_HEADER_BYTES + idx * _CS_BLOB_HEADER_BYTES
-        )
-        if offset + _CS_BLOB_HEADER_BYTES > total_len:
-            continue
-        sub_magic, sub_len = struct.unpack_from(">II", blob, offset)
-        if sub_len < _CS_BLOB_HEADER_BYTES or offset + sub_len > total_len:
-            continue
-        if sub_magic == _CS_MAGIC_CODEDIRECTORY and offset + _CS_CODEDIR_HEADER_BYTES <= total_len:
-            _version, flags = struct.unpack_from(">II", blob, offset + _CS_BLOB_HEADER_BYTES)
-            if flags & _CS_RUNTIME_FLAG:
-                hardened_runtime = True
-        elif sub_magic == _CS_MAGIC_ENTITLEMENTS:
-            xml_bytes = blob[offset + _CS_BLOB_HEADER_BYTES : offset + sub_len]
-            try:
-                ent = plistlib.loads(xml_bytes)
-            except (plistlib.InvalidFileException, ValueError, TypeError):
-                ent = None
-            if isinstance(ent, dict) and bool(
-                ent.get("get-task-allow") or ent.get("com.apple.security.get-task-allow")
-            ):
-                get_task_allow = True
-    return hardened_runtime, get_task_allow
-
-
 def _macho_slice(binary: lief.MachO.Binary, index: int) -> tuple[dict[str, Any], list[str]]:
     header = binary.header
     bitness = 64 if header.is_64bit else 32
@@ -509,7 +462,12 @@ def _macho_slice(binary: lief.MachO.Binary, index: int) -> tuple[dict[str, Any],
     get_task_allow = False
     if signed and binary.code_signature is not None:
         blob = bytes(binary.code_signature.content)
-        hardened_runtime, get_task_allow = _parse_macho_signature(blob)
+        hardened_runtime, ent = ipa_common.parse_macho_code_signature(blob)
+        if isinstance(ent, dict):
+            get_task_allow = bool(
+                ent.get("get-task-allow") or ent.get("com.apple.security.get-task-allow")
+            )
+    crypt_id, _crypt_off, _crypt_sz = ipa_common.macho_encryption_info(binary)
 
     stripped = not any(not sym.is_external for sym in binary.symbols)
     raw_libs = [str(lib.name) for lib in binary.libraries]
@@ -536,6 +494,7 @@ def _macho_slice(binary: lief.MachO.Binary, index: int) -> tuple[dict[str, Any],
             "signed": signed,
             "hardened_runtime": hardened_runtime,
             "get_task_allow": get_task_allow,
+            "crypt_id": crypt_id,
         },
     }, raw_libs
 
@@ -661,11 +620,203 @@ def _analyze_apk_native_libs(
     return slices, components
 
 
+def _extract_ipa_binary_to_scratch(
+    zf: zipfile.ZipFile, info: zipfile.ZipInfo, scratch_dir: str
+) -> Path:
+    ipa_common.check_zip_entry_bounds(info, MAX_IPA_BIN_BYTES)
+    fd, raw_path = tempfile.mkstemp(prefix="ipa-bin-", dir=scratch_dir)
+    tmp_path = Path(raw_path)
+    total = 0
+    try:
+        with os.fdopen(fd, "wb") as out, zf.open(info, "r") as entry:
+            while chunk := entry.read(65536):
+                total += len(chunk)
+                if total > MAX_IPA_BIN_BYTES:
+                    raise BinaryRejected("input_too_large")
+                if total > MAX_RATIO_CHECK_BYTES:
+                    compressed = max(1, info.compress_size)
+                    if total / compressed > MAX_COMPRESSION_RATIO:
+                        raise BinaryRejected("ratio_cap")
+                out.write(chunk)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return tmp_path
+
+
+def _read_plist_best_effort(zf: zipfile.ZipFile, info: zipfile.ZipInfo | None) -> dict[str, Any]:
+    if info is None or info.file_size == 0:
+        return {}
+    try:
+        raw = ipa_common.read_bounded_zip_entry(zf, info, ipa_common.MAX_PLIST_BYTES)
+        return ipa_common.parse_plist_bytes(raw)
+    except (BinaryRejected, ipa_common.BinaryRejected):
+        return {}
+
+
+_MIN_FRAMEWORK_PARTS = 2
+
+
+def _parse_ipa_macho_entry(
+    zf: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    scratch_dir: str,
+    *,
+    slices: list[dict[str, Any]],
+    slice_libs: list[tuple[str | None, list[str]]],
+    embedded_all: list[dict[str, str | None]],
+) -> int:
+    try:
+        tmp_path = _extract_ipa_binary_to_scratch(zf, info, scratch_dir)
+    except ipa_common.BinaryRejected as exc:
+        raise BinaryRejected(exc.reason) from exc
+    try:
+        size = tmp_path.stat().st_size
+        with tmp_path.open("rb") as fh:
+            magic = fh.read(4)
+        if magic not in _MACHO_MAGICS and magic not in _FAT_MAGICS:
+            return size
+        fat = lief.MachO.parse(str(tmp_path))
+        if fat is None or fat.size == 0:
+            raise BinaryRejected("corrupt_binary")
+        if fat.size > MAX_FAT_ARCHS:
+            raise BinaryRejected("too_many_slices")
+        entry_encrypted = False
+        for binary in fat:
+            if len(slices) >= MAX_TOTAL_SLICES:
+                break
+            sl, raw_libs = _macho_slice(binary, len(slices))
+            sl["path"] = _sanitize_str(info.filename, MAX_STRING_LEN)
+            slices.append(sl)
+            slice_libs.append((None, raw_libs))
+            if int(sl["hardening"].get("crypt_id") or 0) != 0:
+                entry_encrypted = True
+        if not entry_encrypted:
+            with contextlib.suppress(signatures.ScanLimitExceeded):
+                embedded_all.extend(signatures.extract_components_from_file(tmp_path))
+        return size
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def _collect_ipa_candidates(
+    zf: zipfile.ZipFile, app_dir: str
+) -> tuple[list[zipfile.ZipInfo], list[dict[str, str | None]]]:
+    by_name = {info.filename: info for info in zf.infolist() if not info.is_dir()}
+    app_stem = app_dir.rsplit("/", 1)[-1].removesuffix(".app")
+    app_plist = _read_plist_best_effort(zf, by_name.get(f"{app_dir}/Info.plist"))
+    main_exec = (
+        ipa_common.sanitize_optional(app_plist.get("CFBundleExecutable"), MAX_STRING_LEN)
+        or app_stem
+    )
+    candidates: list[zipfile.ZipInfo] = []
+    seen_paths: set[str] = set()
+    main_info = by_name.get(f"{app_dir}/{main_exec}")
+    if main_info is not None:
+        candidates.append(main_info)
+        seen_paths.add(main_info.filename)
+
+    fw_prefix = f"{app_dir}/Frameworks/"
+    fw_dirs: set[str] = set()
+    dylibs: list[zipfile.ZipInfo] = []
+    for info in zf.infolist():
+        if info.is_dir() or not info.filename.startswith(fw_prefix):
+            continue
+        rel = info.filename[len(fw_prefix) :]
+        parts = rel.split("/")
+        if len(parts) == 1 and parts[0].endswith(".dylib"):
+            dylibs.append(info)
+        elif len(parts) >= _MIN_FRAMEWORK_PARTS and parts[0].endswith(".framework"):
+            fw_dirs.add(parts[0])
+
+    framework_records: list[dict[str, str | None]] = []
+    for fw_dir in sorted(fw_dirs):
+        fw_name = fw_dir[: -len(".framework")]
+        if not fw_name:
+            continue
+        plist_path = f"{fw_prefix}{fw_dir}/Info.plist"
+        fw_plist = _read_plist_best_effort(zf, by_name.get(plist_path))
+        fw_exec = (
+            ipa_common.sanitize_optional(fw_plist.get("CFBundleExecutable"), MAX_STRING_LEN)
+            or fw_name
+        )
+        fw_info = by_name.get(f"{fw_prefix}{fw_dir}/{fw_exec}")
+        if fw_info is not None and fw_info.filename not in seen_paths:
+            candidates.append(fw_info)
+            seen_paths.add(fw_info.filename)
+        framework_records.append(
+            {
+                "name": fw_name,
+                "bundle_id": ipa_common.sanitize_optional(
+                    fw_plist.get("CFBundleIdentifier"), MAX_STRING_LEN
+                ),
+                "short_version": ipa_common.sanitize_optional(
+                    fw_plist.get("CFBundleShortVersionString"), 64
+                ),
+                "version": ipa_common.sanitize_optional(fw_plist.get("CFBundleVersion"), 64),
+                "evidence": f"Frameworks/{fw_dir}/Info.plist",
+            }
+        )
+    for dylib in sorted(dylibs, key=lambda item: item.filename):
+        if dylib.filename not in seen_paths:
+            candidates.append(dylib)
+            seen_paths.add(dylib.filename)
+    return candidates, framework_records
+
+
+def _analyze_ipa_binaries(
+    path: Path,
+) -> tuple[list[dict[str, Any]], list[dict[str, str | None]]]:
+    try:
+        with open(path, "rb", opener=_open_no_follow) as source, zipfile.ZipFile(source, "r") as zf:
+            if len(zf.infolist()) > MAX_CD_ENTRIES:
+                raise BinaryRejected("unsupported_format")
+            try:
+                app_dir = ipa_common.find_app_bundle(zf)
+            except ipa_common.BinaryRejected as exc:
+                raise BinaryRejected(exc.reason) from exc
+
+            candidates, framework_records = _collect_ipa_candidates(zf, app_dir)
+            scratch_dir = os.environ.get("TMPDIR", "/scratch")
+            slices: list[dict[str, Any]] = []
+            slice_libs: list[tuple[str | None, list[str]]] = []
+            embedded_all: list[dict[str, str | None]] = []
+            total_bytes = 0
+
+            for info in candidates[:MAX_IPA_BINARIES]:
+                if len(slices) >= MAX_TOTAL_SLICES:
+                    break
+                if total_bytes + info.file_size > MAX_IPA_TOTAL_BIN_BYTES:
+                    break
+                total_bytes += _parse_ipa_macho_entry(
+                    zf,
+                    info,
+                    scratch_dir,
+                    slices=slices,
+                    slice_libs=slice_libs,
+                    embedded_all=embedded_all,
+                )
+    except zipfile.BadZipFile as exc:
+        raise BinaryRejected("corrupt_binary") from exc
+
+    imported = signatures.extract_components_from_libraries(slice_libs)
+    fw_components = signatures.extract_components_from_frameworks(framework_records)
+    components = signatures.merge_components((*embedded_all, *fw_components), imported)
+    return slices, components
+
+
 def analyze_binary(path: Path) -> dict[str, Any]:
     """Analyze a single binary file statically using LIEF. Raises `BinaryRejected` or `OSError`."""
     fmt = _sniff_format(path)
     if fmt == "ipa":
-        return {"version": VERSION, "status": "ok", "format": fmt, "slices": [], "components": []}
+        slices, components = _analyze_ipa_binaries(path)
+        return {
+            "version": VERSION,
+            "status": "ok",
+            "format": "ipa",
+            "slices": slices,
+            "components": components,
+        }
     if fmt == "apk":
         slices, components = _analyze_apk_native_libs(path)
         return {

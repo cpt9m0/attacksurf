@@ -2,26 +2,34 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-17 · **Branch:** `259-deploy-target-script` · **Issue:** #259 (deploy with the
-target commit's script)
+**Updated:** 2026-12-20 · **Branch:** `107-ios-ipa-analysis` · **Issue:** #107 (Analyze iOS IPA bundles)
 
 ## Status
 
-Done: #259 (deploy each commit with its own deploy script) is ready to merge. #106 / PR #256 and
-#257 / PR #258 are merged.
+Done: #107 (static iOS IPA bundle analysis) is implemented and verified on branch
+`107-ios-ipa-analysis`, ready to commit/PR. #259 / PR #260, #106 / PR #256, and #257 / PR #258 are
+merged.
 
 ## Last task
 
-- `scripts/deploy.sh` hands over to the target commit's copy of itself before any checkout, so a
-  rollback can no longer leave an old script deploying a newer `compose.prod.yaml`.
-- Added `tests/unit/test_deploy_script.py` (real git repositories, stubbed Docker), and updated
-  `docs/deployment.md` and `CHANGELOG.md`.
+- Added the `binary-ios` sandbox analyzer reusing `binary-native` (`image_key="binary-native"`) with
+  shared bounded helpers (`ipa_common.py`) and `analyze_ios.py` parsing `Payload/*.app/Info.plist`,
+  LIEF Mach-O `LC_CODE_SIGNATURE` entitlements (XML/bplist + DER fallback) and FairPlay `cryptid`,
+  and pure-stdlib DER/BER CMS `embedded.mobileprovision`.
+- Added 5 `binary.ios.*` rules (`ats_disabled`, `ats_exceptions`, `get_task_allow`,
+  `encrypted_binary`, `url_schemes`), `binary.ios` scanner plugin, Associated Domains
+  `StaticReference` linking (`#96`), and extended `binary.native` to analyze IPA main binaries and
+  bundled frameworks/dylibs (skipping macOS-only `no_hardened_runtime` and duplicate
+  `get_task_allow`; adding `framework_plist` version components for CVE matching).
+- Wired `binary.ios` into `BINARY_STATIC_PROFILE`, `MOBILE_BINARY_SCANNERS`, `app.py`, and
+  `workers/app.py`; added synthetic unsigned IPA fixtures (`tests/fixtures/binary_ios/`),
+  unit/integration/sandbox tests, ADR 0046, docs/changelog updates, and refreshed the multi-arch
+  `binary-native` digest in `sandbox-images.lock`.
 
 ## Next step
 
-Implement `#107` (iOS IPA analysis: `Info.plist`, entitlements, `embedded.mobileprovision`,
-`ats_disabled` / `ats_exceptions` / `get_task_allow` / `encrypted_binary`, deep links, and
-framework analysis).
+Commit/PR `#107` on `107-ios-ipa-analysis`, then start `#108` (Binaries UI: binary list, detail,
+hardening matrix, and Android/iOS panel).
 
 ## Open threads
 
@@ -33,7 +41,6 @@ framework analysis).
 
 ## Notes for the next agent
 
-- The first deploy that ships #259 is still performed by the old script on the host.
 - On macOS, run `TMPDIR=/tmp` when executing `tests/unit/sandbox_proxy/test_server.py` so the
   temporary Unix domain socket path stays under the 104-byte `AF_UNIX` limit, and note the two
   `gcc -Wl,--disable-new-dtags` tests in `tests/integration/sandbox/test_binary_native.py` target GNU

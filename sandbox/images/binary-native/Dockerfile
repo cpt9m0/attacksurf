@@ -17,7 +17,9 @@ RUN pip install --no-cache-dir --no-deps --no-compile --require-hashes --only-bi
     mkdir -p -m 0755 /usr/share/licenses/lief /opt/binary-native
 
 COPY --chmod=0644 sandbox/images/binary-native/LICENSE-LIEF.txt /usr/share/licenses/lief/LICENSE
+COPY --chmod=0644 sandbox/images/binary-native/ipa_common.py /opt/binary-native/ipa_common.py
 COPY --chmod=0644 sandbox/images/binary-native/signatures.py /opt/binary-native/signatures.py
 COPY --chmod=0755 sandbox/images/binary-native/analyze.py /opt/binary-native/analyze.py
+COPY --chmod=0755 sandbox/images/binary-native/analyze_ios.py /opt/binary-native/analyze_ios.py
 
 USER 65532:65532

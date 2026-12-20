@@ -72,6 +72,7 @@ class _MachoHardening(_StrictModel):
     signed: bool
     hardened_runtime: bool
     get_task_allow: bool
+    crypt_id: int = Field(default=0, ge=0, le=255)
 
 
 class _SliceReport(_StrictModel):
@@ -101,8 +102,10 @@ class _NativeOk(_StrictModel):
     @model_validator(mode="after")
     def validate_format_slices(self) -> Self:
         if self.format == "ipa":
-            if self.slices:
-                raise ValueError("ipa format must have empty slices")
+            if any(
+                sl.format != "macho" or sl.path is None or sl.abi is not None for sl in self.slices
+            ):
+                raise ValueError("ipa slices must be macho with path and without abi")
             return self
         if self.format == "apk":
             if any(sl.format != "elf" or sl.abi is None or sl.path is None for sl in self.slices):
@@ -174,8 +177,12 @@ def _parse_analyzer_output(result: SandboxResult) -> _NativeOk:
     raise ScannerError("Binary analyzer returned an invalid result.")
 
 
-def _slice_location(top_format: str, sl: _SliceReport) -> str:
+def _slice_location(top_format: str, sl: _SliceReport, path_counts: Mapping[str, int]) -> str:
     if top_format == "apk" and sl.path is not None:
+        return sl.path
+    if top_format == "ipa" and sl.path is not None:
+        if path_counts.get(sl.path, 1) > 1:
+            return f"{sl.path}:{sl.arch}"
         return sl.path
     if top_format == "macho_fat":
         return f"slice:{sl.index}:{sl.arch}"
@@ -401,7 +408,14 @@ def _check_pe(findings: list[RawFinding], sl: _SliceReport, loc: str, target: st
         )
 
 
-def _check_macho(findings: list[RawFinding], sl: _SliceReport, loc: str, target: str) -> None:
+def _check_macho(
+    findings: list[RawFinding],
+    sl: _SliceReport,
+    loc: str,
+    target: str,
+    *,
+    is_ipa: bool = False,
+) -> None:
     try:
         h = _MachoHardening.model_validate(sl.hardening)
     except ValidationError:
@@ -426,6 +440,9 @@ def _check_macho(findings: list[RawFinding], sl: _SliceReport, loc: str, target:
                 extra_evidence={"signed": False},
             )
         )
+    if is_ipa:
+        # macOS-only CS_RUNTIME does not apply to iOS; binary.ios.get_task_allow owns debuggable.
+        return
     if not h.hardened_runtime:
         findings.append(
             _finding(
@@ -539,14 +556,18 @@ class BinaryNative:
         output = _parse_analyzer_output(result)
 
         findings: list[RawFinding] = []
+        path_counts: dict[str, int] = {}
         for sl in output.slices:
-            loc = _slice_location(output.format, sl)
+            if sl.path is not None:
+                path_counts[sl.path] = path_counts.get(sl.path, 0) + 1
+        for sl in output.slices:
+            loc = _slice_location(output.format, sl, path_counts)
             if sl.format == "elf":
                 _check_elf(findings, sl, loc, asset.value)
             elif sl.format == "pe":
                 _check_pe(findings, sl, loc, asset.value)
             else:
-                _check_macho(findings, sl, loc, asset.value)
+                _check_macho(findings, sl, loc, asset.value, is_ipa=output.format == "ipa")
         findings.extend(match_binary_components(ctx, asset, output.components))
 
         observation = AssetObservation(

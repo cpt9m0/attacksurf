@@ -44,6 +44,11 @@ EXPECTED_IDS = frozenset(
         "binary.android.debug_certificate",
         "binary.android.dangerous_permissions",
         "binary.android.vulnerable_library",
+        "binary.ios.ats_disabled",
+        "binary.ios.ats_exceptions",
+        "binary.ios.get_task_allow",
+        "binary.ios.encrypted_binary",
+        "binary.ios.url_schemes",
     }
 )
 
@@ -62,11 +67,13 @@ def test_binary_rules_are_registered_in_catalog() -> None:
             "binary.android.exported_component",
             "binary.android.v1_signature_only",
             "binary.android.vulnerable_library",
+            "binary.ios.ats_disabled",
         }:
             assert rule.default_severity is Severity.MEDIUM
         elif rule_id in {
             "binary.android.debuggable",
             "binary.android.debug_certificate",
+            "binary.ios.get_task_allow",
         } or rule_id.startswith("binary.secrets."):
             assert rule.default_severity is Severity.HIGH
         else:

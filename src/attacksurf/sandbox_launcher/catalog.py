@@ -106,6 +106,12 @@ CATALOG: tuple[AnalyzerSpec, ...] = (
         wall_time_seconds=180,
     ),
     AnalyzerSpec(
+        name="binary-ios",
+        image_key="binary-native",
+        command=("/usr/local/bin/python", "/opt/binary-native/analyze_ios.py", "/input/artifact"),
+        wall_time_seconds=120,
+    ),
+    AnalyzerSpec(
         name="binary-native",
         command=("/usr/local/bin/python", "/opt/binary-native/analyze.py", "/input/artifact"),
         wall_time_seconds=120,

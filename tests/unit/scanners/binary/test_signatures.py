@@ -661,3 +661,70 @@ def test_extract_from_file_detects_real_libcares_shared_library() -> None:
     assert [(c["name"], c["version"], c["source"]) for c in found if c["name"] == "c_ares"] == [
         ("c_ares", expected_version, "embedded_string")
     ]
+
+
+def test_extract_components_from_frameworks_maps_known_and_custom_frameworks() -> None:
+    frameworks = [
+        {
+            "name": "OpenSSL",
+            "bundle_id": "org.openssl.OpenSSL",
+            "short_version": "1.0.2k",
+            "version": "102",
+            "evidence": "Frameworks/OpenSSL.framework/Info.plist",
+        },
+        {
+            "name": "MyCrypto",
+            "bundle_id": "com.example.libwebp",
+            "short_version": None,
+            "version": "1.3.2",
+            "evidence": "Frameworks/MyCrypto.framework/Info.plist",
+        },
+        {
+            "name": "Alamofire",
+            "bundle_id": "org.alamofire.Alamofire",
+            "short_version": "5.9.1",
+            "version": "1",
+            "evidence": "Frameworks/Alamofire.framework/Info.plist",
+        },
+    ]
+
+    found = S.extract_components_from_frameworks(frameworks)
+    assert found == [
+        {
+            "name": "openssl",
+            "display_name": "OpenSSL",
+            "version": "1.0.2k",
+            "source": "framework_plist",
+            "evidence": "Frameworks/OpenSSL.framework/Info.plist",
+        },
+        {
+            "name": "libwebp",
+            "display_name": "libwebp",
+            "version": "1.3.2",
+            "source": "framework_plist",
+            "evidence": "Frameworks/MyCrypto.framework/Info.plist",
+        },
+        {
+            "name": "alamofire",
+            "display_name": "Alamofire",
+            "version": "5.9.1",
+            "source": "framework_plist",
+            "evidence": "Frameworks/Alamofire.framework/Info.plist",
+        },
+    ]
+
+    merged = S.merge_components(
+        [
+            *found,
+            {
+                "name": "openssl",
+                "display_name": "OpenSSL",
+                "version": "1.0.2k",
+                "source": "embedded_string",
+                "evidence": "OpenSSL 1.0.2k",
+            },
+        ],
+        [],
+    )
+    openssl = next(c for c in merged if c["name"] == "openssl")
+    assert openssl["source"] == "framework_plist"

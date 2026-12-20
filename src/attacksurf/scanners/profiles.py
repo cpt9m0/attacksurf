@@ -55,7 +55,13 @@ WORKER_PROFILES = PROFILES | {
     ),
     BINARY_STATIC_PROFILE: ScanProfile(
         name=BINARY_STATIC_PROFILE,
-        checks=("binary.native", "binary.secrets", "binary.android", "binary.android.sdks"),
+        checks=(
+            "binary.native",
+            "binary.secrets",
+            "binary.android",
+            "binary.android.sdks",
+            "binary.ios",
+        ),
     ),
     CODE_PROFILE: ScanProfile(
         name=CODE_PROFILE,

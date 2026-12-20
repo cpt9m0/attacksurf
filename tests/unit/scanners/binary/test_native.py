@@ -778,3 +778,84 @@ def test_binary_native_rejects_apk_slice_without_abi_or_path_and_fat_macho_over_
     too_many_macho = [{**macho_slice, "index": i} for i in range(17)]
     with pytest.raises(ScannerError, match="invalid result"):
         BinaryNative().run(_ctx(SandboxResult(0, _ok_payload("macho_fat", too_many_macho))), asset)
+
+
+def test_binary_native_analyzes_ipa_slices_skips_macos_rules_and_matches_framework_cves() -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    main_slice = {
+        "index": 0,
+        "format": "macho",
+        "arch": "arm64",
+        "bitness": 64,
+        "endianness": "little",
+        "file_type": "executable",
+        "path": "Payload/VulnApp.app/VulnApp",
+        "soname": None,
+        "libraries": [],
+        "libraries_truncated": False,
+        "stripped": True,
+        "signed": False,
+        "hardening": {
+            "pie": False,
+            "signed": False,
+            "hardened_runtime": False,
+            "get_task_allow": True,
+            "crypt_id": 0,
+        },
+    }
+    fat_fw_x86 = {
+        **main_slice,
+        "index": 1,
+        "arch": "x86_64",
+        "file_type": "dylib",
+        "path": "Payload/VulnApp.app/Frameworks/OpenSSL.framework/OpenSSL",
+        "signed": False,
+        "hardening": {
+            "pie": None,
+            "signed": False,
+            "hardened_runtime": False,
+            "get_task_allow": False,
+            "crypt_id": 0,
+        },
+    }
+    fat_fw_arm = {
+        **fat_fw_x86,
+        "index": 2,
+        "arch": "arm64",
+        "signed": True,
+        "hardening": {**fat_fw_x86["hardening"], "signed": True},
+    }
+    components = [
+        {
+            "name": "openssl",
+            "display_name": "OpenSSL",
+            "version": "1.0.2k",
+            "source": "framework_plist",
+            "evidence": "Frameworks/OpenSSL.framework/Info.plist",
+        }
+    ]
+    intel = _FakeVulnIntel({("openssl", "openssl", "1.0.2k"): (_vuln("CVE-2022-0778"),)})
+
+    output = BinaryNative().run(
+        _ctx(
+            SandboxResult(
+                0, _ok_payload("ipa", [main_slice, fat_fw_x86, fat_fw_arm], components=components)
+            ),
+            intel=intel,
+        ),
+        asset,
+    )
+
+    assert {(f.rule_id, f.location) for f in output.findings} == {
+        ("binary.hardening.no_pie", "Payload/VulnApp.app/VulnApp"),
+        ("binary.hardening.unsigned", "Payload/VulnApp.app/VulnApp"),
+        (
+            "binary.hardening.unsigned",
+            "Payload/VulnApp.app/Frameworks/OpenSSL.framework/OpenSSL:x86_64",
+        ),
+        ("binary.components.known_vulnerable", "openssl"),
+    }
+    cve_finding = next(
+        f for f in output.findings if f.rule_id == "binary.components.known_vulnerable"
+    )
+    assert cve_finding.confidence is Confidence.MEDIUM
