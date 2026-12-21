@@ -45,11 +45,15 @@ decisions:
 - FairPlay-encrypted slices (`cryptid != 0`) are reported as `binary.ios.encrypted_binary`
   (`INFO`) noting limited static analysis; apps are never decrypted (epic #68 boundary).
 - Mach-O `LC_CODE_SIGNATURE` SuperBlobs check both XML/bplist entitlements (`0xFADE7171`) and
-  ASN.1 DER `[APPLICATION 16]` entitlements (`0xFADE7172`) as a fallback.
+  ASN.1 DER `[APPLICATION 16]` entitlements (`0xFADE7172`, CoreEntitlements `[CONTEXT-SPECIFIC 16]`
+  `0xB0` dictionary container or `SET` `0x31`) as a fallback.
 
 ### 3. Rules, Associated Domains, and IPA Mach-O / framework analysis
 - Five `binary.ios.*` rules:
-  - `binary.ios.ats_disabled` (`MEDIUM`): `NSAppTransportSecurity.NSAllowsArbitraryLoads = true`.
+  - `binary.ios.ats_disabled` (`MEDIUM`): `NSAppTransportSecurity.NSAllowsArbitraryLoads = true`
+    when not overridden on iOS 10+ by the presence of `NSAllowsLocalNetworking`,
+    `NSAllowsArbitraryLoadsInWebContent`, or `NSAllowsArbitraryLoadsForMedia` (still flagged with
+    `applies_to_pre_ios10_only` if `MinimumOSVersion` is `< 10`).
   - `binary.ios.ats_exceptions` (`LOW`): `NSAllowsArbitraryLoadsInWebContent`,
     `NSAllowsArbitraryLoadsForMedia`, or non-loopback `NSExceptionDomains` weakening ATS (insecure
     HTTP, TLS `< TLSv1.2`, or forward secrecy disabled).

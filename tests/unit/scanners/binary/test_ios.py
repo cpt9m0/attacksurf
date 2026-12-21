@@ -56,6 +56,7 @@ def _base_ios(**overrides: Any) -> dict[str, Any]:
             "allows_arbitrary_loads_in_web_content": False,
             "allows_arbitrary_loads_for_media": False,
             "allows_local_networking": False,
+            "has_fine_grained_override": False,
             "exception_domains": [],
             "exception_domains_truncated": False,
         },
@@ -127,9 +128,10 @@ def test_vulnerable_ipa_payload_emits_all_five_rules_and_associated_refs() -> No
         ats={
             "present": True,
             "allows_arbitrary_loads": True,
-            "allows_arbitrary_loads_in_web_content": True,
+            "allows_arbitrary_loads_in_web_content": False,
             "allows_arbitrary_loads_for_media": False,
             "allows_local_networking": False,
+            "has_fine_grained_override": False,
             "exception_domains": [
                 {
                     "domain": "legacy.acme.example",
@@ -336,6 +338,84 @@ def test_loopback_ats_exception_is_ignored_while_media_and_pfs_flag() -> None:
     assert [f.rule_id for f in out.findings] == ["binary.ios.ats_exceptions"]
     assert out.findings[0].severity is None  # catalog default Severity.LOW
     assert Severity.LOW.value == "low"
+
+
+def test_ats_fine_grained_override_suppresses_ats_disabled_on_ios10_plus() -> None:
+    local_net = _base_ios(
+        min_os_version="16.0",
+        ats={
+            "present": True,
+            "allows_arbitrary_loads": True,
+            "allows_arbitrary_loads_in_web_content": False,
+            "allows_arbitrary_loads_for_media": False,
+            "allows_local_networking": True,
+            "has_fine_grained_override": True,
+            "exception_domains": [],
+            "exception_domains_truncated": False,
+        },
+    )
+    assert parse_binary_ios_output(_ok(local_net), target=TARGET).findings == ()
+
+    present_false = _base_ios(
+        min_os_version="16.0",
+        ats={
+            "present": True,
+            "allows_arbitrary_loads": True,
+            "allows_arbitrary_loads_in_web_content": False,
+            "allows_arbitrary_loads_for_media": False,
+            "allows_local_networking": False,
+            "has_fine_grained_override": True,
+            "exception_domains": [],
+            "exception_domains_truncated": False,
+        },
+    )
+    assert parse_binary_ios_output(_ok(present_false), target=TARGET).findings == ()
+
+    web_content = _base_ios(
+        min_os_version="16.0",
+        ats={
+            "present": True,
+            "allows_arbitrary_loads": True,
+            "allows_arbitrary_loads_in_web_content": True,
+            "allows_arbitrary_loads_for_media": False,
+            "allows_local_networking": False,
+            "has_fine_grained_override": True,
+            "exception_domains": [
+                {
+                    "domain": "legacy.acme.example",
+                    "includes_subdomains": False,
+                    "allows_insecure_http": True,
+                    "minimum_tls_version": None,
+                    "requires_forward_secrecy": True,
+                }
+            ],
+            "exception_domains_truncated": True,
+        },
+    )
+    web_out = parse_binary_ios_output(_ok(web_content), target=TARGET)
+    assert [f.rule_id for f in web_out.findings] == ["binary.ios.ats_exceptions"]
+    assert web_out.findings[0].evidence[0].data["truncated"] is True
+
+    pre_ios10 = _base_ios(
+        min_os_version="9.3",
+        ats={
+            "present": True,
+            "allows_arbitrary_loads": True,
+            "allows_arbitrary_loads_in_web_content": False,
+            "allows_arbitrary_loads_for_media": False,
+            "allows_local_networking": True,
+            "has_fine_grained_override": True,
+            "exception_domains": [],
+            "exception_domains_truncated": False,
+        },
+    )
+    pre_out = parse_binary_ios_output(_ok(pre_ios10), target=TARGET)
+    assert [f.rule_id for f in pre_out.findings] == ["binary.ios.ats_disabled"]
+    assert pre_out.findings[0].evidence[0].data == {
+        "allows_arbitrary_loads": True,
+        "applies_to_pre_ios10_only": True,
+        "min_os_version": "9.3",
+    }
 
 
 def test_large_ios_details_and_evidence_are_progressively_trimmed() -> None:

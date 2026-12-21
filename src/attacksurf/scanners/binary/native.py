@@ -177,10 +177,17 @@ def _parse_analyzer_output(result: SandboxResult) -> _NativeOk:
     raise ScannerError("Binary analyzer returned an invalid result.")
 
 
-def _slice_location(top_format: str, sl: _SliceReport, path_counts: Mapping[str, int]) -> str:
+def _slice_location(
+    top_format: str,
+    sl: _SliceReport,
+    path_counts: Mapping[str, int],
+    path_arch_counts: Mapping[tuple[str, str], int],
+) -> str:
     if top_format == "apk" and sl.path is not None:
         return sl.path
     if top_format == "ipa" and sl.path is not None:
+        if path_arch_counts.get((sl.path, sl.arch), 1) > 1:
+            return f"{sl.path}:{sl.index}:{sl.arch}"
         if path_counts.get(sl.path, 1) > 1:
             return f"{sl.path}:{sl.arch}"
         return sl.path
@@ -557,11 +564,14 @@ class BinaryNative:
 
         findings: list[RawFinding] = []
         path_counts: dict[str, int] = {}
+        path_arch_counts: dict[tuple[str, str], int] = {}
         for sl in output.slices:
             if sl.path is not None:
                 path_counts[sl.path] = path_counts.get(sl.path, 0) + 1
+                key = (sl.path, sl.arch)
+                path_arch_counts[key] = path_arch_counts.get(key, 0) + 1
         for sl in output.slices:
-            loc = _slice_location(output.format, sl, path_counts)
+            loc = _slice_location(output.format, sl, path_counts, path_arch_counts)
             if sl.format == "elf":
                 _check_elf(findings, sl, loc, asset.value)
             elif sl.format == "pe":

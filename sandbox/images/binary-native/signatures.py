@@ -888,7 +888,10 @@ def extract_components_from_frameworks(
             candidates.append(bundle_id.rsplit(".", 1)[-1].lower())
 
         canonical_slug: str | None = None
-        display_name = _clean_text(raw_name, 64)
+        display_name = _clean_text(raw_name, 64).strip()
+        evidence_path = evidence_path.strip()
+        if not display_name or not evidence_path:
+            continue
         for cand in candidates:
             for pattern, slug, pretty in _FRAMEWORK_ALIASES:
                 if pattern.fullmatch(cand):

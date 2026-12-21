@@ -13,7 +13,6 @@ import json
 import os
 import re
 import sys
-import tempfile
 import zipfile
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -53,6 +52,12 @@ MAX_ENCRYPTED_ENTRIES = 64
 
 _DEVICE_FAMILY_MAP = {1: "iphone", 2: "ipad", 3: "tv", 4: "watch", 7: "vision"}
 _TLS_VERSION_RANK = {"TLSv1.0": 0, "TLSv1.1": 1, "TLSv1.2": 2, "TLSv1.3": 3}
+_WEAK_TLS_VERSIONS = frozenset({"TLSv1.0", "TLSv1.1"})
+_ATS_OVERRIDE_KEYS = (
+    "NSAllowsLocalNetworking",
+    "NSAllowsArbitraryLoadsInWebContent",
+    "NSAllowsArbitraryLoadsForMedia",
+)
 _GET_TASK_ALLOW_KEYS = ("get-task-allow", "com.apple.security.get-task-allow")
 _MIN_FRAMEWORK_PARTS = 2
 _MODE_PREFIX = "mode="
@@ -89,6 +94,14 @@ def _format_plist_date(value: object) -> str | None:
     return None
 
 
+def _is_weak_ats_exception(entry: dict[str, Any]) -> bool:
+    return bool(
+        entry["allows_insecure_http"]
+        or entry["minimum_tls_version"] in _WEAK_TLS_VERSIONS
+        or not entry["requires_forward_secrecy"]
+    )
+
+
 def _extract_ats(info_plist: dict[str, Any]) -> dict[str, Any]:
     raw = info_plist.get("NSAppTransportSecurity")
     if not isinstance(raw, dict):
@@ -98,6 +111,7 @@ def _extract_ats(info_plist: dict[str, Any]) -> dict[str, Any]:
             "allows_arbitrary_loads_in_web_content": False,
             "allows_arbitrary_loads_for_media": False,
             "allows_local_networking": False,
+            "has_fine_grained_override": False,
             "exception_domains": [],
             "exception_domains_truncated": False,
         }
@@ -153,7 +167,12 @@ def _extract_ats(info_plist: dict[str, Any]) -> dict[str, Any]:
                 }
             )
         if len(exceptions) > MAX_EXCEPTION_DOMAINS:
-            exceptions = exceptions[:MAX_EXCEPTION_DOMAINS]
+            # Prefer weak exceptions over benign entries before capping, then sort by domain.
+            weak = [item for item in exceptions if _is_weak_ats_exception(item)]
+            benign = [item for item in exceptions if not _is_weak_ats_exception(item)]
+            exceptions = sorted(
+                [*weak, *benign][:MAX_EXCEPTION_DOMAINS], key=lambda item: item["domain"]
+            )
             truncated = True
 
     return {
@@ -164,6 +183,7 @@ def _extract_ats(info_plist: dict[str, Any]) -> dict[str, Any]:
         ),
         "allows_arbitrary_loads_for_media": raw.get("NSAllowsArbitraryLoadsForMedia") is True,
         "allows_local_networking": raw.get("NSAllowsLocalNetworking") is True,
+        "has_fine_grained_override": any(key in raw for key in _ATS_OVERRIDE_KEYS),
         "exception_domains": exceptions,
         "exception_domains_truncated": truncated,
     }
@@ -219,7 +239,7 @@ def _parse_associated_domain(raw: str) -> dict[str, Any] | None:
         for param in query.split("&"):
             if param.startswith(_MODE_PREFIX) and len(param) > len(_MODE_PREFIX):
                 candidate = param[len(_MODE_PREFIX) :].strip()
-                if re.fullmatch(r"[a-z0-9_-]{1,32}", candidate):
+                if re.fullmatch(r"[a-z0-9_+-]{1,32}", candidate):
                     mode = candidate
                 break
     else:
@@ -391,28 +411,6 @@ def _parse_mobileprovision(raw_cms: bytes) -> dict[str, Any]:
     }
 
 
-def _extract_to_scratch(zf: zipfile.ZipFile, info: zipfile.ZipInfo, scratch_dir: str) -> Path:
-    ipa_common.check_zip_entry_bounds(info, MAX_IPA_BIN_BYTES)
-    fd, raw_path = tempfile.mkstemp(prefix="ipa-macho-", dir=scratch_dir)
-    tmp_path = Path(raw_path)
-    total = 0
-    try:
-        with os.fdopen(fd, "wb") as out, zf.open(info, "r") as stream:
-            while chunk := stream.read(65536):
-                total += len(chunk)
-                if total > MAX_IPA_BIN_BYTES:
-                    raise BinaryRejected("input_too_large")
-                if total > ipa_common.MAX_RATIO_CHECK_BYTES:
-                    compressed = max(1, info.compress_size)
-                    if total / compressed > ipa_common.MAX_COMPRESSION_RATIO:
-                        raise BinaryRejected("ratio_cap")
-                out.write(chunk)
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        raise
-    return tmp_path
-
-
 def _arch_name(binary: lief.MachO.Binary) -> str:
     name = getattr(binary.header.cpu_type, "name", "")
     mapping = {
@@ -432,21 +430,25 @@ def _inspect_macho_entry(
     scratch_dir: str,
     *,
     is_main: bool,
-) -> tuple[bool, bool, list[dict[str, Any]], list[dict[str, Any]]]:
-    """Return `(signed, any_encrypted, entitlements_list, encrypted_slices)` for one entry."""
-    tmp_path = _extract_to_scratch(zf, info, scratch_dir)
+    max_bytes: int,
+) -> tuple[bool, bool, list[dict[str, Any]], list[dict[str, Any]], int]:
+    """Return `(signed, any_encrypted, entitlements, encrypted_slices, extracted_bytes)`."""
+    tmp_path, extracted_bytes = ipa_common.extract_zip_entry_to_scratch(
+        zf, info, scratch_dir, max_bytes=max_bytes, prefix="ipa-macho-"
+    )
     signed = False
     encrypted = False
     entitlements: list[dict[str, Any]] = []
     encrypted_slices: list[dict[str, Any]] = []
+    clean_path = ipa_common.sanitize_optional(info.filename, 256) or "unknown"
     try:
         with tmp_path.open("rb") as fh:
             magic = fh.read(4)
         if magic not in ipa_common.MACHO_MAGICS and magic not in ipa_common.FAT_MAGICS:
-            return False, False, [], []
+            return False, False, [], [], extracted_bytes
         fat = lief.MachO.parse(str(tmp_path))
         if fat is None or fat.size == 0:
-            return False, False, [], []
+            return False, False, [], [], extracted_bytes
         for idx in range(min(fat.size, ipa_common.MAX_FAT_ARCHS)):
             binary = fat.at(idx)
             if binary is None:
@@ -463,14 +465,14 @@ def _inspect_macho_entry(
                 encrypted = True
                 encrypted_slices.append(
                     {
-                        "path": ipa_common.sanitize_str(info.filename, 256),
+                        "path": clean_path,
                         "arch": _arch_name(binary),
                         "crypt_id": crypt_id,
                     }
                 )
     finally:
         tmp_path.unlink(missing_ok=True)
-    return signed, encrypted, entitlements, encrypted_slices
+    return signed, encrypted, entitlements, encrypted_slices, extracted_bytes
 
 
 def _collect_framework_entries(
@@ -492,9 +494,10 @@ def _collect_framework_entries(
             fw_dirs.add(parts[0])
 
     entries: list[dict[str, Any]] = []
-    for fw_dir in sorted(fw_dirs):
+    for fw_dir in sorted(fw_dirs)[:MAX_FRAMEWORKS]:
         fw_name = fw_dir[: -len(".framework")]
-        if not fw_name:
+        clean_name = ipa_common.sanitize_optional(fw_name, 128)
+        if not clean_name:
             continue
         plist_info = by_name.get(f"{fw_prefix}{fw_dir}/Info.plist")
         fw_plist: dict[str, Any] = {}
@@ -508,31 +511,39 @@ def _collect_framework_entries(
                 fw_plist = {}
         exec_name = ipa_common.sanitize_optional(fw_plist.get("CFBundleExecutable"), 256) or fw_name
         bin_path = f"{fw_prefix}{fw_dir}/{exec_name}"
+        clean_path = ipa_common.sanitize_optional(bin_path, 256)
+        if not clean_path:
+            continue
         entries.append(
             {
-                "name": ipa_common.sanitize_str(fw_name, 128),
+                "name": clean_name,
                 "bundle_id": ipa_common.sanitize_optional(fw_plist.get("CFBundleIdentifier"), 256),
                 "short_version": ipa_common.sanitize_optional(
                     fw_plist.get("CFBundleShortVersionString"), 64
                 ),
                 "version": ipa_common.sanitize_optional(fw_plist.get("CFBundleVersion"), 64),
-                "path": ipa_common.sanitize_str(bin_path, 256),
+                "path": clean_path,
                 "info": by_name.get(bin_path),
             }
         )
-    for dylib in sorted(dylib_infos, key=lambda item: item.filename):
+    dylib_slots = max(0, MAX_FRAMEWORKS - len(entries))
+    for dylib in sorted(dylib_infos, key=lambda item: item.filename)[:dylib_slots]:
         stem = dylib.filename.rsplit("/", 1)[-1]
+        clean_stem = ipa_common.sanitize_optional(stem, 128)
+        clean_path = ipa_common.sanitize_optional(dylib.filename, 256)
+        if not clean_stem or not clean_path:
+            continue
         entries.append(
             {
-                "name": ipa_common.sanitize_str(stem, 128),
+                "name": clean_stem,
                 "bundle_id": None,
                 "short_version": None,
                 "version": None,
-                "path": ipa_common.sanitize_str(dylib.filename, 256),
+                "path": clean_path,
                 "info": dylib,
             }
         )
-    return entries[:MAX_FRAMEWORKS]
+    return entries
 
 
 def _inspect_bundle_binaries(
@@ -550,11 +561,11 @@ def _inspect_bundle_binaries(
     encrypted_binaries: list[dict[str, Any]] = []
 
     if main_info is not None:
-        ipa_common.check_zip_entry_bounds(main_info, MAX_IPA_BIN_BYTES)
-        total_bytes += main_info.file_size
-        _main_signed, _main_enc, main_entitlements_raw, enc_slices = _inspect_macho_entry(
-            zf, main_info, scratch_dir, is_main=True
+        max_bytes = min(MAX_IPA_BIN_BYTES, MAX_IPA_TOTAL_BIN_BYTES - total_bytes)
+        _main_signed, _main_enc, main_entitlements_raw, enc_slices, extracted = (
+            _inspect_macho_entry(zf, main_info, scratch_dir, is_main=True, max_bytes=max_bytes)
         )
+        total_bytes += extracted
         encrypted_binaries.extend(enc_slices)
 
     frameworks: list[dict[str, Any]] = []
@@ -562,13 +573,16 @@ def _inspect_bundle_binaries(
         fw_info = fw["info"]
         signed = False
         encrypted = False
-        if fw_info is not None and total_bytes + fw_info.file_size <= MAX_IPA_TOTAL_BIN_BYTES:
+        if fw_info is not None:
             ipa_common.check_zip_entry_bounds(fw_info, MAX_IPA_BIN_BYTES)
-            total_bytes += fw_info.file_size
-            signed, encrypted, _ents, enc_slices = _inspect_macho_entry(
-                zf, fw_info, scratch_dir, is_main=False
-            )
-            encrypted_binaries.extend(enc_slices)
+            remaining = MAX_IPA_TOTAL_BIN_BYTES - total_bytes
+            if remaining > 0 and fw_info.file_size <= remaining:
+                max_bytes = min(MAX_IPA_BIN_BYTES, remaining)
+                signed, encrypted, _ents, enc_slices, extracted = _inspect_macho_entry(
+                    zf, fw_info, scratch_dir, is_main=False, max_bytes=max_bytes
+                )
+                total_bytes += extracted
+                encrypted_binaries.extend(enc_slices)
         frameworks.append(
             {
                 "name": fw["name"],

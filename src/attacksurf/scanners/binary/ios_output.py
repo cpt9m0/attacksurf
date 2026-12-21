@@ -43,6 +43,7 @@ _REJECTED_REASONS = frozenset(
 )
 _ERROR_REASONS = frozenset({"io_error", "parse_error"})
 _WEAK_TLS_VERSIONS = frozenset({"TLSv1.0", "TLSv1.1"})
+_IOS_ATS_OVERRIDE_MIN_MAJOR = 10
 _EXCLUDED_ASSOC_HOSTS = frozenset({"example.com", "example.org", "example.net"})
 _EXCLUDED_ASSOC_TLDS = (".invalid",)
 
@@ -65,6 +66,7 @@ class AtsPayload(_StrictModel):
     allows_arbitrary_loads_in_web_content: bool = False
     allows_arbitrary_loads_for_media: bool = False
     allows_local_networking: bool = False
+    has_fine_grained_override: bool = False
     exception_domains: tuple[AtsExceptionDomainPayload, ...] = Field(default=(), max_length=50)
     exception_domains_truncated: bool = False
 
@@ -278,7 +280,7 @@ def _evaluate_ats_exceptions(ios: IosPayload, *, target_value: str) -> RawFindin
     ):
         return None
     kept_domains: list[JsonValue] = []
-    truncated = False
+    truncated = ats.exception_domains_truncated
     for dom in weak_domains:
         candidate = [*kept_domains, dom]
         probe: dict[str, JsonValue] = {
@@ -497,6 +499,22 @@ def _build_ios_details(ios: IosPayload) -> dict[str, JsonValue]:
     }
 
 
+def _ats_has_ios10_override(ats: AtsPayload) -> bool:
+    return (
+        ats.has_fine_grained_override
+        or ats.allows_local_networking
+        or ats.allows_arbitrary_loads_in_web_content
+        or ats.allows_arbitrary_loads_for_media
+    )
+
+
+def _supports_pre_ios10(min_os_version: str | None) -> bool:
+    if not min_os_version:
+        return False
+    major = min_os_version.strip().split(".", 1)[0]
+    return major.isdigit() and int(major) < _IOS_ATS_OVERRIDE_MIN_MAJOR
+
+
 def parse_binary_ios_output(result: SandboxResult, *, target: AssetRef) -> ScanOutput:
     """Validate `binary-ios` sandbox output and emit findings, metadata, and domain refs."""
     ok = _parse_contract(result)
@@ -505,7 +523,14 @@ def parse_binary_ios_output(result: SandboxResult, *, target: AssetRef) -> ScanO
         return ScanOutput()
 
     findings: list[RawFinding] = []
-    if ios.ats.allows_arbitrary_loads:
+    has_override = _ats_has_ios10_override(ios.ats)
+    if ios.ats.allows_arbitrary_loads and (
+        not has_override or _supports_pre_ios10(ios.min_os_version)
+    ):
+        evidence_data: dict[str, JsonValue] = {"allows_arbitrary_loads": True}
+        if has_override:
+            evidence_data["applies_to_pre_ios10_only"] = True
+            evidence_data["min_os_version"] = ios.min_os_version
         findings.append(
             RawFinding(
                 rule_id=IOS_ATS_DISABLED.id,
@@ -514,7 +539,7 @@ def parse_binary_ios_output(result: SandboxResult, *, target: AssetRef) -> ScanO
                 evidence=(
                     RawEvidence(
                         kind=EvidenceKind.RAW,
-                        data={"allows_arbitrary_loads": True},
+                        data=evidence_data,
                     ),
                 ),
             )

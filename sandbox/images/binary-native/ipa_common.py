@@ -11,7 +11,10 @@ import plistlib
 import re
 import stat
 import struct
+import tempfile
+import xml.parsers.expat
 import zipfile
+import zlib
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -89,7 +92,9 @@ _TAG_CONSTRUCTED_OCTET_STRING = 0x24
 _TAG_SEQUENCE = 0x30
 _TAG_SET = 0x31
 _TAG_CTX_0 = 0xA0
+_TAG_CTX_16 = 0xB0
 _TAG_APP_16 = 0x70
+_MAX_OID_BYTES = 64
 
 _OID_CMS_DATA = "1.2.840.113549.1.7.1"
 _OID_CMS_SIGNED_DATA = "1.2.840.113549.1.7.2"
@@ -281,11 +286,49 @@ def read_bounded_zip_entry(zf: zipfile.ZipFile, info: zipfile.ZipInfo, limit: in
                 chunks.append(chunk)
     except NotImplementedError as exc:
         raise BinaryRejected("unsupported_format") from exc
-    except (zipfile.BadZipFile, EOFError, RuntimeError, OSError) as exc:
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, OSError) as exc:
         if isinstance(exc, BinaryRejected):
             raise
         raise BinaryRejected("corrupt_binary") from exc
     return b"".join(chunks)
+
+
+def extract_zip_entry_to_scratch(
+    zf: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    scratch_dir: str,
+    *,
+    max_bytes: int,
+    prefix: str = "ipa-macho-",
+) -> tuple[Path, int]:
+    """Safely stream one ZIP entry to a temp file up to `max_bytes`, returning `(path, size)`."""
+    check_zip_entry_bounds(info, max_bytes)
+    fd, raw_path = tempfile.mkstemp(prefix=prefix, dir=scratch_dir)
+    tmp_path = Path(raw_path)
+    total = 0
+    try:
+        with os.fdopen(fd, "wb") as out, zf.open(info, "r") as stream:
+            while chunk := stream.read(65536):
+                total += len(chunk)
+                if total > max_bytes:
+                    raise BinaryRejected("input_too_large")
+                if total > MAX_RATIO_CHECK_BYTES:
+                    compressed = max(1, info.compress_size)
+                    if total / compressed > MAX_COMPRESSION_RATIO:
+                        raise BinaryRejected("ratio_cap")
+                out.write(chunk)
+    except NotImplementedError as exc:
+        tmp_path.unlink(missing_ok=True)
+        raise BinaryRejected("unsupported_format") from exc
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, OSError) as exc:
+        tmp_path.unlink(missing_ok=True)
+        if isinstance(exc, BinaryRejected):
+            raise
+        raise BinaryRejected("corrupt_binary") from exc
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return tmp_path, total
 
 
 def find_app_bundle(zf: zipfile.ZipFile) -> str:
@@ -322,17 +365,41 @@ def _check_plist_bounds(obj: object) -> None:
                 stack.append((item, depth + 1))
 
 
+def _reject_xml_entities(raw: bytes) -> None:
+    if _UNSAFE_XML_ENTITY_RE.search(raw):
+        raise BinaryRejected("corrupt_binary")
+
+    def _forbid_entity(*_args: object) -> None:
+        raise BinaryRejected("corrupt_binary")
+
+    parser = xml.parsers.expat.ParserCreate()
+    parser.EntityDeclHandler = _forbid_entity
+    parser.UnparsedEntityDeclHandler = _forbid_entity
+    try:
+        parser.Parse(raw, True)
+    except xml.parsers.expat.ExpatError as exc:
+        raise BinaryRejected("corrupt_binary") from exc
+
+
 def parse_plist_bytes(raw: bytes, *, max_bytes: int = MAX_PLIST_BYTES) -> dict[str, Any]:
     """Parse XML or binary plist bytes strictly, rejecting entity declarations and huge trees."""
     if not raw:
         raise BinaryRejected("corrupt_binary")
     if len(raw) > max_bytes:
         raise BinaryRejected("input_too_large")
-    if not raw.startswith(b"bplist") and _UNSAFE_XML_ENTITY_RE.search(raw):
-        raise BinaryRejected("corrupt_binary")
+    if not raw.startswith(b"bplist"):
+        _reject_xml_entities(raw)
     try:
         parsed = plistlib.loads(raw)
-    except (plistlib.InvalidFileException, ValueError, TypeError, OverflowError, KeyError) as exc:
+    except (
+        plistlib.InvalidFileException,
+        xml.parsers.expat.ExpatError,
+        RecursionError,
+        ValueError,
+        TypeError,
+        OverflowError,
+        KeyError,
+    ) as exc:
         raise BinaryRejected("corrupt_binary") from exc
     if not isinstance(parsed, dict):
         raise BinaryRejected("corrupt_binary")
@@ -413,8 +480,8 @@ def _iter_asn1_children(node: _Asn1Node, *, depth: int, counter: list[int]) -> l
 
 
 def _decode_oid(raw: bytes) -> str:
-    if not raw:
-        return ""
+    if not raw or len(raw) > _MAX_OID_BYTES or bool(raw[-1] & 0x80):
+        raise BinaryRejected("corrupt_binary")
     first = raw[0]
     parts = (
         [str(first // 40), str(first % 40)]
@@ -593,8 +660,10 @@ def parse_der_entitlements(blob: bytes) -> dict[str, Any]:
         if root.tag != _TAG_APP_16:
             return result
         top_children = _iter_asn1_children(root, depth=0, counter=counter)
-        # Layout: [INTEGER version, SET of SEQUENCE(UTF8String key, value)]
-        dict_set = next((child for child in top_children if child.tag == _TAG_SET), None)
+        # Layout: [INTEGER version, [CONTEXT-SPECIFIC 16]/SET of SEQUENCE(UTF8String key, value)]
+        dict_set = next(
+            (child for child in top_children if child.tag in {_TAG_CTX_16, _TAG_SET}), None
+        )
         if dict_set is None:
             return result
         for entry in _iter_asn1_children(dict_set, depth=1, counter=counter):

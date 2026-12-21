@@ -859,3 +859,38 @@ def test_binary_native_analyzes_ipa_slices_skips_macos_rules_and_matches_framewo
         f for f in output.findings if f.rule_id == "binary.components.known_vulnerable"
     )
     assert cve_finding.confidence is Confidence.MEDIUM
+
+
+def test_binary_native_disambiguates_duplicate_ipa_path_arch_slices() -> None:
+    asset = AssetRef(type=AssetType.BINARY, value=SHA256_VAL)
+    base_slice = {
+        "format": "macho",
+        "arch": "arm64",
+        "bitness": 64,
+        "endianness": "little",
+        "file_type": "dylib",
+        "path": "Payload/Demo.app/Frameworks/Lib.framework/Lib",
+        "soname": None,
+        "libraries": [],
+        "libraries_truncated": False,
+        "stripped": True,
+        "signed": False,
+        "hardening": {
+            "pie": None,
+            "signed": False,
+            "hardened_runtime": False,
+            "get_task_allow": False,
+            "crypt_id": 0,
+        },
+    }
+    arm64 = {**base_slice, "index": 0}
+    arm64e = {**base_slice, "index": 1}
+
+    output = BinaryNative().run(
+        _ctx(SandboxResult(0, _ok_payload("ipa", [arm64, arm64e]))),
+        asset,
+    )
+    assert {(f.rule_id, f.location) for f in output.findings} == {
+        ("binary.hardening.unsigned", "Payload/Demo.app/Frameworks/Lib.framework/Lib:0:arm64"),
+        ("binary.hardening.unsigned", "Payload/Demo.app/Frameworks/Lib.framework/Lib:1:arm64"),
+    }

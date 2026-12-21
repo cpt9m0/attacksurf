@@ -2,13 +2,14 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-20 · **Branch:** `107-ios-ipa-analysis` · **Issue:** #107 (Analyze iOS IPA bundles)
+**Updated:** 2026-12-21 · **Branch:** `107-ios-ipa-analysis` · **Issue:** #107 (Analyze iOS IPA bundles)
 
 ## Status
 
-Done: #107 (static iOS IPA bundle analysis) is implemented and verified on branch
-`107-ios-ipa-analysis`, ready to commit/PR. #259 / PR #260, #106 / PR #256, and #257 / PR #258 are
-merged.
+Done: #107 (static iOS IPA bundle analysis) is open as PR #261 on `107-ios-ipa-analysis` with
+review findings addressed (CoreEntitlements `0xB0` DER tag, strict XML/plist/ZIP/OID error and
+resource bounds, iOS 10+ ATS override handling, non-printable framework name filtering, and fat
+slice location disambiguation). #259 / PR #260, #106 / PR #256, and #257 / PR #258 are merged.
 
 ## Last task
 
@@ -28,8 +29,8 @@ merged.
 
 ## Next step
 
-Commit/PR `#107` on `107-ios-ipa-analysis`, then start `#108` (Binaries UI: binary list, detail,
-hardening matrix, and Android/iOS panel).
+Wait for CI / final review on PR #261 and merge, then start `#108` (Binaries UI: binary list,
+detail, hardening matrix, and Android/iOS panel).
 
 ## Open threads
 

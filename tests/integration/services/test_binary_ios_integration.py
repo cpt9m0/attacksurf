@@ -287,6 +287,7 @@ def test_ipa_scan_persists_ios_findings_framework_cves_and_tenant_isolated_assoc
                         "allows_arbitrary_loads_in_web_content": False,
                         "allows_arbitrary_loads_for_media": False,
                         "allows_local_networking": False,
+                        "has_fine_grained_override": False,
                         "exception_domains": [
                             {
                                 "domain": "legacy.acme.example",
