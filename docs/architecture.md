@@ -533,26 +533,32 @@ flowchart LR
   its snippet), stored SAST `snippet` entries are stripped unless `OrgSettings.ai_code_snippets`
   is on (default off, admin-only, audited via `ai.code_snippets_enabled`/`disabled`) and capped
   (≤10 lines / 2,000 chars each, ≤5 per finding, ≤40,000 chars per call), and `secret_hash` /
-  `commit_sha` / `sha256` keys are dropped. Binary findings (#109) remain excluded and never
-  carry bytes or disassembly. Each code batch records `redaction_count` (and `code_snippet_count`,
+  `commit_sha` / `sha256` keys are dropped. Binary findings (#109, `triage/v4`) carry normalized
+  scanner metadata, `BinaryContext`, and bounded banner strings only — never raw bytes, base64,
+  disassembly, decompiled output, full `strings` dumps, or keyed `secret_hash` values; `secret:<hex>`
+  locations are masked to `secret:<redacted>`, NUL-byte strings and raw `bytes` values are omitted,
+  and all remaining text passes through `ai/redaction.py`. Binary summaries remain excluded until
+  #110. Each code batch records `redaction_count` (and `code_snippet_count`,
   `code_snippet_chars` plus an `ai.code_snippets_sent` audit row with finding IDs and a SHA-256 of
   the `<scan_data>` block when snippets are sent) on `llm_usage`, on failure as well as success.
 - AI output is advisory: adjusted severity is shown next to the scanner's severity and never
   auto-closes findings.
-- Triage (#25, #81, #99, ADR 0029, ADR 0041): its reply models live in `ai/schemas.py`
-  (`TriageReply` of `FindingTriage` for `triage/v2`, and `CodeTriageReply` of `CodeFindingTriage`
-  adding `likely_test_or_example`, `reachability`, `dev_dependency_only`, and advisory
-  `fix_suggestion` for `triage/v3`; both stored in `Finding.ai_triage` as `StoredTriage`) and its
-  calls in `ai/triage.py`: `TriageBatch` (one asset's findings under batch-local refs `F1` to
-  `F99`, never database IDs, optional `WebContext` for `url` assets, and `code_snippets` opt-in
-  for `repo` assets), `prepare_triage` / `send_prepared` / `triage_batch` (choosing `triage/v2` or
-  `triage/v3` via `prompt_version_for`), `match_results`, and `triage_cache_key`.
-  Reply models' docstrings and field descriptions are sent to the model with the schema, so they
-  are written for it. `services/triage.py` picks what a scan sends: `assets_to_triage` and
-  `build_asset_batch` (active non-binary findings this scan observed, from `finding_observations`;
-  `info` only with `LLM_TRIAGE_INCLUDE_INFO`; current cache keys skipped; at most 20 per asset per
-  scan, most severe first, 5 latest evidence items each). `store_triage` writes judgments to
-  `Finding.ai_triage` and nothing else.
+- Triage (#25, #81, #99, #109, ADR 0029, ADR 0041): its reply models live in `ai/schemas.py`
+  (`TriageReply` of `FindingTriage` for `triage/v2` and `triage/v4`, and `CodeTriageReply` of
+  `CodeFindingTriage` adding `likely_test_or_example`, `reachability`, `dev_dependency_only`, and
+  advisory `fix_suggestion` for `triage/v3`; all stored in `Finding.ai_triage` as `StoredTriage`)
+  and its calls in `ai/triage.py`: `TriageBatch` (one asset's findings under batch-local refs `F1`
+  to `F99`, never database IDs, optional `WebContext` for `url` assets, optional `BinaryContext`
+  for `binary` assets, and `code_snippets` opt-in for `repo` assets), `prepare_triage` /
+  `send_prepared` / `triage_batch` (choosing `triage/v2`, `triage/v3`, or `triage/v4` via
+  `prompt_version_for`), `match_results`, `triage_cache_key`, `web_context_digest`, and
+  `binary_context_digest`. Reply models' docstrings and field descriptions are sent to the model
+  with the schema, so they are written for it. `services/triage.py` picks what a scan sends:
+  `assets_to_triage` and `build_asset_batch` (active findings this scan observed, from
+  `finding_observations`; `info` only with `LLM_TRIAGE_INCLUDE_INFO`; current cache keys skipped;
+  at most 20 per asset per scan, most severe first, 5 latest evidence items each;
+  `asset_context_digests` computes URL and binary context digests in one query for both selection
+  and staleness views). `store_triage` writes judgments to `Finding.ai_triage` and nothing else.
 - A triage run (`workers/tasks/ai.py`, use cases in `services/triage.py`): `ai.triage`
   (`run_triage`) gates on settings and budget, then publishes one `ai.triage_batch` job per
   asset with work (`Job.asset_id`) plus an `ai.triage_done` tail and an `ai.triage_failed` error
@@ -710,7 +716,7 @@ Server-rendered Jinja templates + HTMX for partial updates (polling for job prog
   `binary.hardening.*`, and `binary.components.known_vulnerable` (#104, via `ctx.runtime.vuln_intel`)
   findings atomically, unstages in `finally`, and deletes the artifact when
   `ARTIFACT_RETENTION_HOURS=0` (#102, ADR 0036).
-  Binary findings and scans are excluded from AI triage/summaries until #98/#109/#110.
+  Binary scans remain excluded from AI exposure summaries until #110.
 - Scans UI (#21): `GET /scans` lists scans with `root`/`status` filters and a start form over
   the org's active roots; `POST /scans` queues `dns_passive` for any org member (PRG with
   flashes; a duplicate start redirects to the running scan); `GET /scans/<id>` shows the scan

@@ -1,0 +1,56 @@
+{
+  "why": "Issue #109: android:debuggable enabled in a release-signed Android APK warrants high/critical severity, P1/P2, and low FP likelihood.",
+  "asset": {
+    "value": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+    "type": "binary"
+  },
+  "binary_context": {
+    "format": "apk",
+    "platform": "android",
+    "filename": "app-release.apk",
+    "package_id": "com.acme.wallet",
+    "version": "2.4.1",
+    "permissions": ["android.permission.INTERNET"],
+    "signing_summary": {
+      "signed": true,
+      "schemes": ["v2", "v3"],
+      "has_debug_cert": false,
+      "self_signed": false
+    },
+    "mobile_flags": {
+      "min_sdk": 26,
+      "target_sdk": 34,
+      "effective_target_sdk": 34,
+      "debuggable": true,
+      "allow_backup": false,
+      "uses_cleartext_traffic": false
+    },
+    "other_findings": []
+  },
+  "findings": [
+    {
+      "ref": "F1",
+      "rule_id": "binary.android.debuggable",
+      "title": "Android APK has android:debuggable enabled",
+      "description": "The Android manifest sets android:debuggable=\"true\", allowing attackers with physical or ADB access to attach debuggers, inspect process memory, and read private application files via run-as.",
+      "severity": "high",
+      "confidence": "high",
+      "location": "",
+      "evidence": [
+        {
+          "kind": "raw",
+          "data": {
+            "debuggable": true
+          }
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "F1": {
+      "priority": ["P1", "P2"],
+      "false_positive": ["low"],
+      "severity_at_least": "high"
+    }
+  }
+}

@@ -10,6 +10,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -22,6 +23,12 @@ from attacksurf.ai.factory import build_provider
 from attacksurf.ai.schemas import MAX_FINDINGS_PER_BATCH, FindingTriage, StoredTriage
 from attacksurf.ai.triage import (
     EVIDENCE_ITEMS_PER_FINDING,
+    MAX_BINARY_COMPONENTS,
+    MAX_BINARY_CONTEXT_DIGEST_FINDINGS,
+    MAX_BINARY_LIBRARIES,
+    MAX_BINARY_PERMISSIONS,
+    MAX_BINARY_SDKS,
+    MAX_BINARY_SLICES,
     MAX_OTHER_FINDINGS,
     MAX_WEB_CONTEXT_DIGEST_FINDINGS,
     MAX_WEB_CONTEXT_HEADERS,
@@ -29,6 +36,9 @@ from attacksurf.ai.triage import (
     TRIAGE_CODE_PROMPT_VERSION,
     TRIAGE_PROMPT_VERSION,
     TRIAGE_PURPOSE,
+    BinaryComponent,
+    BinaryContext,
+    BinarySliceSummary,
     RelatedFinding,
     SnippetStats,
     TriageBatch,
@@ -37,10 +47,15 @@ from attacksurf.ai.triage import (
     TriageFinding,
     WebContext,
     WebTechnology,
+    binary_context_digest,
     code_context_digest,
+    extract_binary_hints,
     extract_host_hints,
+    is_binary_asset,
+    is_binary_network_library,
     is_code_asset,
     is_excluded_context_header,
+    is_google_client_sdk,
     match_results,
     prepare_triage,
     prompt_version_for,
@@ -197,6 +212,8 @@ def run_triage_batch(
         usage = record_llm_usage(session, org_id, config, purpose=TRIAGE_PURPOSE, outcome=exc)
         # The payload left the process even though the call failed: it is audited all the same.
         record_code_egress(session, org_id, usage, planned, prepared.stats, scan_id=scan_id)
+        if prepared.stats is None and prepared.redactions > 0:
+            usage.redaction_count = prepared.redactions
         session.commit()  # tokens a failed call spent still count against the budget
         if isinstance(exc, LLMUnavailable) and retry_allowed:
             raise
@@ -210,6 +227,8 @@ def run_triage_batch(
         return
     usage = record_llm_usage(session, org_id, config, purpose=TRIAGE_PURPOSE, outcome=result)
     record_code_egress(session, org_id, usage, planned, prepared.stats, scan_id=scan_id)
+    if prepared.stats is None and prepared.redactions > 0:
+        usage.redaction_count = prepared.redactions
     store_triage(
         session,
         org_id,
@@ -332,6 +351,7 @@ def build_asset_batch(
     refs = [f"F{index}" for index in range(1, len(findings) + 1)]
     is_code = is_code_asset(asset.type)
     web_context: WebContext | None = None
+    binary_context: BinaryContext | None = None
     context_digest: str | None = None
     if asset.type is AssetType.URL:
         active_findings = session.scalars(
@@ -351,6 +371,26 @@ def build_asset_batch(
                 active_findings,
                 exclude_ids=set(),
                 max_other_findings=MAX_WEB_CONTEXT_DIGEST_FINDINGS,
+            )
+        )
+    elif is_binary_asset(asset.type):
+        active_findings = session.scalars(
+            scoped(Finding, org_id).where(
+                Finding.asset_id == asset.id,
+                Finding.status.in_(ACTIVE_STATUSES),
+            )
+        ).all()
+        binary_context = _binary_context_from_rows(
+            asset,
+            active_findings,
+            exclude_ids={finding.id for finding in findings},
+        )
+        context_digest = binary_context_digest(
+            _binary_context_from_rows(
+                asset,
+                active_findings,
+                exclude_ids=set(),
+                max_other_findings=MAX_BINARY_CONTEXT_DIGEST_FINDINGS,
             )
         )
     elif is_code:
@@ -373,6 +413,7 @@ def build_asset_batch(
             for ref, finding in zip(refs, findings, strict=True)
         ),
         web_context=web_context,
+        binary_context=binary_context,
         code_snippets=is_code and code_snippets,
     )
     return AssetTriage(
@@ -531,7 +572,7 @@ def _untriaged(
     code_snippets: bool = False,
 ) -> list[Finding]:
     # "This scan observed it" is its observation row, never `Finding.last_seen_scan_id`, which
-    # overlapping scans move (ADR 0027). Binary findings wait for #109.
+    # overlapping scans move (ADR 0027).
     query = (
         scoped(Finding, org_id)
         .join(
@@ -545,7 +586,6 @@ def _untriaged(
             FindingObservation.suppressed.is_(False),
             Finding.status.in_(ACTIVE_STATUSES),
             Finding.suppressed.is_(False),
-            Asset.type != AssetType.BINARY,
         )
         .add_columns(Asset.type)
     )
@@ -554,7 +594,9 @@ def _untriaged(
     if asset_id is not None:
         query = query.where(Finding.asset_id == asset_id)
     candidates = [(finding, asset_type) for finding, asset_type in session.execute(query).all()]
-    digests = url_context_digests(session, org_id, [finding.asset_id for finding, _ in candidates])
+    digests = asset_context_digests(
+        session, org_id, [finding.asset_id for finding, _ in candidates]
+    )
     code_digest = code_context_digest(code_snippets)
     findings = [
         finding
@@ -596,8 +638,9 @@ def finding_cache_key(
 ) -> str:
     """The cache key a judgment of `finding` by `model` with `prompt_version` answers.
 
-    Read from the finding's own columns (plus the optional URL website or repository code
-    context digest). Repository findings use `triage/v3`, everything else `triage/v2`.
+    Read from the finding's own columns (plus the optional URL website, binary, or repository
+    code context digest). Repository findings use `triage/v3`, binary findings use `triage/v4`,
+    everything else `triage/v2`.
     """
     return triage_cache_key(
         prompt_version, model, _cache_input(finding, context_digest=context_digest)
@@ -607,13 +650,14 @@ def finding_cache_key(
 def triage_is_stale(
     finding: Finding, stored: StoredTriage, *, context_digest: str | None = None
 ) -> bool:
-    """Whether `finding` (or its URL website context) changed since `stored` judged it.
+    """Whether `finding` (or its URL website / binary context) changed since `stored` judged it.
 
     The key is rebuilt with the judgment's own prompt version and model: a newer prompt or
     model schedules a new judgment but doesn't make this one wrong about the finding. Historical
     `triage/v1` judgments did not incorporate `web_context`, so `context_digest` is ignored for
-    `triage/v1`. A stale judgment is shown marked as outdated until a new run replaces it, since
-    that run may be skipped or fail. A `triage/v3` (repository) judgment is rebuilt with the
+    `triage/v1`. `triage/v2` (URL) and `triage/v4` (binary) compare against their respective
+    context digests. A stale judgment is shown marked as outdated until a new run replaces it,
+    since that run may be skipped or fail. A `triage/v3` (repository) judgment is rebuilt with the
     snippet setting it was made with: the org changing that setting schedules a new judgment
     but doesn't make this one wrong about the finding.
     """
@@ -769,6 +813,522 @@ def _web_context_from_rows(
         content_type=content_type,
         headers=headers,
         technologies=technologies,
+        other_findings=tuple(
+            RelatedFinding(
+                rule_id=f.rule_id,
+                title=f.title,
+                severity=f.severity,
+                location=f.location,
+            )
+            for f in other
+        ),
+    )
+
+
+def asset_context_digests(
+    session: Session, org_id: UUID, asset_ids: Sequence[UUID]
+) -> dict[UUID, str]:
+    """Return context digests for active URL and binary assets in ``asset_ids``.
+
+    Short-circuits in one query so domain, subdomain, IP, and repository lookups pay zero
+    extra sibling queries.
+    """
+    unique_ids = tuple(dict.fromkeys(asset_ids))
+    if not unique_ids:
+        return {}
+    context_assets = session.scalars(
+        scoped(Asset, org_id).where(
+            Asset.id.in_(unique_ids),
+            Asset.type.in_((AssetType.URL, AssetType.BINARY)),
+        )
+    ).all()
+    if not context_assets:
+        return {}
+    active = session.scalars(
+        scoped(Finding, org_id).where(
+            Finding.asset_id.in_([asset.id for asset in context_assets]),
+            Finding.status.in_(ACTIVE_STATUSES),
+        )
+    ).all()
+    by_asset: defaultdict[UUID, list[Finding]] = defaultdict(list)
+    for finding in active:
+        by_asset[finding.asset_id].append(finding)
+    digests: dict[UUID, str] = {}
+    for asset in context_assets:
+        if asset.type is AssetType.URL:
+            digests[asset.id] = web_context_digest(
+                _web_context_from_rows(
+                    asset,
+                    by_asset[asset.id],
+                    exclude_ids=set(),
+                    max_other_findings=MAX_WEB_CONTEXT_DIGEST_FINDINGS,
+                )
+            )
+        elif asset.type is AssetType.BINARY:
+            digests[asset.id] = binary_context_digest(
+                _binary_context_from_rows(
+                    asset,
+                    by_asset[asset.id],
+                    exclude_ids=set(),
+                    max_other_findings=MAX_BINARY_CONTEXT_DIGEST_FINDINGS,
+                )
+            )
+    return digests
+
+
+def binary_context_digests(
+    session: Session, org_id: UUID, asset_ids: Sequence[UUID]
+) -> dict[UUID, str]:
+    """Return normalized ``binary_context_digest`` per active binary asset in ``asset_ids``."""
+    unique_ids = tuple(dict.fromkeys(asset_ids))
+    if not unique_ids:
+        return {}
+    binary_assets = session.scalars(
+        scoped(Asset, org_id).where(Asset.id.in_(unique_ids), Asset.type == AssetType.BINARY)
+    ).all()
+    if not binary_assets:
+        return {}
+    active = session.scalars(
+        scoped(Finding, org_id).where(
+            Finding.asset_id.in_([asset.id for asset in binary_assets]),
+            Finding.status.in_(ACTIVE_STATUSES),
+        )
+    ).all()
+    by_asset: defaultdict[UUID, list[Finding]] = defaultdict(list)
+    for finding in active:
+        by_asset[finding.asset_id].append(finding)
+    return {
+        asset.id: binary_context_digest(
+            _binary_context_from_rows(
+                asset,
+                by_asset[asset.id],
+                exclude_ids=set(),
+                max_other_findings=MAX_BINARY_CONTEXT_DIGEST_FINDINGS,
+            )
+        )
+        for asset in binary_assets
+    }
+
+
+_BINARY_PLATFORM_BY_FORMAT = {
+    "elf": "linux",
+    "pe": "windows",
+    "macho": "macos",
+    "macho_fat": "macos",
+    "apk": "android",
+    "ipa": "ios",
+}
+_BINARY_FORMAT_HINT_MAP = {
+    "elf": "elf",
+    "pe": "pe",
+    "macho": "macho",
+    "macho_fat": "macho_fat",
+    "apk": "apk",
+    "ipa": "ipa",
+}
+_PRIORITY_ANDROID_PERMS = frozenset(
+    {
+        "android.permission.INTERNET",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.ACCESS_WIFI_STATE",
+        "android.permission.CHANGE_NETWORK_STATE",
+        "android.permission.CHANGE_WIFI_STATE",
+    }
+)
+_IOS_NET_FRAMEWORK_MARKERS = (
+    "alamofire",
+    "afnetworking",
+    "starscream",
+    "moya",
+    "grpc",
+    "cfnetwork",
+)
+
+
+def _str_list(raw: object) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    return [item.strip() for item in raw if isinstance(item, str) and item.strip()]
+
+
+def _opt_str(raw: object) -> str | None:
+    return raw.strip() if isinstance(raw, str) and raw.strip() else None
+
+
+def _opt_int(raw: object) -> int | None:
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) else None
+
+
+def _compact_hardening(raw: object) -> dict[str, object]:
+    if not isinstance(raw, Mapping):
+        return {}
+    out: dict[str, object] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str):
+            continue
+        if isinstance(value, bool | str) or (
+            isinstance(value, int) and not isinstance(value, bool)
+        ):
+            out[key] = value
+        elif isinstance(value, list):
+            items = [item for item in value if isinstance(item, str) and item.strip()][:5]
+            if items:
+                out[key] = items
+    return out
+
+
+def _extract_binary_slices_and_libs(
+    binary_map: Mapping[str, Any],
+) -> tuple[tuple[BinarySliceSummary, ...], tuple[str, ...]]:
+    raw_slices = binary_map.get("slices")
+    if not isinstance(raw_slices, list):
+        return (), ()
+    slices: list[BinarySliceSummary] = []
+    lib_set: set[str] = set()
+    for item in raw_slices:
+        if not isinstance(item, Mapping):
+            continue
+        if len(slices) < MAX_BINARY_SLICES:
+            bitness = _opt_int(item.get("bitness")) or 0
+            slices.append(
+                BinarySliceSummary(
+                    format=_opt_str(item.get("format")) or "",
+                    arch=_opt_str(item.get("arch")) or "",
+                    bitness=bitness,
+                    file_type=_opt_str(item.get("file_type")) or "",
+                    abi=_opt_str(item.get("abi")),
+                    path=_opt_str(item.get("path")),
+                    stripped=item.get("stripped") is True,
+                    signed=item.get("signed") is True,
+                    hardening=_compact_hardening(item.get("hardening")),
+                )
+            )
+        for lib in _str_list(item.get("libraries")):
+            lib_set.add(lib)
+    ordered_libs = sorted(
+        lib_set, key=lambda lib: (not is_binary_network_library(lib), lib.lower())
+    )
+    return tuple(slices), tuple(ordered_libs[:MAX_BINARY_LIBRARIES])
+
+
+def _extract_binary_components(details: Mapping[str, Any]) -> tuple[BinaryComponent, ...]:
+    raw_comps = details.get("components")
+    if not isinstance(raw_comps, list):
+        return ()
+    components: list[BinaryComponent] = []
+    for item in raw_comps:
+        if not isinstance(item, Mapping):
+            continue
+        name = _opt_str(item.get("name"))
+        if name is None:
+            continue
+        components.append(
+            BinaryComponent(
+                name=name,
+                version=_opt_str(item.get("version")),
+                source=_opt_str(item.get("source")) or "",
+                evidence=_opt_str(item.get("evidence")) or "",
+            )
+        )
+        if len(components) >= MAX_BINARY_COMPONENTS:
+            break
+    return tuple(components)
+
+
+def _android_signing_summary(raw_signing: object) -> dict[str, object]:
+    if not isinstance(raw_signing, Mapping):
+        return {}
+    summary: dict[str, object] = {}
+    if isinstance(raw_signing.get("signed"), bool):
+        summary["signed"] = raw_signing["signed"]
+    schemes = _str_list(raw_signing.get("schemes"))
+    if schemes:
+        summary["schemes"] = schemes
+    raw_certs = raw_signing.get("certificates")
+    if isinstance(raw_certs, list):
+        # Keep only booleans; never forward cert subject/issuer/email PII.
+        summary["has_debug_cert"] = any(
+            isinstance(cert, Mapping) and cert.get("is_debug") is True for cert in raw_certs
+        )
+        summary["self_signed"] = any(
+            isinstance(cert, Mapping) and cert.get("self_signed") is True for cert in raw_certs
+        )
+    return summary
+
+
+def _android_mobile_flags(android: Mapping[str, Any]) -> dict[str, object]:
+    flags: dict[str, object] = {}
+    for key in ("min_sdk", "target_sdk", "effective_target_sdk"):
+        val = _opt_int(android.get(key))
+        if val is not None:
+            flags[key] = val
+    for key in ("debuggable", "allow_backup", "uses_cleartext_traffic"):
+        raw_flag = android.get(key)
+        if isinstance(raw_flag, bool):
+            flags[key] = raw_flag
+    raw_exported = android.get("exported_components")
+    if isinstance(raw_exported, list):
+        flags["exported_unprotected_count"] = sum(
+            1
+            for comp in raw_exported
+            if isinstance(comp, Mapping)
+            and comp.get("protected") is False
+            and comp.get("is_launcher") is not True
+        )
+    raw_links = android.get("deep_links")
+    if isinstance(raw_links, list):
+        flags["deep_links_count"] = len(raw_links)
+    return flags
+
+
+def _android_sdk_labels(android_sdks: Mapping[str, Any]) -> tuple[str, ...]:
+    raw_sdks = android_sdks.get("sdks")
+    if not isinstance(raw_sdks, list):
+        return ()
+    sdk_entries: list[tuple[tuple[bool, bool, bool, str], str]] = []
+    seen_sdks: set[str] = set()
+    for sdk in raw_sdks:
+        if not isinstance(sdk, Mapping):
+            continue
+        name = _opt_str(sdk.get("name"))
+        if name is None:
+            continue
+        pkg = _opt_str(sdk.get("package"))
+        label = f"{name} ({pkg})" if pkg else name
+        if label in seen_sdks:
+            continue
+        seen_sdks.add(label)
+        is_google = is_google_client_sdk(name) or (pkg is not None and is_google_client_sdk(pkg))
+        sdk_entries.append(
+            (
+                (
+                    not is_google,
+                    sdk.get("vulnerable") is not True,
+                    sdk.get("is_tracker") is not True,
+                    label.lower(),
+                ),
+                label,
+            )
+        )
+    sdk_entries.sort(key=lambda pair: pair[0])
+    return tuple(label for _, label in sdk_entries[:MAX_BINARY_SDKS])
+
+
+def _extract_android_context(
+    android: Mapping[str, Any], android_sdks: Mapping[str, Any]
+) -> tuple[
+    str | None,
+    str | None,
+    tuple[str, ...],
+    tuple[str, ...],
+    tuple[str, ...],
+    dict[str, object],
+    dict[str, object],
+]:
+    package_id = _opt_str(android.get("package"))
+    version = _opt_str(android.get("version_name")) or _opt_str(android.get("version_code"))
+    all_perms = list(dict.fromkeys(_str_list(android.get("permissions"))))
+    dangerous = list(dict.fromkeys(_str_list(android.get("dangerous_permissions"))))
+    dangerous_set = set(dangerous)
+    ordered_perms = sorted(
+        all_perms,
+        key=lambda perm: (
+            perm not in _PRIORITY_ANDROID_PERMS,
+            perm not in dangerous_set,
+            perm.lower(),
+        ),
+    )
+    return (
+        package_id,
+        version,
+        tuple(ordered_perms[:MAX_BINARY_PERMISSIONS]),
+        tuple(dangerous[:MAX_BINARY_PERMISSIONS]),
+        _android_sdk_labels(android_sdks),
+        _android_signing_summary(android.get("signing")),
+        _android_mobile_flags(android),
+    )
+
+
+def _ios_signing_summary(ios: Mapping[str, Any]) -> dict[str, object]:
+    summary: dict[str, object] = {}
+    raw_mp = ios.get("mobileprovision")
+    if isinstance(raw_mp, Mapping):
+        profile_type = _opt_str(raw_mp.get("profile_type"))
+        if profile_type is not None:
+            summary["profile_type"] = profile_type
+        if isinstance(raw_mp.get("provisions_all_devices"), bool):
+            summary["provisions_all_devices"] = raw_mp["provisions_all_devices"]
+    raw_ent = ios.get("entitlements")
+    if isinstance(raw_ent, Mapping):
+        aps_env = _opt_str(raw_ent.get("aps_environment"))
+        if aps_env is not None:
+            summary["aps_environment"] = aps_env
+    return summary
+
+
+def _ios_mobile_flags(ios: Mapping[str, Any]) -> dict[str, object]:
+    flags: dict[str, object] = {}
+    min_os = _opt_str(ios.get("min_os_version"))
+    if min_os is not None:
+        flags["min_os_version"] = min_os
+    raw_ent = ios.get("entitlements")
+    if isinstance(raw_ent, Mapping) and isinstance(raw_ent.get("get_task_allow"), bool):
+        flags["get_task_allow"] = raw_ent["get_task_allow"]
+    raw_ats = ios.get("ats")
+    if isinstance(raw_ats, Mapping):
+        if isinstance(raw_ats.get("allows_arbitrary_loads"), bool):
+            flags["ats_allows_arbitrary_loads"] = raw_ats["allows_arbitrary_loads"]
+        raw_exc = raw_ats.get("exception_domains")
+        if isinstance(raw_exc, list):
+            flags["ats_exception_domains_count"] = len(raw_exc)
+    raw_enc = ios.get("encryption")
+    if isinstance(raw_enc, Mapping) and isinstance(raw_enc.get("any_encrypted"), bool):
+        flags["any_encrypted"] = raw_enc["any_encrypted"]
+    if isinstance(ios.get("file_sharing_enabled"), bool):
+        flags["file_sharing_enabled"] = ios["file_sharing_enabled"]
+    for src_key, dst_key in (
+        ("custom_url_schemes", "custom_url_schemes_count"),
+        ("associated_domains", "associated_domains_count"),
+    ):
+        raw_list = ios.get(src_key)
+        if isinstance(raw_list, list):
+            flags[dst_key] = len(raw_list)
+    return flags
+
+
+def _ios_framework_names(ios: Mapping[str, Any]) -> tuple[str, ...]:
+    raw_fws = ios.get("frameworks")
+    if not isinstance(raw_fws, list):
+        return ()
+    fw_entries: list[tuple[tuple[bool, bool, str], str]] = []
+    seen_fw: set[str] = set()
+    for fw in raw_fws:
+        if not isinstance(fw, Mapping):
+            continue
+        name = _opt_str(fw.get("name"))
+        if name is None or name in seen_fw:
+            continue
+        seen_fw.add(name)
+        lowered = name.lower()
+        fw_entries.append(
+            (
+                (
+                    not is_google_client_sdk(lowered),
+                    not any(marker in lowered for marker in _IOS_NET_FRAMEWORK_MARKERS),
+                    lowered,
+                ),
+                name,
+            )
+        )
+    fw_entries.sort(key=lambda pair: pair[0])
+    return tuple(name for _, name in fw_entries[:MAX_BINARY_SDKS])
+
+
+def _extract_ios_context(
+    ios: Mapping[str, Any],
+) -> tuple[str | None, str | None, tuple[str, ...], dict[str, object], dict[str, object]]:
+    package_id = _opt_str(ios.get("bundle_id"))
+    version = _opt_str(ios.get("short_version")) or _opt_str(ios.get("version"))
+    return (
+        package_id,
+        version,
+        _ios_framework_names(ios),
+        _ios_signing_summary(ios),
+        _ios_mobile_flags(ios),
+    )
+
+
+def _binary_context_from_rows(
+    asset: Asset,
+    active_findings: Sequence[Finding],
+    *,
+    exclude_ids: set[UUID],
+    max_other_findings: int = MAX_OTHER_FINDINGS,
+) -> BinaryContext:
+    details = asset.details if isinstance(asset.details, Mapping) else {}
+    raw_binary = details.get("binary")
+    binary_map = raw_binary if isinstance(raw_binary, Mapping) else {}
+    raw_upload = details.get("upload")
+    upload_map = raw_upload if isinstance(raw_upload, Mapping) else {}
+    raw_android = details.get("android")
+    android_map = raw_android if isinstance(raw_android, Mapping) else None
+    raw_android_sdks = details.get("android_sdks")
+    android_sdks_map = raw_android_sdks if isinstance(raw_android_sdks, Mapping) else {}
+    raw_ios = details.get("ios")
+    ios_map = raw_ios if isinstance(raw_ios, Mapping) else None
+
+    fmt = _opt_str(binary_map.get("format"))
+    if fmt is not None:
+        fmt = fmt.lower()
+    elif android_map is not None:
+        fmt = "apk"
+    elif ios_map is not None:
+        fmt = "ipa"
+    else:
+        hint = _opt_str(upload_map.get("format_hint"))
+        fmt = _BINARY_FORMAT_HINT_MAP.get(hint.lower(), "unknown") if hint else "unknown"
+    platform = _BINARY_PLATFORM_BY_FORMAT.get(fmt, "unknown")
+    filename = _opt_str(upload_map.get("filename")) or ""
+
+    slices, libraries = _extract_binary_slices_and_libs(binary_map)
+    components = _extract_binary_components(details)
+
+    package_id: str | None = None
+    version: str | None = None
+    permissions: tuple[str, ...] = ()
+    dangerous_permissions: tuple[str, ...] = ()
+    sdks: tuple[str, ...] = ()
+    signing_summary: dict[str, object] = {}
+    mobile_flags: dict[str, object] = {}
+
+    if android_map is not None:
+        (
+            package_id,
+            version,
+            permissions,
+            dangerous_permissions,
+            sdks,
+            signing_summary,
+            mobile_flags,
+        ) = _extract_android_context(android_map, android_sdks_map)
+    elif ios_map is not None:
+        package_id, version, sdks, signing_summary, mobile_flags = _extract_ios_context(ios_map)
+
+    other = sorted(
+        (finding for finding in active_findings if finding.id not in exclude_ids),
+        key=lambda f: (-SEVERITY_RANK[f.severity], f.rule_id, f.location, f.title, f.id),
+    )[:max_other_findings]
+    # Derive hints from ALL active findings so app_hints stay stable across batches and digests.
+    all_rule_ids = tuple(sorted({finding.rule_id for finding in active_findings}))
+    app_hints, build_hints = extract_binary_hints(
+        fmt=fmt,
+        slices=slices,
+        libraries=libraries,
+        components=components,
+        permissions=permissions,
+        dangerous_permissions=dangerous_permissions,
+        sdks=sdks,
+        signing_summary=signing_summary,
+        mobile_flags=mobile_flags,
+        filename=filename,
+        rule_ids=all_rule_ids,
+    )
+    return BinaryContext(
+        format=fmt,
+        platform=platform,
+        filename=filename,
+        package_id=package_id,
+        version=version,
+        app_hints=app_hints,
+        build_hints=build_hints,
+        slices=slices,
+        libraries=libraries,
+        components=components,
+        permissions=permissions,
+        dangerous_permissions=dangerous_permissions,
+        sdks=sdks,
+        signing_summary=signing_summary,
+        mobile_flags=mobile_flags,
         other_findings=tuple(
             RelatedFinding(
                 rule_id=f.rule_id,

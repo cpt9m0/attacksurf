@@ -18,12 +18,16 @@ from attacksurf.ai.schemas import (
 )
 from attacksurf.ai.triage import (
     AnyTriageReply,
+    BinaryComponent,
+    BinaryContext,
+    BinarySliceSummary,
     RelatedFinding,
     TriageBatch,
     TriageEvidence,
     TriageFinding,
     WebContext,
     WebTechnology,
+    extract_binary_hints,
     extract_host_hints,
     match_results,
 )
@@ -142,13 +146,103 @@ def _web_context(item: Mapping[str, Any] | None) -> WebContext | None:
     )
 
 
+def _binary_context(
+    item: Mapping[str, Any] | None, *, finding_rule_ids: tuple[str, ...] = ()
+) -> BinaryContext | None:
+    if item is None:
+        return None
+    fmt = str(item.get("format", "unknown"))
+    platform = str(item.get("platform", "unknown"))
+    filename = str(item.get("filename", ""))
+    package_id = str(item["package_id"]) if item.get("package_id") is not None else None
+    version = str(item["version"]) if item.get("version") is not None else None
+    slices = tuple(
+        BinarySliceSummary(
+            format=str(sl.get("format", fmt)),
+            arch=str(sl.get("arch", "")),
+            bitness=int(sl.get("bitness", 0)),
+            file_type=str(sl.get("file_type", "")),
+            abi=str(sl["abi"]) if sl.get("abi") is not None else None,
+            path=str(sl["path"]) if sl.get("path") is not None else None,
+            stripped=bool(sl.get("stripped", False)),
+            signed=bool(sl.get("signed", False)),
+            hardening=dict(sl.get("hardening", {})),
+        )
+        for sl in item.get("slices", ())
+    )
+    libraries = tuple(str(lib) for lib in item.get("libraries", ()))
+    components = tuple(
+        BinaryComponent(
+            name=str(comp["name"]),
+            version=str(comp["version"]) if comp.get("version") is not None else None,
+            source=str(comp.get("source", "")),
+            evidence=str(comp.get("evidence", "")),
+        )
+        for comp in item.get("components", ())
+    )
+    permissions = tuple(str(perm) for perm in item.get("permissions", ()))
+    dangerous_permissions = tuple(str(perm) for perm in item.get("dangerous_permissions", ()))
+    sdks = tuple(str(sdk) for sdk in item.get("sdks", ()))
+    signing_summary = dict(item.get("signing_summary", {}))
+    mobile_flags = dict(item.get("mobile_flags", {}))
+    other_findings = tuple(
+        RelatedFinding(
+            rule_id=str(other["rule_id"]),
+            title=str(other["title"]),
+            severity=Severity(other["severity"]),
+            location=str(other.get("location", "")),
+        )
+        for other in item.get("other_findings", ())
+    )
+    derived_app, derived_build = extract_binary_hints(
+        fmt=fmt,
+        slices=slices,
+        libraries=libraries,
+        components=components,
+        permissions=permissions,
+        dangerous_permissions=dangerous_permissions,
+        sdks=sdks,
+        signing_summary=signing_summary,
+        mobile_flags=mobile_flags,
+        filename=filename,
+        rule_ids=tuple(sorted({*finding_rule_ids, *(other.rule_id for other in other_findings)})),
+    )
+    app_hints = tuple(str(h) for h in item["app_hints"]) if "app_hints" in item else derived_app
+    build_hints = (
+        tuple(str(h) for h in item["build_hints"]) if "build_hints" in item else derived_build
+    )
+    return BinaryContext(
+        format=fmt,
+        platform=platform,
+        filename=filename,
+        package_id=package_id,
+        version=version,
+        app_hints=app_hints,
+        build_hints=build_hints,
+        slices=slices,
+        libraries=libraries,
+        components=components,
+        permissions=permissions,
+        dangerous_permissions=dangerous_permissions,
+        sdks=sdks,
+        signing_summary=signing_summary,
+        mobile_flags=mobile_flags,
+        other_findings=other_findings,
+    )
+
+
 def _case(path: Path) -> EvalCase:
     data = json.loads(path.read_text(encoding="utf-8"))
+    findings = tuple(_finding(item) for item in data["findings"])
     batch = TriageBatch(
         asset_value=data["asset"]["value"],
         asset_type=AssetType(data["asset"]["type"]),
-        findings=tuple(_finding(item) for item in data["findings"]),
+        findings=findings,
         web_context=_web_context(data.get("web_context")),
+        binary_context=_binary_context(
+            data.get("binary_context"),
+            finding_rule_ids=tuple(f.rule_id for f in findings),
+        ),
         code_snippets=bool(data.get("code_snippets", False)),
     )
     return EvalCase(

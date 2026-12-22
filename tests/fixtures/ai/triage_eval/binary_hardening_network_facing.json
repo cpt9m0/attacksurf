@@ -1,0 +1,95 @@
+{
+  "why": "Issue #109: missing exploit mitigations (no_nx, no_pie) on a network-facing ELF service warrant elevated severity and priority.",
+  "asset": {
+    "value": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "type": "binary"
+  },
+  "binary_context": {
+    "format": "elf",
+    "platform": "linux",
+    "filename": "api-gateway",
+    "slices": [
+      {
+        "format": "elf",
+        "arch": "x86_64",
+        "bitness": 64,
+        "file_type": "executable",
+        "stripped": true,
+        "signed": false,
+        "hardening": {
+          "pie": false,
+          "nx": false,
+          "relro": "partial",
+          "stack_canary": true,
+          "fortify": true
+        }
+      }
+    ],
+    "libraries": [
+      "libssl.so.3",
+      "libcrypto.so.3",
+      "libcurl.so.4",
+      "libnghttp2.so.14",
+      "libc.so.6"
+    ],
+    "other_findings": []
+  },
+  "findings": [
+    {
+      "ref": "F1",
+      "rule_id": "binary.hardening.no_nx",
+      "title": "Binary lacks Non-Executable Stack / DEP (NX) protection",
+      "description": "The binary permits memory pages such as the stack or heap to be both writable and executable (missing GNU_STACK NX on ELF or IMAGE_DLLCHARACTERISTICS_NX_COMPAT on PE), making code-injection exploits easier.",
+      "severity": "low",
+      "confidence": "high",
+      "location": "",
+      "evidence": [
+        {
+          "kind": "raw",
+          "data": {
+            "slice_index": 0,
+            "format": "elf",
+            "arch": "x86_64",
+            "bitness": 64,
+            "file_type": "executable",
+            "nx": false
+          }
+        }
+      ]
+    },
+    {
+      "ref": "F2",
+      "rule_id": "binary.hardening.no_pie",
+      "title": "Binary is not compiled as Position-Independent Executable (PIE)",
+      "description": "The executable lacks Position-Independent Executable (PIE) flags, forcing the OS to load its code segment at a fixed virtual address and weakening Address Space Layout Randomization (ASLR).",
+      "severity": "low",
+      "confidence": "high",
+      "location": "",
+      "evidence": [
+        {
+          "kind": "raw",
+          "data": {
+            "slice_index": 0,
+            "format": "elf",
+            "arch": "x86_64",
+            "bitness": 64,
+            "file_type": "executable",
+            "pie": false
+          }
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "F1": {
+      "priority": ["P1", "P2"],
+      "false_positive": ["low"],
+      "severity_at_least": "medium"
+    },
+    "F2": {
+      "priority": ["P2", "P3"],
+      "false_positive": ["low"],
+      "severity_at_least": "medium"
+    }
+  }
+}

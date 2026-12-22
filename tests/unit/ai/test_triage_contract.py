@@ -22,7 +22,10 @@ from attacksurf.ai.schemas import (
     TriageReply,
 )
 from attacksurf.ai.triage import (
+    TRIAGE_BINARY_PROMPT_VERSION,
     TRIAGE_PURPOSE,
+    BinaryContext,
+    BinarySliceSummary,
     RelatedFinding,
     TriageBatch,
     TriageCacheInput,
@@ -30,7 +33,9 @@ from attacksurf.ai.triage import (
     TriageFinding,
     WebContext,
     WebTechnology,
+    binary_context_digest,
     code_context_digest,
+    prompt_version_for,
     triage_cache_key,
     web_context_digest,
 )
@@ -560,3 +565,81 @@ def test_only_repo_batches_accept_code_snippets_and_digest_tracks_the_flag() -> 
         )
 
     assert code_context_digest(True) != code_context_digest(False)
+
+
+# --- Binary triage contract (`triage/v4`, #109) ---------------------------------------------
+
+
+def test_only_binary_batches_accept_binary_context_and_use_v4() -> None:
+    ctx = BinaryContext(format="elf", platform="linux", filename="svc")
+    with pytest.raises(ValueError, match="only binary batches"):
+        TriageBatch(
+            asset_value="cdn.example.com",
+            asset_type=AssetType.SUBDOMAIN,
+            findings=(_finding(),),
+            binary_context=ctx,
+        )
+
+    assert prompt_version_for(AssetType.BINARY) == TRIAGE_BINARY_PROMPT_VERSION == "triage/v4"
+
+
+def test_binary_context_digest_is_stable_and_tracks_context_changes() -> None:
+    base = BinaryContext(
+        format="apk",
+        platform="android",
+        filename="app-release.apk",
+        package_id="com.acme.app",
+        version="1.0",
+        app_hints=("mobile_app", "network_facing"),
+        build_hints=("release_signed",),
+        slices=(
+            BinarySliceSummary(format="elf", arch="arm64", bitness=64, file_type="shared_library"),
+        ),
+        libraries=("libssl.so.3",),
+        permissions=("android.permission.INTERNET",),
+        signing_summary={"signed": True, "has_debug_cert": False},
+        mobile_flags={"debuggable": True},
+        other_findings=(
+            RelatedFinding("binary.android.allow_backup", "Allow backup", Severity.LOW),
+        ),
+    )
+    same = BinaryContext(
+        format="apk",
+        platform="android",
+        filename="app-release.apk",
+        package_id="com.acme.app",
+        version="1.0",
+        app_hints=("mobile_app", "network_facing"),
+        build_hints=("release_signed",),
+        slices=(
+            BinarySliceSummary(format="elf", arch="arm64", bitness=64, file_type="shared_library"),
+        ),
+        libraries=("libssl.so.3",),
+        permissions=("android.permission.INTERNET",),
+        signing_summary={"has_debug_cert": False, "signed": True},
+        mobile_flags={"debuggable": True},
+        other_findings=(
+            RelatedFinding("binary.android.allow_backup", "Allow backup", Severity.LOW),
+        ),
+    )
+    with_debug_cert = replace(base, signing_summary={"signed": True, "has_debug_cert": True})
+    with_extra_lib = replace(base, libraries=("libssl.so.3", "libcurl.so.4"))
+    with_extra_perm = replace(
+        base, permissions=("android.permission.INTERNET", "android.permission.CAMERA")
+    )
+    with_extra_finding = replace(
+        base,
+        other_findings=(
+            *base.other_findings,
+            RelatedFinding("binary.android.cleartext_traffic", "Cleartext", Severity.MEDIUM),
+        ),
+    )
+    with_debug_flag_off = replace(base, mobile_flags={"debuggable": False})
+
+    digest = binary_context_digest(base)
+    assert digest == binary_context_digest(same)
+    assert digest != binary_context_digest(with_debug_cert)
+    assert digest != binary_context_digest(with_extra_lib)
+    assert digest != binary_context_digest(with_extra_perm)
+    assert digest != binary_context_digest(with_extra_finding)
+    assert digest != binary_context_digest(with_debug_flag_off)

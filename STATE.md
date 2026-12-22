@@ -2,35 +2,42 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-21 · **Branch:** `107-ios-ipa-analysis` · **Issue:** #107 (Analyze iOS IPA bundles)
+**Updated:** 2026-12-22 · **Branch:** `109-binary-ai-triage` · **Issue:** #109 (Extend AI triage to binary findings)
 
 ## Status
 
-Done: #107 (static iOS IPA bundle analysis) is open as PR #261 on `107-ios-ipa-analysis` with
-review findings addressed (CoreEntitlements `0xB0` DER tag, strict XML/plist/ZIP/OID error and
-resource bounds, iOS 10+ ATS override handling, non-printable framework name filtering, and fat
-slice location disambiguation). #259 / PR #260, #106 / PR #256, and #257 / PR #258 are merged.
+Done: `#109` (AI triage for native binary and mobile findings using prompt `triage/v4` and
+`BinaryContext`) is committed and opened as a draft PR on branch `109-binary-ai-triage` (branched
+from `main`). Live `make eval` still needs to run with `LLM_API_KEY` and `LLM_MODEL` configured in
+`.env` before marking the PR ready and merging. `#107` / PR #261 is merged on `main`; `#108` /
+PR #262 is on its own branch `108-binaries-ui`.
 
 ## Last task
 
-- Added the `binary-ios` sandbox analyzer reusing `binary-native` (`image_key="binary-native"`) with
-  shared bounded helpers (`ipa_common.py`) and `analyze_ios.py` parsing `Payload/*.app/Info.plist`,
-  LIEF Mach-O `LC_CODE_SIGNATURE` entitlements (XML/bplist + DER fallback) and FairPlay `cryptid`,
-  and pure-stdlib DER/BER CMS `embedded.mobileprovision`.
-- Added 5 `binary.ios.*` rules (`ats_disabled`, `ats_exceptions`, `get_task_allow`,
-  `encrypted_binary`, `url_schemes`), `binary.ios` scanner plugin, Associated Domains
-  `StaticReference` linking (`#96`), and extended `binary.native` to analyze IPA main binaries and
-  bundled frameworks/dylibs (skipping macOS-only `no_hardened_runtime` and duplicate
-  `get_task_allow`; adding `framework_plist` version components for CVE matching).
-- Wired `binary.ios` into `BINARY_STATIC_PROFILE`, `MOBILE_BINARY_SCANNERS`, `app.py`, and
-  `workers/app.py`; added synthetic unsigned IPA fixtures (`tests/fixtures/binary_ios/`),
-  unit/integration/sandbox tests, ADR 0046, docs/changelog updates, and refreshed the multi-arch
-  `binary-native` digest in `sandbox-images.lock`.
+- Added versioned prompt `src/attacksurf/ai/prompts/triage/v4.md` (pinned in `test_prompts.py`) with
+  guidance for network-facing vs. local exploit mitigations, `debuggable` / `get-task-allow` in
+  release vs. debug builds, intentionally public Firebase/Google Maps client keys vs. privileged
+  secrets, and static-version CVE backport/SONAME caveats.
+- Extended `src/attacksurf/ai/triage.py` with `BinarySliceSummary`, `BinaryComponent`,
+  `BinaryContext`, `TriageBatch.binary_context`, `PreparedTriage.redactions`, `is_binary_asset()`,
+  `prompt_version_for()`, `extract_binary_hints()` (decomposed helpers), `binary_context_digest()`,
+  and `_prepare_binary_triage()` / `_BinarySanitizer` (drops raw/hash keys, strips `bytes` and
+  NUL-byte strings, masks `secret:<hex>` locations, preserves `sha256:<64-hex>` asset values, runs
+  `redact_text()` on all remaining strings, wraps in `scan_data_block()`).
+- Enabled binary triage in `src/attacksurf/services/triage.py` (removed
+  `Asset.type != AssetType.BINARY`, added `asset_context_digests()`, `binary_context_digests()`,
+  `_binary_context_from_rows()` with batch-invariant hints, `usage.redaction_count` accounting
+  without `ai.code_snippets_sent` audit rows) and switched `services/triage_views.py` and
+  `services/finding_views.py` to `asset_context_digests()`.
+- Extended `tests/eval/triage_cases.py`, added six binary eval fixtures under
+  `tests/fixtures/ai/triage_eval/binary_*.json`, added unit/integration/end-to-end leak tests, and
+  updated `docs/architecture.md`, `docs/security.md`, and `CHANGELOG.md`.
 
 ## Next step
 
-Wait for CI / final review on PR #261 and merge, then start `#108` (Binaries UI: binary list,
-detail, hardening matrix, and Android/iOS panel).
+Run `make eval` with a live LLM key configured in `.env`, record the model and per-case results on
+the PR, verify CI and review, mark ready and merge, then start `#110` (AI risk summary + version
+diff) once `#108` and `#109` are merged.
 
 ## Open threads
 

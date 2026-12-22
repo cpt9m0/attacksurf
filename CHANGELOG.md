@@ -13,6 +13,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   the scheduler the container was OOM-killed in a loop (`#257`).
 
 ### Added
+- AI triage for binary and mobile findings (`#109`, ADR 0036, ADR 0037): added prompt `triage/v4`
+  with binary context guidance (network-facing vs. local exploit mitigations, `debuggable` /
+  `get-task-allow` in release vs. debug builds, intentionally public Firebase/Google Maps client
+  keys vs. privileged secrets, and static-version CVE backport/SONAME caveats), `BinaryContext`
+  and deterministic `extract_binary_hints()` / `binary_context_digest()` in `ai/triage.py`,
+  mandatory raw-byte/secret-hash stripping and `ai/redaction.py` sanitization, `asset_context_digests`
+  staleness tracking across `services/triage.py`, `services/triage_views.py`, and
+  `services/finding_views.py`, `redaction_count` usage accounting, six binary eval fixtures
+  (`tests/fixtures/ai/triage_eval/binary_*.json`), and end-to-end leak tests. Binary summaries
+  remain skipped until `#110`.
 - Static iOS IPA analysis (`#107`, ADR 0046): added the `binary-ios` analyzer (reusing the
   `binary-native` image via `image_key="binary-native"`) parsing `Payload/*.app/Info.plist`
   (XML and `bplist00`), Mach-O `LC_CODE_SIGNATURE` entitlements (XML/bplist and DER fallback) and
