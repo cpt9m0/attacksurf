@@ -136,11 +136,16 @@ def upload_binary(
 
     check_quota(session, policy, org_id, size_bytes)  # before the asset: a refusal leaves none
     asset = record_asset(session, org_id, AssetType.BINARY, value, source=AssetSource.USER)
+    existing_upload = asset.details.get("upload") if isinstance(asset.details, Mapping) else None
     upload: dict[str, Any] = {"filename": display_name(filename), "format_hint": hint}
     audit_details: dict[str, Any] = {"format_hint": hint}
     if previous_asset_id is not None:
         upload["previous_asset_id"] = str(previous_asset_id)
         audit_details["previous_asset_id"] = str(previous_asset_id)
+    elif isinstance(existing_upload, Mapping):
+        existing_prev = existing_upload.get("previous_asset_id")
+        if isinstance(existing_prev, str) and existing_prev.strip():
+            upload["previous_asset_id"] = existing_prev
     if previous_tags and not asset.tags:
         asset.tags = previous_tags
     asset.details = {

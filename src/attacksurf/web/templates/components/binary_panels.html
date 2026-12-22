@@ -1,6 +1,6 @@
 {#- Binary detail UI panels (#108). Every scan-derived value is untrusted and autoescaped;
     never use `|safe`. Out-of-scope references render as plain text, never clickable links. -#}
-{%- from "components/badges.html" import check_pill, severity_badge, status_pill -%}
+{%- from "components/badges.html" import severity_badge, status_pill -%}
 {%- from "components/icon.html" import icon -%}
 {%- from "components/table.html" import data_table -%}
 {%- from "components/time.html" import relative_time -%}
@@ -87,7 +87,9 @@
 <section class="card" aria-labelledby="binary-signing-title">
   <div class="card-header">
     <h2 class="card-title" id="binary-signing-title">Signing &amp; provisioning</h2>
-    {%- if signing.signed is sameas true and not signing.has_debug_cert %}
+    {%- if signing.signed is sameas true and not signing.has_debug_cert and signing.schemes == ("v1",) %}
+    <span class="pill pill-warn">{{ icon("circle-alert") }}{{ signing.status_label }}</span>
+    {%- elif signing.signed is sameas true and not signing.has_debug_cert %}
     <span class="pill pill-good">{{ icon("shield-check") }}{{ signing.status_label }}</span>
     {%- elif signing.has_debug_cert or signing.signed is sameas false %}
     <span class="pill pill-bad">{{ icon("triangle-alert") }}{{ signing.status_label }}</span>
@@ -327,12 +329,14 @@
       </div>
       <div>
         <dt>Debuggable</dt>
-        <dd>{{ check_pill(not android.debuggable) }}</dd>
+        <dd>{% if android.debuggable %}<span class="pill pill-bad">{{ icon("triangle-alert") }}Enabled</span>{% else %}<span class="pill pill-good">{{ icon("shield-check") }}Disabled</span>{% endif %}</dd>
       </div>
       <div>
         <dt>allowBackup</dt>
         <dd>
-          {%- if android.allow_backup is sameas false %}
+          {%- if android.details_truncated and android.allow_backup is none %}
+          <span class="pill pill-neutral">{{ icon("info") }}Details truncated</span>
+          {%- elif android.allow_backup is sameas false %}
           <span class="pill pill-good">{{ icon("shield-check") }}Disabled</span>
           {%- elif android.allow_backup is sameas true %}
           <span class="pill pill-warn">{{ icon("circle-alert") }}Allowed</span>
@@ -346,18 +350,14 @@
       <div>
         <dt>Cleartext traffic</dt>
         <dd>
-          {%- if android.nsc and android.nsc.parsed and android.nsc.base_cleartext_permitted is sameas false %}
-          <span class="pill pill-good">{{ icon("shield-check") }}Blocked (NSC)</span>
-          {%- elif android.nsc and android.nsc.parsed and android.nsc.base_cleartext_permitted is sameas true %}
-          <span class="pill pill-bad">{{ icon("triangle-alert") }}Permitted (NSC)</span>
-          {%- elif android.uses_cleartext_traffic is sameas false %}
-          <span class="pill pill-good">{{ icon("shield-check") }}Blocked</span>
-          {%- elif android.uses_cleartext_traffic is sameas true %}
-          <span class="pill pill-bad">{{ icon("triangle-alert") }}Permitted</span>
-          {%- elif android.effective_target_sdk is not none and android.effective_target_sdk < 28 %}
-          <span class="pill pill-warn">{{ icon("circle-alert") }}Permitted (API &lt; 28)</span>
+          {%- if android.cleartext_state == "blocked" %}
+          <span class="pill pill-good">{{ icon("shield-check") }}{{ android.cleartext_label }}</span>
+          {%- elif android.cleartext_state == "permitted" %}
+          <span class="pill pill-bad">{{ icon("triangle-alert") }}{{ android.cleartext_label }}</span>
+          {%- elif android.cleartext_state == "warn" %}
+          <span class="pill pill-warn">{{ icon("circle-alert") }}{{ android.cleartext_label }}</span>
           {%- else %}
-          <span class="pill pill-good">{{ icon("shield-check") }}Blocked (default)</span>
+          <span class="pill pill-neutral">{{ icon("info") }}{{ android.cleartext_label }}</span>
           {%- endif %}
         </dd>
       </div>
@@ -371,7 +371,7 @@
       </div>
       <div>
         <dt>Base user CAs trusted</dt>
-        <dd>{{ check_pill(not android.nsc.base_trusts_user_cas) }}</dd>
+        <dd>{% if android.nsc.base_trusts_user_cas %}<span class="pill pill-bad">{{ icon("triangle-alert") }}Trusted</span>{% else %}<span class="pill pill-good">{{ icon("shield-check") }}Not trusted</span>{% endif %}</dd>
       </div>
       <div>
         <dt>Debug-override user CAs</dt>
@@ -386,7 +386,9 @@
     {%- endif %}
     {%- endif %}
     <h3>Permissions</h3>
-    {%- if android.dangerous_permissions %}
+    {%- if not android.dangerous_permissions and not android.normal_permissions and android.details_truncated %}
+    <p class="muted">Permissions were omitted because manifest details exceeded the observation size limit.</p>
+    {%- elif android.dangerous_permissions %}
     <p class="muted">Dangerous runtime permissions ({{ android.dangerous_permissions | length }}):</p>
     <ul class="perm-list" aria-label="Dangerous Android permissions">
       {%- for perm in android.dangerous_permissions %}
@@ -507,11 +509,11 @@
       </div>
       <div class="header-tile">
         <span class="header-tile-label">Arbitrary web content</span>
-        {{ check_pill(not ios.ats.allows_arbitrary_loads_in_web_content) }}
+        {% if ios.ats.allows_arbitrary_loads_in_web_content %}<span class="pill pill-bad">{{ icon("triangle-alert") }}Allowed</span>{% else %}<span class="pill pill-good">{{ icon("shield-check") }}Blocked</span>{% endif %}
       </div>
       <div class="header-tile">
         <span class="header-tile-label">Arbitrary media</span>
-        {{ check_pill(not ios.ats.allows_arbitrary_loads_for_media) }}
+        {% if ios.ats.allows_arbitrary_loads_for_media %}<span class="pill pill-bad">{{ icon("triangle-alert") }}Allowed</span>{% else %}<span class="pill pill-good">{{ icon("shield-check") }}Blocked</span>{% endif %}
       </div>
       <div class="header-tile">
         <span class="header-tile-label">Local networking</span>

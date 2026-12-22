@@ -27,8 +27,8 @@ rescan, and JSON API v1) is committed and open as a PR on branch `108-binaries-u
 
 ## Next step
 
-Review, commit, and open a PR for `108-binaries-ui`, then start `#109` (AI triage for binary &
-mobile findings) and `#110` (AI risk summary + version diff).
+Verify CI and Codex review on PR #262 and merge once clean, then start `#109` (AI triage for
+binary & mobile findings) and `#110` (AI risk summary + version diff).
 
 ## Open threads
 

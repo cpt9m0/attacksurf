@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from attacksurf.domain.artifacts import ArtifactKind
 from attacksurf.domain.assets import AssetNotFound, AssetSource, AssetType, RelationKind
-from attacksurf.domain.findings import EvidenceKind, Severity
+from attacksurf.domain.findings import EvidenceKind, FindingStatus, Severity
 from attacksurf.domain.scans import ScanStatus, ScanTrigger
 from attacksurf.infra.db.models import Artifact, Asset, Org, Scan
 from attacksurf.services.assets import record_asset, record_relation
@@ -253,3 +253,202 @@ def test_list_and_detail_for_apk_with_sdks_endpoints_and_versions(db_session: Se
     assert binary_exists(db_session, other.id, v2.id) is False
     with pytest.raises(AssetNotFound):
         get_binary(db_session, other.id, v2.id)
+
+
+def test_component_links_ignore_display_cap_closed_findings_and_version_mismatch(
+    db_session: Session,
+) -> None:
+    org = _org(db_session, "cap-org")
+    asset = _binary(
+        db_session,
+        org,
+        "3",
+        details={
+            "binary": {"format": "apk", "slices": []},
+            "components": [
+                {
+                    "name": "OpenSSL",
+                    "version": "1.1.1k",
+                    "source": "embedded_string",
+                    "evidence": "OpenSSL 1.1.1k",
+                },
+                {
+                    "name": "OpenSSL",
+                    "version": "3.0.14",
+                    "source": "soname",
+                    "evidence": "libssl.so.3",
+                },
+                {
+                    "name": "OpenSSL",
+                    "version": None,
+                    "source": "import",
+                    "evidence": "SSL_connect",
+                },
+                {
+                    "name": "zlib",
+                    "version": "1.2.11",
+                    "source": "embedded_string",
+                    "evidence": "zlib 1.2.11",
+                },
+            ],
+            "android_sdks": {
+                "osv_snapshot": {"snapshot_id": "2026-12-01", "synced_at": T0.isoformat()},
+                "build_metadata": {},
+                "summary": {
+                    "total_sdks": 2,
+                    "versioned_sdks": 2,
+                    "vulnerable_sdks": 2,
+                    "tracker_count": 0,
+                    "tracker_categories": [],
+                },
+                "sdks": [
+                    {
+                        "name": "OkHttp",
+                        "package": "com.squareup.okhttp3:okhttp",
+                        "versions": ["3.12.0"],
+                        "category": "networking",
+                        "is_tracker": False,
+                        "sources": ["gradle_metadata"],
+                        "vulnerable": True,
+                    },
+                    {
+                        "name": "Retrofit",
+                        "package": "com.squareup.retrofit2:retrofit",
+                        "versions": ["2.5.0"],
+                        "category": "networking",
+                        "is_tracker": False,
+                        "sources": ["gradle_metadata"],
+                        "vulnerable": True,
+                    },
+                ],
+            },
+        },
+    )
+    # Fill past MAX_FINDINGS (200) with higher-severity findings so INFO/LOW component findings
+    # fall outside the display window.
+    for i in range(205):
+        make_finding(
+            db_session,
+            org.id,
+            asset.id,
+            rule_id="binary.hardening.no_pie",
+            severity=Severity.HIGH,
+            location=f"lib/slice_{i}.so",
+            title=f"Missing PIE {i}",
+        )
+    openssl_finding = make_finding(
+        db_session,
+        org.id,
+        asset.id,
+        rule_id="binary.components.known_vulnerable",
+        severity=Severity.LOW,
+        location="openssl",
+        title="Vulnerable OpenSSL",
+        evidence=(
+            (
+                EvidenceKind.RAW,
+                {
+                    "product": "OpenSSL",
+                    "version": "1.1.1k",
+                    "versions": ["1.1.1k"],
+                    "total_cves": 3,
+                    "max_cvss": 6.5,
+                },
+            ),
+        ),
+    )
+    make_finding(
+        db_session,
+        org.id,
+        asset.id,
+        rule_id="binary.components.known_vulnerable",
+        severity=Severity.HIGH,
+        location="zlib",
+        status=FindingStatus.FIXED,
+        title="Fixed zlib CVE",
+        evidence=(
+            (
+                EvidenceKind.RAW,
+                {
+                    "product": "zlib",
+                    "version": "1.2.11",
+                    "versions": ["1.2.11"],
+                    "total_cves": 1,
+                },
+            ),
+        ),
+    )
+    okhttp_finding = make_finding(
+        db_session,
+        org.id,
+        asset.id,
+        rule_id="binary.android.vulnerable_library",
+        severity=Severity.INFO,
+        location="pkg:maven/com.squareup.okhttp3/okhttp@3.12.0",
+        title="Vulnerable OkHttp",
+        evidence=(
+            (
+                EvidenceKind.RAW,
+                {"package": "com.squareup.okhttp3:okhttp", "total_advisories": 2},
+            ),
+        ),
+    )
+    make_finding(
+        db_session,
+        org.id,
+        asset.id,
+        rule_id="binary.android.vulnerable_library",
+        severity=Severity.HIGH,
+        location="pkg:maven/com.squareup.retrofit2/retrofit@2.5.0",
+        status=FindingStatus.FALSE_POSITIVE,
+        title="Dismissed Retrofit advisory",
+        evidence=(
+            (
+                EvidenceKind.RAW,
+                {"package": "com.squareup.retrofit2:retrofit", "total_advisories": 1},
+            ),
+        ),
+    )
+    db_session.commit()
+
+    detail = get_binary(db_session, org.id, asset.id)
+    assert detail.findings_truncated is True
+
+    by_comp = {(c.name, c.version): c for c in detail.components.native_components}
+    assert by_comp[("OpenSSL", "1.1.1k")].finding_id == openssl_finding.id
+    assert by_comp[("OpenSSL", "1.1.1k")].cve_count == 3
+    assert by_comp[("OpenSSL", "3.0.14")].finding_id is None
+    assert by_comp[("OpenSSL", None)].finding_id is None
+    assert by_comp[("zlib", "1.2.11")].finding_id is None
+
+    by_sdk = {s.name: s for s in detail.components.android_sdks}
+    assert by_sdk["OkHttp"].finding_id == okhttp_finding.id
+    assert by_sdk["OkHttp"].vulnerable is True
+    assert by_sdk["OkHttp"].advisory_count == 2
+    assert by_sdk["Retrofit"].finding_id is None
+    assert by_sdk["Retrofit"].vulnerable is False
+
+
+def test_version_history_bfs_excludes_visited_nodes_near_limit(db_session: Session) -> None:
+    org = _org(db_session, "bfs-org")
+    # Build a chain of 26 native builds (exceeding MAX_VERSIONS = 25); walking backward from the
+    # newest must stay deterministic and never re-fetch visited nodes into the remaining budget.
+    assets: list[Asset] = []
+    for idx in range(26):
+        digest_hex = f"{idx:064x}"
+        prev_id = str(assets[-1].id) if assets else None
+        upload: dict[str, object] = {"filename": f"app-{idx}.bin", "format_hint": "elf"}
+        if prev_id is not None:
+            upload["previous_asset_id"] = prev_id
+        asset = record_asset(
+            db_session, org.id, AssetType.BINARY, f"sha256:{digest_hex}", source=AssetSource.USER
+        )
+        asset.details = {"upload": upload, "binary": {"format": "elf", "slices": []}}
+        asset.created_at = T0 + timedelta(minutes=idx)
+        db_session.flush()
+        assets.append(asset)
+    db_session.commit()
+
+    detail = get_binary(db_session, org.id, assets[-1].id)
+    assert len(detail.versions) == 25
+    assert [v.id for v in detail.versions] == [a.id for a in reversed(assets[1:])]

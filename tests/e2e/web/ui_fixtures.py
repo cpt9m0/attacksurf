@@ -1950,6 +1950,8 @@ def patch_populated_ui(  # noqa: PLR0915
                     ),
                 ),
                 deep_links_truncated=False,
+                cleartext_state="permitted",
+                cleartext_label="Domain exceptions (NSC)",
             ),
             ios=None,
             versions=(

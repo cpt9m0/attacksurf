@@ -349,6 +349,20 @@ def test_upload_new_version_links_predecessor_and_inherits_tags(db_session: Sess
     assert second_asset.tags == ["mobile", "prod"]
     assert db_session.get_one(Asset, first.asset_id).is_active is True
 
+    # Re-uploading the same v2 bytes without `previous_asset_id` preserves its lineage link.
+    reupload = _upload(
+        db_session,
+        store,
+        org_id,
+        queue=queue,
+        data=CORPUS["pe64.exe"],
+        filename="app-v2-reupload.exe",
+    )
+    assert reupload.asset_id == second.asset_id
+    reupload_asset = db_session.get_one(Asset, reupload.asset_id)
+    assert reupload_asset.details["upload"]["filename"] == "app-v2-reupload.exe"
+    assert reupload_asset.details["upload"]["previous_asset_id"] == str(first.asset_id)
+
 
 def test_upload_new_version_rejects_same_digest_and_foreign_predecessor(
     db_session: Session,

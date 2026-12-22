@@ -1579,7 +1579,18 @@ table.data td {
       }
 
       .hash-list {
+        grid-template-columns: 1fr;
+        gap: var(--space-3);
         margin-top: var(--space-3);
+      }
+
+      .hash-list .copy-field {
+        margin-bottom: 0;
+      }
+
+      .hash-list .copy-field code {
+        flex-basis: 0;
+        min-width: 0;
       }
 
       .perm-list {

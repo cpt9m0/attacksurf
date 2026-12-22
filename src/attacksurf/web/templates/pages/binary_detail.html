@@ -86,25 +86,30 @@
         <dd>{% for tag in binary.tags %}<span class="tag">{{ tag }}</span>{% else %}<span class="muted">—</span>{% endfor %}</dd>
       </div>
     </dl>
-    <div class="copy-field" x-data="copyField">
-      <code x-ref="value" class="hash-break">{{ detail.hashes.sha256 }}</code>
-      <button type="button" class="btn btn-secondary" @click="copy" aria-pressed="false" :aria-pressed="pressed" x-text="evidenceLabel">Copy</button>
-    </div>
     <dl class="meta hash-list">
       <div>
         <dt>SHA-256</dt>
-        <dd class="mono hash-break">{{ detail.hashes.sha256 }}</dd>
+        <dd class="copy-field" x-data="copyField">
+          <code x-ref="value" class="mono hash-break">{{ detail.hashes.sha256 }}</code>
+          <button type="button" class="btn btn-secondary" @click="copy" aria-pressed="false" :aria-pressed="pressed" x-text="evidenceLabel">Copy</button>
+        </dd>
       </div>
       {%- if detail.hashes.sha1 %}
       <div>
         <dt>SHA-1</dt>
-        <dd class="mono hash-break">{{ detail.hashes.sha1 }}</dd>
+        <dd class="copy-field" x-data="copyField">
+          <code x-ref="value" class="mono hash-break">{{ detail.hashes.sha1 }}</code>
+          <button type="button" class="btn btn-secondary" @click="copy" aria-pressed="false" :aria-pressed="pressed" x-text="evidenceLabel">Copy</button>
+        </dd>
       </div>
       {%- endif %}
       {%- if detail.hashes.md5 %}
       <div>
         <dt>MD5</dt>
-        <dd class="mono hash-break">{{ detail.hashes.md5 }}</dd>
+        <dd class="copy-field" x-data="copyField">
+          <code x-ref="value" class="mono hash-break">{{ detail.hashes.md5 }}</code>
+          <button type="button" class="btn btn-secondary" @click="copy" aria-pressed="false" :aria-pressed="pressed" x-text="evidenceLabel">Copy</button>
+        </dd>
       </div>
       {%- endif %}
     </dl>

@@ -5,6 +5,7 @@ Filenames, package IDs, paths, certificates, permissions, components, and endpoi
 scan-derived and untrusted: this module only shapes and bounds them, templates always escape them.
 """
 
+import ipaddress
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -358,6 +359,8 @@ class AndroidPanel:
     deep_links: tuple[AndroidDeepLinkView, ...]
     deep_links_truncated: bool
     details_truncated: bool = False
+    cleartext_state: str = "blocked"  # "blocked" | "permitted" | "warn" | "truncated"
+    cleartext_label: str = "Blocked (default)"
 
 
 @dataclass(frozen=True)
@@ -608,7 +611,15 @@ def get_binary(session: Session, org_id: UUID, binary_id: UUID) -> BinaryDetail:
     ios_panel = _build_ios_panel(details)
     hardening = _build_hardening_matrix(details)
     signing = _build_signing_summary(details)
-    components = _build_components_panel(details, findings, evidence_by_finding)
+    comp_findings, comp_evidence, inactive_sdk_pkgs = _load_component_findings(
+        session, org_id, asset.id
+    )
+    components = _build_components_panel(
+        details,
+        comp_findings,
+        comp_evidence,
+        inactive_sdk_pkgs=inactive_sdk_pkgs,
+    )
     endpoints = _build_endpoints_panel(session, org_id, asset.id, details)
     versions = _load_versions(session, org_id, asset)
     return BinaryDetail(
@@ -882,6 +893,42 @@ def _load_binary_findings(
     return findings, total > len(findings)
 
 
+_COMPONENT_RULES = (
+    "binary.components.known_vulnerable",
+    "binary.android.vulnerable_library",
+)
+
+
+def _load_component_findings(
+    session: Session, org_id: UUID, asset_id: UUID
+) -> tuple[list[Finding], dict[UUID, Mapping[str, Any]], set[str]]:
+    """Load component/SDK vulnerability findings independently of the capped display list."""
+    all_rows = list(
+        session.scalars(
+            scoped(Finding, org_id)
+            .where(Finding.asset_id == asset_id, Finding.rule_id.in_(_COMPONENT_RULES))
+            .order_by(
+                Finding.status.not_in(tuple(ACTIVE_STATUSES)),
+                _severity_rank().desc(),
+                Finding.last_seen.desc(),
+                Finding.id,
+            )
+        ).all()
+    )
+    evidence = _latest_evidence_by_finding(session, org_id, [f.id for f in all_rows])
+    active: list[Finding] = []
+    inactive_sdk_pkgs: set[str] = set()
+    for finding in all_rows:
+        if finding.status in ACTIVE_STATUSES:
+            active.append(finding)
+        elif finding.rule_id == "binary.android.vulnerable_library":
+            ev = evidence.get(finding.id) or {}
+            pkg = _text(ev.get("package"), MAX_TEXT_LENGTH)
+            if pkg:
+                inactive_sdk_pkgs.add(pkg)
+    return active, evidence, inactive_sdk_pkgs
+
+
 def _latest_evidence_by_finding(
     session: Session, org_id: UUID, finding_ids: Sequence[UUID]
 ) -> dict[UUID, Mapping[str, Any]]:
@@ -1005,12 +1052,17 @@ def _cve_evidence_lines(data: Mapping[str, Any]) -> tuple[tuple[str, ...], bool]
             cve_id = _text(item.get("cve_id"), 64)
             if cve_id is None:
                 continue
-            cvss = _float(item.get("max_cvss"))
+            cvss = _float(item.get("cvss"))
+            if cvss is None:
+                cvss = _float(item.get("max_cvss"))
             suffix = f" (CVSS {cvss:.1f})" if cvss is not None else ""
             if item.get("in_kev") is True:
                 suffix += " [KEV]"
             lines.append(f"{cve_id}{suffix}")
-    return tuple(lines), data.get("cves_truncated") is True
+    truncated = data.get("cves_truncated") is True or (
+        isinstance(raw_cves, list) and len(raw_cves) > MAX_OCCURRENCES
+    )
+    return tuple(lines), truncated
 
 
 def _advisory_evidence_lines(data: Mapping[str, Any]) -> tuple[tuple[str, ...], bool]:
@@ -1039,7 +1091,10 @@ def _advisory_evidence_lines(data: Mapping[str, Any]) -> tuple[tuple[str, ...], 
             if item.get("in_kev") is True:
                 suffix += " [KEV]"
             lines.append(f"{adv_id}{suffix}")
-    return tuple(lines), data.get("advisories_truncated") is True
+    truncated = data.get("advisories_truncated") is True or (
+        isinstance(raw_adv, list) and len(raw_adv) > MAX_OCCURRENCES
+    )
+    return tuple(lines), truncated
 
 
 def _generic_evidence_lines(data: Mapping[str, Any]) -> tuple[tuple[str, ...], bool]:
@@ -1168,12 +1223,22 @@ def _arch_summary(details: Mapping[str, Any], format_key: str | None) -> str:
 
 
 def _build_signing_summary(details: Mapping[str, Any]) -> SigningSummary:
+    top_format = _format_info(details)[0]
     android = details.get("android")
-    if isinstance(android, Mapping) and isinstance(android.get("signing"), Mapping):
-        return _android_signing_summary(android["signing"])
+    if isinstance(android, Mapping):
+        if isinstance(android.get("signing"), Mapping):
+            return _android_signing_summary(android["signing"])
+        label = (
+            "Details truncated" if android.get("details_truncated") is True else "Not analyzed yet"
+        )
+        return SigningSummary(signed=None, status_label=label)
+    if top_format == "apk":
+        return SigningSummary(signed=None, status_label="Not analyzed yet")
     ios = details.get("ios")
     if isinstance(ios, Mapping):
         return _ios_signing_summary(details, ios)
+    if top_format == "elf":
+        return SigningSummary(signed=None, status_label="Not applicable (ELF)")
     return _native_signing_summary(details)
 
 
@@ -1237,7 +1302,11 @@ def _native_signing_summary(details: Mapping[str, Any]) -> SigningSummary:
     binary = details.get("binary")
     slices = binary.get("slices") if isinstance(binary, Mapping) else None
     if isinstance(slices, list) and slices:
-        flags = [bool(sl.get("signed")) for sl in slices if isinstance(sl, Mapping)]
+        flags = [
+            bool(sl.get("signed"))
+            for sl in slices
+            if isinstance(sl, Mapping) and sl.get("format") != "elf"
+        ]
         if flags:
             if all(flags):
                 return SigningSummary(signed=True, status_label="Signed")
@@ -1483,13 +1552,19 @@ def _build_components_panel(
     details: Mapping[str, Any],
     findings: Sequence[Finding],
     evidence_by_finding: Mapping[UUID, Mapping[str, Any]],
+    *,
+    inactive_sdk_pkgs: set[str] | None = None,
 ) -> ComponentsPanel:
-    comp_findings, sdk_findings = _index_component_findings(findings, evidence_by_finding)
+    versioned_comp, unversioned_comp, sdk_findings = _index_component_findings(
+        findings, evidence_by_finding
+    )
     raw_binary = details.get("binary")
     binary: Mapping[str, Any] = raw_binary if isinstance(raw_binary, Mapping) else {}
-    native_items = _native_component_views(details.get("components"), comp_findings)
+    native_items = _native_component_views(
+        details.get("components"), versioned_comp, unversioned_comp
+    )
     summary_view, build_view, sdk_items, sdks_truncated = _android_sdk_section(
-        details.get("android_sdks"), sdk_findings
+        details.get("android_sdks"), sdk_findings, inactive_sdk_pkgs or set()
     )
     return ComponentsPanel(
         native_components=native_items,
@@ -1505,27 +1580,52 @@ def _index_component_findings(
     findings: Sequence[Finding],
     evidence_by_finding: Mapping[UUID, Mapping[str, Any]],
 ) -> tuple[
+    dict[tuple[str, str], tuple[Finding, Mapping[str, Any]]],
     dict[str, tuple[Finding, Mapping[str, Any]]],
     dict[str, tuple[Finding, Mapping[str, Any]]],
 ]:
-    comp_findings: dict[str, tuple[Finding, Mapping[str, Any]]] = {}
+    versioned_comp: dict[tuple[str, str], tuple[Finding, Mapping[str, Any]]] = {}
+    unversioned_comp: dict[str, tuple[Finding, Mapping[str, Any]]] = {}
     sdk_findings: dict[str, tuple[Finding, Mapping[str, Any]]] = {}
     for finding in findings:
+        if finding.status not in ACTIVE_STATUSES:
+            continue
         ev = evidence_by_finding.get(finding.id) or {}
         if finding.rule_id == "binary.components.known_vulnerable":
             product = _text(ev.get("product"), MAX_TEXT_LENGTH)
             if product:
-                comp_findings.setdefault(product.casefold(), (finding, ev))
+                key = product.casefold()
+                versions = _extract_evidence_versions(ev)
+                if versions:
+                    for ver in versions:
+                        versioned_comp.setdefault((key, ver), (finding, ev))
+                else:
+                    unversioned_comp.setdefault(key, (finding, ev))
         elif finding.rule_id == "binary.android.vulnerable_library":
             pkg = _text(ev.get("package"), MAX_TEXT_LENGTH)
             if pkg:
                 sdk_findings.setdefault(pkg, (finding, ev))
-    return comp_findings, sdk_findings
+    return versioned_comp, unversioned_comp, sdk_findings
+
+
+def _extract_evidence_versions(ev: Mapping[str, Any]) -> tuple[str, ...]:
+    raw_versions = ev.get("versions")
+    if isinstance(raw_versions, list):
+        parsed = _str_tuple(raw_versions, MAX_ITEMS, 64)
+        if parsed:
+            return parsed
+    single = _text(ev.get("version"), MAX_TEXT_LENGTH)
+    if single:
+        parts = tuple(part.strip() for part in single.split(",") if part.strip())
+        if parts:
+            return parts
+    return ()
 
 
 def _native_component_views(
     raw_native: Any,
-    comp_findings: Mapping[str, tuple[Finding, Mapping[str, Any]]],
+    versioned_comp: Mapping[tuple[str, str], tuple[Finding, Mapping[str, Any]]],
+    unversioned_comp: Mapping[str, tuple[Finding, Mapping[str, Any]]],
 ) -> tuple[NativeComponentView, ...]:
     if not isinstance(raw_native, list):
         return ()
@@ -1536,10 +1636,14 @@ def _native_component_views(
         name = _text(item.get("name"), MAX_TEXT_LENGTH)
         if name is None:
             continue
-        match = comp_findings.get(name.casefold())
+        version = _text(item.get("version"), 64)
+        match = None
+        if version is not None:
+            key = name.casefold()
+            match = versioned_comp.get((key, version)) or unversioned_comp.get(key)
         base = {
             "name": name,
-            "version": _text(item.get("version"), 64),
+            "version": version,
             "source": _text(item.get("source"), 64) or "unknown",
             "evidence": _text(item.get("evidence"), MAX_TEXT_LENGTH) or "—",
         }
@@ -1563,6 +1667,7 @@ def _native_component_views(
 def _android_sdk_section(
     raw_android_sdks: Any,
     sdk_findings: Mapping[str, tuple[Finding, Mapping[str, Any]]],
+    inactive_sdk_pkgs: set[str],
 ) -> tuple[AndroidSdkSummaryView | None, AndroidBuildView | None, tuple[AndroidSdkView, ...], bool]:
     if not isinstance(raw_android_sdks, Mapping):
         return None, None, (), False
@@ -1571,7 +1676,7 @@ def _android_sdk_section(
     )
     build_view = _android_build_view(raw_android_sdks.get("build_metadata"))
     sdks_truncated = raw_android_sdks.get("sdks_truncated") is True
-    sdk_items = _android_sdk_views(raw_android_sdks.get("sdks"), sdk_findings)
+    sdk_items = _android_sdk_views(raw_android_sdks.get("sdks"), sdk_findings, inactive_sdk_pkgs)
     return summary_view, build_view, sdk_items, sdks_truncated
 
 
@@ -1614,6 +1719,7 @@ def _android_build_view(raw_build: Any) -> AndroidBuildView | None:
 def _android_sdk_views(
     raw_sdks: Any,
     sdk_findings: Mapping[str, tuple[Finding, Mapping[str, Any]]],
+    inactive_sdk_pkgs: set[str],
 ) -> tuple[AndroidSdkView, ...]:
     if not isinstance(raw_sdks, list):
         return ()
@@ -1646,6 +1752,9 @@ def _android_sdk_views(
                 )
             )
         else:
+            vulnerable = (
+                False if (pkg and pkg in inactive_sdk_pkgs) else (item.get("vulnerable") is True)
+            )
             items.append(
                 AndroidSdkView(
                     name=sdk_name,
@@ -1654,7 +1763,7 @@ def _android_sdk_views(
                     category=_text(item.get("category"), 64) or "library",
                     is_tracker=item.get("is_tracker") is True,
                     sources=_str_tuple(item.get("sources"), 8, 64),
-                    vulnerable=item.get("vulnerable") is True,
+                    vulnerable=vulnerable,
                 )
             )
     return tuple(items)
@@ -1778,6 +1887,57 @@ def _android_deep_link_views(raw_links: Any) -> tuple[AndroidDeepLinkView, ...]:
     return tuple(deep_links)
 
 
+_CLEARTEXT_DEFAULT_MIN_TARGET_SDK = 28
+
+
+def _is_android_loopback_domain(domain: str) -> bool:
+    norm = domain.strip().lower().removeprefix("*.")
+    if norm in {"localhost", "10.0.2.2"} or norm.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(norm).is_loopback
+    except ValueError:
+        return False
+
+
+def _android_cleartext_status(
+    *,
+    details_truncated: bool,
+    nsc: NetworkSecurityConfigView | None,
+    uses_cleartext_traffic: bool | None,
+    effective_target_sdk: int | None,
+) -> tuple[str, str]:
+    """Mirror `binary-android`'s `_evaluate_cleartext()` rules for summary display."""
+    if details_truncated:
+        return "truncated", "Details truncated"
+    under_28 = (
+        effective_target_sdk is not None
+        and effective_target_sdk < _CLEARTEXT_DEFAULT_MIN_TARGET_SDK
+    )
+    if nsc is not None and nsc.parsed:
+        return _nsc_cleartext_status(nsc, under_28=under_28)
+    if uses_cleartext_traffic is False:
+        return "blocked", "Blocked"
+    if uses_cleartext_traffic is True:
+        return "permitted", "Permitted"
+    if under_28:
+        return "warn", "Permitted (API < 28)"
+    return "blocked", "Blocked (default)"
+
+
+def _nsc_cleartext_status(nsc: NetworkSecurityConfigView, *, under_28: bool) -> tuple[str, str]:
+    non_loopback = [dom for dom in nsc.cleartext_domains if not _is_android_loopback_domain(dom)]
+    if nsc.base_cleartext_permitted is True:
+        return "permitted", "Permitted (NSC)"
+    if non_loopback:
+        return "permitted", "Domain exceptions (NSC)"
+    if nsc.base_cleartext_permitted is False:
+        return "blocked", "Blocked (NSC)"
+    if under_28:
+        return "warn", "Permitted (NSC default, API < 28)"
+    return "blocked", "Blocked (NSC default)"
+
+
 def _build_android_panel(details: Mapping[str, Any]) -> AndroidPanel | None:
     raw = details.get("android")
     if not isinstance(raw, Mapping):
@@ -1786,6 +1946,16 @@ def _build_android_panel(details: Mapping[str, Any]) -> AndroidPanel | None:
     dangerous_set = set(dangerous)
     all_perms = _str_tuple(raw.get("permissions"), 200, MAX_TEXT_LENGTH)
     normal = tuple(perm for perm in all_perms if perm not in dangerous_set)
+    effective_target_sdk = _int(raw.get("effective_target_sdk"))
+    uses_cleartext_traffic = _bool(raw.get("uses_cleartext_traffic"))
+    nsc = _android_nsc_view(raw.get("network_security_config"))
+    details_truncated = raw.get("details_truncated") is True
+    cleartext_state, cleartext_label = _android_cleartext_status(
+        details_truncated=details_truncated,
+        nsc=nsc,
+        uses_cleartext_traffic=uses_cleartext_traffic,
+        effective_target_sdk=effective_target_sdk,
+    )
 
     return AndroidPanel(
         package=_text(raw.get("package"), MAX_TEXT_LENGTH),
@@ -1793,13 +1963,13 @@ def _build_android_panel(details: Mapping[str, Any]) -> AndroidPanel | None:
         version_code=_text(raw.get("version_code"), 64),
         min_sdk=_int(raw.get("min_sdk")),
         target_sdk=_int(raw.get("target_sdk")),
-        effective_target_sdk=_int(raw.get("effective_target_sdk")),
+        effective_target_sdk=effective_target_sdk,
         debuggable=raw.get("debuggable") is True,
         allow_backup=_bool(raw.get("allow_backup")),
         data_extraction_rules=raw.get("data_extraction_rules") is True,
-        uses_cleartext_traffic=_bool(raw.get("uses_cleartext_traffic")),
+        uses_cleartext_traffic=uses_cleartext_traffic,
         nsc_ref=_text(raw.get("network_security_config_ref"), MAX_TEXT_LENGTH),
-        nsc=_android_nsc_view(raw.get("network_security_config")),
+        nsc=nsc,
         dangerous_permissions=dangerous,
         normal_permissions=normal,
         permissions_truncated=raw.get("permissions_truncated") is True,
@@ -1807,7 +1977,9 @@ def _build_android_panel(details: Mapping[str, Any]) -> AndroidPanel | None:
         exported_components_truncated=raw.get("exported_components_truncated") is True,
         deep_links=_android_deep_link_views(raw.get("deep_links")),
         deep_links_truncated=raw.get("deep_links_truncated") is True,
-        details_truncated=raw.get("details_truncated") is True,
+        details_truncated=details_truncated,
+        cleartext_state=cleartext_state,
+        cleartext_label=cleartext_label,
     )
 
 
@@ -1855,12 +2027,29 @@ def _ios_ats_view(raw_ats: Any, min_os_version: str | None) -> IosAtsView | None
     )
 
 
-def _ios_entitlements_view(raw_ent: Any) -> IosEntitlementsView | None:
+def _ios_entitlements_view(raw_ent: Any, raw_mp: Any = None) -> IosEntitlementsView | None:
+    mp_gta = isinstance(raw_mp, Mapping) and raw_mp.get("get_task_allow") is True
     if not isinstance(raw_ent, Mapping):
-        return None
+        if not mp_gta:
+            return None
+        return IosEntitlementsView(
+            present=False,
+            get_task_allow=True,
+            aps_environment=None,
+            application_identifier=None,
+            team_identifier=None,
+            associated_domains=(),
+            keychain_access_groups=(),
+            application_groups=(),
+            keys=(),
+        )
+    explicit_gta = _bool(raw_ent.get("explicit_get_task_allow"))
+    effective_gta = (raw_ent.get("get_task_allow") is True) or (
+        explicit_gta is not False and mp_gta
+    )
     return IosEntitlementsView(
         present=raw_ent.get("present") is True,
-        get_task_allow=raw_ent.get("get_task_allow") is True,
+        get_task_allow=effective_gta,
         aps_environment=_text(raw_ent.get("aps_environment"), 64),
         application_identifier=_text(raw_ent.get("application_identifier"), MAX_TEXT_LENGTH),
         team_identifier=_text(raw_ent.get("team_identifier"), 64),
@@ -1967,7 +2156,7 @@ def _build_ios_panel(details: Mapping[str, Any]) -> IosPanel | None:
         any_encrypted=any_encrypted or raw.get("encrypted") is True,
         encrypted_binaries=encrypted_bins,
         ats=_ios_ats_view(raw.get("ats"), min_os_version),
-        entitlements=_ios_entitlements_view(raw.get("entitlements")),
+        entitlements=_ios_entitlements_view(raw.get("entitlements"), raw.get("mobileprovision")),
         custom_url_schemes=_str_tuple(raw.get("custom_url_schemes"), 100, 64),
         url_schemes_truncated=raw.get("url_schemes_truncated") is True,
         queried_schemes=_str_tuple(raw.get("queried_schemes"), 100, 64),
@@ -2003,6 +2192,7 @@ def _collect_version_assets(session: Session, org_id: UUID, current: Asset) -> d
         for asset in session.scalars(
             scoped(Asset, org_id)
             .where(Asset.type == AssetType.BINARY, Asset.parent_id.is_(None), or_(*match_clauses))
+            .order_by(Asset.created_at.desc(), Asset.id.desc())
             .limit(MAX_VERSIONS)
         ).all():
             related[asset.id] = asset
@@ -2012,7 +2202,12 @@ def _collect_version_assets(session: Session, org_id: UUID, current: Asset) -> d
     while frontier and len(related) < MAX_VERSIONS:
         prev_ids = _parse_prev_asset_ids(related, frontier, visited)
         found = _fetch_adjacent_versions(
-            session, org_id, frontier, prev_ids, MAX_VERSIONS - len(related)
+            session,
+            org_id,
+            frontier,
+            prev_ids,
+            visited=visited,
+            remaining=MAX_VERSIONS - len(related),
         )
         visited.update(prev_ids)
         next_frontier: set[UUID] = set()
@@ -2043,7 +2238,13 @@ def _parse_prev_asset_ids(
 
 
 def _fetch_adjacent_versions(
-    session: Session, org_id: UUID, frontier: set[UUID], prev_ids: set[UUID], remaining: int
+    session: Session,
+    org_id: UUID,
+    frontier: set[UUID],
+    prev_ids: set[UUID],
+    *,
+    visited: set[UUID],
+    remaining: int,
 ) -> list[Asset]:
     found: list[Asset] = []
     if prev_ids:
@@ -2055,20 +2256,24 @@ def _fetch_adjacent_versions(
                     Asset.parent_id.is_(None),
                     Asset.id.in_(list(prev_ids)),
                 )
+                .order_by(Asset.created_at.desc(), Asset.id.desc())
                 .limit(remaining)
             ).all()
         )
     if len(found) < remaining:
         frontier_strs = [str(aid) for aid in frontier]
+        stmt = scoped(Asset, org_id).where(
+            Asset.type == AssetType.BINARY,
+            Asset.parent_id.is_(None),
+            Asset.details["upload"]["previous_asset_id"].astext.in_(frontier_strs),
+        )
+        if visited:
+            stmt = stmt.where(Asset.id.notin_(list(visited)))
         found.extend(
             session.scalars(
-                scoped(Asset, org_id)
-                .where(
-                    Asset.type == AssetType.BINARY,
-                    Asset.parent_id.is_(None),
-                    Asset.details["upload"]["previous_asset_id"].astext.in_(frontier_strs),
+                stmt.order_by(Asset.created_at.desc(), Asset.id.desc()).limit(
+                    remaining - len(found)
                 )
-                .limit(remaining)
             ).all()
         )
     return found

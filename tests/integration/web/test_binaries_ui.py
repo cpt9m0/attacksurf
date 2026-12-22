@@ -297,3 +297,68 @@ def test_binaries_json_api_and_tenant_isolation(upload_app: Flask, db_session: S
         ).status_code
         == 404
     )
+
+
+def test_elf_signing_nsc_cleartext_and_copyable_hashes(
+    upload_app: Flask, db_session: Session
+) -> None:
+    client = signup(upload_app, "alice@example.com")
+    elf_id = _upload_binary(client, data=ELF, filename="service.elf")
+    elf_asset = db_session.get_one(Asset, elf_id)
+    elf_asset.details = {
+        **elf_asset.details,
+        "binary": {
+            "format": "elf",
+            "slices": [
+                {
+                    "index": 0,
+                    "format": "elf",
+                    "arch": "x86_64",
+                    "bitness": 64,
+                    "file_type": "executable",
+                    "stripped": False,
+                    "libraries": [],
+                    "signed": False,
+                    "hardening": {"pie": True, "nx": True, "relro": "full"},
+                }
+            ],
+        },
+    }
+    db_session.commit()
+
+    elf_html = client.get(f"/binaries/{elf_id}").get_data(as_text=True)
+    assert "Not applicable (ELF)" in elf_html
+    assert "Unsigned" not in elf_html
+    assert elf_html.count('x-data="copyField"') == 3
+    for pattern in INLINE_CODE:
+        assert not pattern.search(elf_html), pattern.pattern
+
+    apk_id = _upload_binary(client, data=APK, filename="nsc.apk")
+    apk_asset = db_session.get_one(Asset, apk_id)
+    apk_asset.details = {
+        **apk_asset.details,
+        "binary": {"format": "apk", "slices": []},
+        "android": {
+            "package": "com.acme.nsc",
+            "effective_target_sdk": 27,
+            "uses_cleartext_traffic": False,
+            "debuggable": False,
+            "network_security_config": {
+                "parsed": True,
+                "base_cleartext_permitted": None,
+                "base_trusts_user_cas": False,
+                "cleartext_domains": [],
+            },
+            "signing": {"signed": True, "schemes": ["v1"], "certificates": []},
+        },
+    }
+    db_session.commit()
+
+    apk_html = client.get(f"/binaries/{apk_id}").get_data(as_text=True)
+    assert "Permitted (NSC default, API &lt; 28)" in apk_html
+    assert "pill-warn" in apk_html
+    assert "Signed (v1 JAR only)" in apk_html
+    assert "Not trusted" in apk_html
+    assert apk_html.count('x-data="copyField"') == 3
+    for pattern in INLINE_CODE:
+        assert not pattern.search(apk_html), pattern.pattern
