@@ -1,0 +1,19 @@
+{#- Multipart HTMX upload form for a new version of an existing binary (#108). -#}
+{%- from "components/form.html" import csrf_field, file_field -%}
+{%- if uploads_enabled %}
+<form id="upload-binary-version" class="form form-inline" method="post"
+      action="{{ url_for('ui.upload_binary_version', binary_id=binary_id) }}"
+      enctype="multipart/form-data"
+      hx-post="{{ url_for('ui.upload_binary_version', binary_id=binary_id) }}"
+      hx-encoding="multipart/form-data" hx-target="this" hx-swap="outerHTML"
+      hx-disabled-elt="find button">
+  {{ csrf_field() }}
+  {{ file_field("binary", "New version binary", error=upload_error, autofocus=upload_error,
+                hint="Upload a newer build (ELF, PE, Mach-O, Android .apk or iOS .ipa) up to "
+                     ~ (upload_max_bytes | filesizeformat(binary=true))
+                     ~ ". It is linked to this app's version history and analyzed in the sandbox. Use Rescan for identical bytes.") }}
+  <button type="submit" class="btn btn-primary">Upload new version</button>
+</form>
+{%- else %}
+<p id="upload-binary-version" class="muted">{{ not_configured }}</p>
+{%- endif %}

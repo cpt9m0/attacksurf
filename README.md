@@ -59,7 +59,13 @@ own key) **triages, prioritizes, and explains** them in plain language with fix 
 - **GitHub App repositories** automatically scan after a default-branch push. Rapid pushes
   coalesce into one scan, which records the commit fetched with a repository-scoped installation
   token.
-- **Binary and mobile app upload** (early): upload an ELF, PE or Mach-O executable, an APK or an IPA; it is identified by its SHA-256, stored encrypted, never run, and queued for analysis (analyzers are coming)
+- **Binary and mobile app analysis**: upload an ELF, PE or Mach-O executable, APK or IPA; it is
+  hashed (`SHA-256`, `SHA-1`, `MD5`), stored encrypted, never executed, and analyzed in networkless
+  sandboxes for hardening flags, signing & provisioning, bundled components and Android SDKs
+  (CVE/OSV matching), Android manifest / Network Security Config / permissions, iOS Info.plist / ATS /
+  entitlements / FairPlay encryption, embedded secrets, and endpoint references. Browse builds,
+  hardening matrices, version history, rescans, and new-version uploads under `/binaries` and
+  `/api/v1/binaries`.
 - **Asset inventory**: add the domains you own, then browse everything discovered under them
   (filters, search, open findings per asset) and the asset graph: domain → subdomain → CNAME → IP
 - **Scan control**: start a scan from the UI or the API, watch its progress live, cancel it,
@@ -89,7 +95,7 @@ own key) **triages, prioritizes, and explains** them in plain language with fix 
 
 ### Coming next
 Website scanning (TLS, headers, exposed files, outdated software) ·
-Codebase scanning (secrets, SAST, vulnerable dependencies) · Binary and mobile app analysis ·
+Codebase scanning (secrets, SAST, vulnerable dependencies) ·
 IP / VPS exposure (open ports, service CVEs)
 
 ## Quick start

@@ -21,6 +21,7 @@ from attacksurf.domain.findings import Severity
 from attacksurf.domain.llm import ProviderKind
 from attacksurf.services import (
     asset_views,
+    binary_views,
     finding_views,
     github_app,
     llm_usage,
@@ -54,6 +55,8 @@ def _no_assets(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(asset_views, "list_technologies", lambda *_args, **_kw: ())
     empty_repos = repo_views.RepoPage(items=(), page=1, pages=1, total=0)
     monkeypatch.setattr(repo_views, "list_repositories", lambda *_args, **_kw: empty_repos)
+    empty_binaries = binary_views.BinaryPage(items=(), page=1, pages=1, total=0)
+    monkeypatch.setattr(binary_views, "list_binaries", lambda *_args, **_kw: empty_binaries)
     no_scans = scan_views.ScanPage(items=(), page=1, pages=1, total=0)
     monkeypatch.setattr(scan_views, "list_scans", lambda *_args, **_kw: no_scans)
     monkeypatch.setattr(scan_views, "active_scan_for_root", lambda *_args, **_kw: None)

@@ -34,6 +34,7 @@ from attacksurf.domain.verification import (
 )
 from attacksurf.services import (
     asset_views,
+    binary_views,
     finding_views,
     github_app,
     llm_usage,
@@ -127,6 +128,13 @@ def patch_empty_ui() -> Iterator[None]:
                 repo_views,
                 "list_repositories",
                 lambda *_a, **_kw: repo_views.RepoPage(items=(), page=1, pages=1, total=0),
+            )
+        )
+        stack.enter_context(
+            patch.object(
+                binary_views,
+                "list_binaries",
+                lambda *_a, **_kw: binary_views.BinaryPage(items=(), page=1, pages=1, total=0),
             )
         )
         stack.enter_context(patch.object(scan_views, "list_scans", lambda *_a, **_kw: empty_scans))
@@ -666,6 +674,14 @@ def patch_populated_ui(  # noqa: PLR0915
             )
         if asset.id == REPO_ID:
             return asset_views.AssetDetail(asset=repo_asset, outgoing=(), incoming=(), discovered=0)
+        if asset.id == BINARY_ID:
+            return asset_views.AssetDetail(
+                asset=binary_asset,
+                outgoing=(),
+                incoming=(),
+                discovered=0,
+                uploaded_as="acme-payments-2.4.0.apk",
+            )
         if asset.id == SUBDOMAIN_ID:
             return asset_views.AssetDetail(
                 asset=subdomain_asset,
@@ -1653,4 +1669,391 @@ def patch_populated_ui(  # noqa: PLR0915
             )
         )
         stack.enter_context(patch.object(github_app, "list_installations", lambda *_a, **_kw: ()))
+        binary_prev_id = UUID("01934e10-0000-7000-8000-000000000099")
+        binary_sha256 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+        binary_row = binary_views.BinaryRow(
+            id=BINARY_ID,
+            value=binary_asset.value,
+            short_sha256=binary_sha256[:12],
+            name="com.acme.payments",
+            package_id="com.acme.payments",
+            uploaded_as="acme-payments-2.4.0.apk",
+            format_key="apk",
+            format_label="Android APK",
+            version="2.4.0 (204)",
+            arch_summary="arm64-v8a, armeabi-v7a",
+            size_bytes=18_432_000,
+            uploaded_at=two_hours_ago,
+            is_active=True,
+            tags=("android", "production"),
+            open_findings=4,
+            max_severity=Severity.HIGH,
+            categories=(
+                binary_views.BinaryCategoryCount(
+                    binary_views.BinaryFindingCategory.COMPONENTS,
+                    "Vulnerable components & SDKs",
+                    1,
+                ),
+                binary_views.BinaryCategoryCount(
+                    binary_views.BinaryFindingCategory.MOBILE,
+                    "Mobile platform & manifest",
+                    2,
+                ),
+                binary_views.BinaryCategoryCount(
+                    binary_views.BinaryFindingCategory.HARDENING,
+                    "Exploit mitigations",
+                    1,
+                ),
+            ),
+            last_scan_id=SCAN_DONE_ID,
+            last_scan_status=ScanStatus.COMPLETED,
+            last_scan_at=two_hours_ago,
+        )
+        binary_prev_row = binary_views.BinaryRow(
+            id=binary_prev_id,
+            value=f"sha256:{'8' * 64}",
+            short_sha256="8" * 12,
+            name="com.acme.payments",
+            package_id="com.acme.payments",
+            uploaded_as="acme-payments-2.3.0.apk",
+            format_key="apk",
+            format_label="Android APK",
+            version="2.3.0 (203)",
+            arch_summary="arm64-v8a",
+            size_bytes=17_120_000,
+            uploaded_at=three_days_ago,
+            is_active=True,
+            tags=("android", "production"),
+            open_findings=2,
+            max_severity=Severity.MEDIUM,
+            categories=(
+                binary_views.BinaryCategoryCount(
+                    binary_views.BinaryFindingCategory.MOBILE,
+                    "Mobile platform & manifest",
+                    2,
+                ),
+            ),
+            last_scan_id=None,
+            last_scan_status=None,
+            last_scan_at=None,
+        )
+        binary_detail_view = binary_views.BinaryDetail(
+            binary=binary_row,
+            hashes=binary_views.BinaryHashes(
+                sha256=binary_sha256,
+                sha1="a94a8fe5ccb19ba61c4c0873d391e987982fbbd3",
+                md5="098f6bcd4621d373cade4e832627b4f6",
+            ),
+            signing=binary_views.SigningSummary(
+                signed=True,
+                status_label="Signed (debug / test key)",
+                schemes=("v1", "v2"),
+                has_debug_cert=True,
+                certificates=(
+                    binary_views.CertificateView(
+                        sha256="d" * 64,
+                        subject="CN=Android Debug,O=Android,C=US",
+                        issuer="CN=Android Debug,O=Android,C=US",
+                        not_before="2026-01-01T00:00:00+00:00",
+                        not_after="2027-01-01T00:00:00+00:00",
+                        self_signed=True,
+                        is_debug=True,
+                    ),
+                ),
+            ),
+            hardening=binary_views.HardeningMatrix(
+                columns=(
+                    ("pie", "PIE"),
+                    ("nx", "NX"),
+                    ("relro", "RELRO"),
+                    ("stack_canary", "Stack canary"),
+                    ("fortify", "FORTIFY"),
+                    ("rpath", "RPATH"),
+                ),
+                rows=(
+                    binary_views.SliceHardeningRow(
+                        target_label="lib/arm64-v8a/libpayments.so",
+                        format="elf",
+                        abi="arm64-v8a",
+                        arch="arm64",
+                        bitness=64,
+                        file_type="shared_library",
+                        stripped=True,
+                        soname="libpayments.so",
+                        libraries_count=3,
+                        libraries_truncated=False,
+                        libraries_sample=("libc.so", "liblog.so", "libm.so"),
+                        cells=(
+                            binary_views.HardeningCell("pie", "PIE", "na", "N/A"),
+                            binary_views.HardeningCell("nx", "NX", "pass", "Pass"),
+                            binary_views.HardeningCell("relro", "RELRO", "pass", "Full"),
+                            binary_views.HardeningCell(
+                                "stack_canary", "Stack canary", "pass", "Pass"
+                            ),
+                            binary_views.HardeningCell("fortify", "FORTIFY", "pass", "Pass"),
+                            binary_views.HardeningCell("rpath", "RPATH", "pass", "Clean"),
+                        ),
+                    ),
+                    binary_views.SliceHardeningRow(
+                        target_label="lib/armeabi-v7a/libcrypto.so",
+                        format="elf",
+                        abi="armeabi-v7a",
+                        arch="arm",
+                        bitness=32,
+                        file_type="shared_library",
+                        stripped=True,
+                        soname="libcrypto.so.1.1",
+                        libraries_count=2,
+                        libraries_truncated=False,
+                        libraries_sample=("libc.so", "libdl.so"),
+                        cells=(
+                            binary_views.HardeningCell("pie", "PIE", "na", "N/A"),
+                            binary_views.HardeningCell("nx", "NX", "pass", "Pass"),
+                            binary_views.HardeningCell("relro", "RELRO", "partial", "Partial"),
+                            binary_views.HardeningCell(
+                                "stack_canary", "Stack canary", "fail", "Missing"
+                            ),
+                            binary_views.HardeningCell("fortify", "FORTIFY", "fail", "Missing"),
+                            binary_views.HardeningCell("rpath", "RPATH", "pass", "Clean"),
+                        ),
+                    ),
+                ),
+            ),
+            components=binary_views.ComponentsPanel(
+                native_components=(
+                    binary_views.NativeComponentView(
+                        name="OpenSSL",
+                        version="1.1.1k",
+                        source="embedded_string",
+                        evidence="OpenSSL 1.1.1k",
+                        cve_count=2,
+                        kev_count=1,
+                        max_cvss=8.1,
+                        severity=Severity.HIGH,
+                        finding_id=FINDING_2_ID,
+                    ),
+                ),
+                android_sdks_summary=binary_views.AndroidSdkSummaryView(
+                    total_sdks=2,
+                    versioned_sdks=2,
+                    vulnerable_sdks=1,
+                    tracker_count=1,
+                    tracker_categories=("analytics",),
+                    snapshot_id="2026-12-20",
+                    snapshot_synced_at=two_hours_ago.isoformat(),
+                ),
+                android_build=binary_views.AndroidBuildView(
+                    agp_version="8.5.0",
+                    kotlin_version="2.0.20",
+                ),
+                android_sdks=(
+                    binary_views.AndroidSdkView(
+                        name="OkHttp",
+                        package="com.squareup.okhttp3:okhttp",
+                        versions=("3.12.0",),
+                        category="networking",
+                        is_tracker=False,
+                        sources=("gradle_metadata",),
+                        vulnerable=True,
+                        advisory_count=1,
+                        kev_count=0,
+                        max_cvss=6.5,
+                        fixed_versions=("4.12.0",),
+                        severity=Severity.MEDIUM,
+                        finding_id=FINDING_3_ID,
+                    ),
+                    binary_views.AndroidSdkView(
+                        name="Firebase Analytics",
+                        package="com.google.firebase:firebase-analytics",
+                        versions=("21.5.0",),
+                        category="analytics",
+                        is_tracker=True,
+                        sources=("dex_package", "pom_properties"),
+                        vulnerable=False,
+                    ),
+                ),
+            ),
+            endpoints=binary_views.EndpointsPanel(
+                linked_assets=(
+                    binary_views.LinkedAssetView(
+                        id=URL_ID,
+                        type=AssetType.URL,
+                        value=url_asset.value,
+                        relation=RelationKind.REFERENCES,
+                        last_seen=two_hours_ago,
+                    ),
+                ),
+                external_references=("https://telemetry.thirdparty.example.net",),
+                truncated=False,
+                extraction=binary_views.ExtractionStats(
+                    format="apk",
+                    sources_scanned=14,
+                    strings_bytes=262_144,
+                    truncated=False,
+                ),
+            ),
+            android=binary_views.AndroidPanel(
+                package="com.acme.payments",
+                version_name="2.4.0",
+                version_code="204",
+                min_sdk=23,
+                target_sdk=34,
+                effective_target_sdk=34,
+                debuggable=True,
+                allow_backup=True,
+                data_extraction_rules=False,
+                uses_cleartext_traffic=False,
+                nsc_ref="@xml/network_security_config",
+                nsc=binary_views.NetworkSecurityConfigView(
+                    config_path="res/xml/network_security_config.xml",
+                    parsed=True,
+                    base_cleartext_permitted=False,
+                    base_trusts_user_cas=False,
+                    cleartext_domains=("dev-api.internal.example",),
+                    user_ca_domains=(),
+                    debug_overrides_user_cas=True,
+                ),
+                dangerous_permissions=(
+                    "android.permission.CAMERA",
+                    "android.permission.ACCESS_FINE_LOCATION",
+                ),
+                normal_permissions=("android.permission.INTERNET",),
+                permissions_truncated=False,
+                exported_components=(
+                    binary_views.AndroidComponentView(
+                        kind="activity",
+                        name="com.acme.payments.MainActivity",
+                        status="launcher",
+                        permission=None,
+                        read_permission=None,
+                        write_permission=None,
+                        explicit_exported=True,
+                    ),
+                    binary_views.AndroidComponentView(
+                        kind="provider",
+                        name="com.acme.payments.SyncProvider",
+                        status="unprotected",
+                        permission=None,
+                        read_permission=None,
+                        write_permission=None,
+                        explicit_exported=True,
+                    ),
+                ),
+                exported_components_truncated=False,
+                deep_links=(
+                    binary_views.AndroidDeepLinkView(
+                        component="com.acme.payments.MainActivity",
+                        scheme="https",
+                        host="checkout-edge-us-east-1.acme-payments.example.com",
+                        port=None,
+                        auto_verify=True,
+                    ),
+                ),
+                deep_links_truncated=False,
+            ),
+            ios=None,
+            versions=(
+                binary_views.BinaryVersionRow(
+                    id=BINARY_ID,
+                    short_sha256=binary_sha256[:12],
+                    name="com.acme.payments",
+                    version="2.4.0 (204)",
+                    uploaded_as="acme-payments-2.4.0.apk",
+                    uploaded_at=two_hours_ago,
+                    is_current=True,
+                    open_findings=4,
+                    max_severity=Severity.HIGH,
+                ),
+                binary_views.BinaryVersionRow(
+                    id=binary_prev_id,
+                    short_sha256="8" * 12,
+                    name="com.acme.payments",
+                    version="2.3.0 (203)",
+                    uploaded_as="acme-payments-2.3.0.apk",
+                    uploaded_at=three_days_ago,
+                    is_current=False,
+                    open_findings=2,
+                    max_severity=Severity.MEDIUM,
+                ),
+            ),
+            groups=(
+                binary_views.BinaryFindingGroup(
+                    category=binary_views.BinaryFindingCategory.COMPONENTS,
+                    label="Vulnerable components & SDKs",
+                    description=(
+                        "Bundled native libraries, frameworks, or Android Maven SDKs "
+                        "matching known advisories."
+                    ),
+                    active_count=1,
+                    findings=(
+                        binary_views.BinaryFinding(
+                            id=FINDING_2_ID,
+                            rule_id="binary.components.known_vulnerable",
+                            title=(
+                                "Native binary embeds or links a component with "
+                                "known vulnerabilities"
+                            ),
+                            severity=Severity.HIGH,
+                            confidence=Confidence.MEDIUM,
+                            status=FindingStatus.OPEN,
+                            location="openssl",
+                            details=(
+                                "OpenSSL 1.1.1k · 2 CVEs · 1 in CISA KEV",
+                                "CVE-2023-0286 (CVSS 7.4) [KEV]",
+                            ),
+                            details_truncated=False,
+                            last_seen=two_hours_ago,
+                        ),
+                    ),
+                ),
+                binary_views.BinaryFindingGroup(
+                    category=binary_views.BinaryFindingCategory.MOBILE,
+                    label="Mobile platform & manifest",
+                    description=(
+                        "Android manifest, Network Security Config, signing, iOS ATS, "
+                        "entitlement, or DRM checks."
+                    ),
+                    active_count=2,
+                    findings=(
+                        binary_views.BinaryFinding(
+                            id=FINDING_1_ID,
+                            rule_id="binary.android.debuggable",
+                            title="Android APK has android:debuggable enabled",
+                            severity=Severity.HIGH,
+                            confidence=Confidence.HIGH,
+                            status=FindingStatus.OPEN,
+                            location="",
+                            details=(),
+                            details_truncated=False,
+                            last_seen=two_hours_ago,
+                        ),
+                    ),
+                ),
+            ),
+            scans=(
+                binary_views.BinaryScan(
+                    id=SCAN_DONE_ID,
+                    status=ScanStatus.COMPLETED,
+                    created_at=two_hours_ago,
+                    finished_at=two_hours_ago,
+                    revision=binary_sha256,
+                ),
+            ),
+            running_scan_id=None,
+            has_artifact=True,
+            rescan_blocked_reason=None,
+            findings_truncated=False,
+        )
+        stack.enter_context(
+            patch.object(
+                binary_views,
+                "list_binaries",
+                lambda *_a, **_kw: binary_views.BinaryPage(
+                    items=(binary_row, binary_prev_row), page=1, pages=1, total=2
+                ),
+            )
+        )
+        stack.enter_context(
+            patch.object(binary_views, "get_binary", lambda *_a, **_kw: binary_detail_view)
+        )
         yield
