@@ -36,6 +36,7 @@ MOBILE_BINARY_SCANNERS = (
     "binary.secrets",
     "binary.android",
     "binary.android.sdks",
+    "binary.ios",
 )
 _BINARY_SCAN = AnalysisRequest(
     ArtifactKind.BINARY,

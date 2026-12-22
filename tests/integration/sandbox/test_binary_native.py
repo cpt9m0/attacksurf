@@ -38,6 +38,7 @@ from tests.unit.infra.test_scope_guard import StubDns, StubHttp
 ROOT = Path(__file__).resolve().parents[3]
 NATIVE_FIXTURES = ROOT / "tests" / "fixtures" / "binary_native"
 ANDROID_FIXTURES = ROOT / "tests" / "fixtures" / "binary_android"
+IOS_FIXTURES = ROOT / "tests" / "fixtures" / "binary_ios"
 
 pytestmark = [
     pytest.mark.sandbox_runtime,
@@ -273,6 +274,37 @@ def test_apk_native_libraries_are_analyzed_per_abi_in_sandbox(
     hardened_meta = hardened_details["binary"]
     assert isinstance(hardened_meta, dict)
     assert [sl["path"] for sl in hardened_meta["slices"]] == ["lib/arm64-v8a/libhardened.so"]  # type: ignore[index]
+
+
+def test_ipa_binaries_and_framework_versions_are_analyzed_in_sandbox(
+    binary_runner: LauncherSandboxRunner,
+    stage_bytes: Callable[[bytes], UUID],
+) -> None:
+    vuln_findings, vuln_details = _scan_bytes(
+        binary_runner, stage_bytes, (IOS_FIXTURES / "ipa_vulnerable.ipa").read_bytes()
+    )
+    assert vuln_findings == {
+        ("binary.hardening.no_pie", "Payload/VulnApp.app/VulnApp"),
+        ("binary.hardening.unsigned", "Payload/VulnApp.app/VulnApp"),
+        ("binary.hardening.unsigned", "Payload/VulnApp.app/Frameworks/OpenSSL.framework/OpenSSL"),
+    }
+    components = vuln_details["components"]
+    assert isinstance(components, list)
+    assert {(c["name"], c["version"], c["source"]) for c in components} == {  # type: ignore[index]
+        ("OpenSSL", "1.0.2k", "framework_plist"),
+        ("AcmeKit", "2.4.0", "framework_plist"),
+    }
+
+    hardened_findings, hardened_details = _scan_bytes(
+        binary_runner, stage_bytes, (IOS_FIXTURES / "ipa_hardened.ipa").read_bytes()
+    )
+    assert hardened_findings == set()
+    binary_meta = hardened_details["binary"]
+    assert isinstance(binary_meta, dict)
+    assert [sl["path"] for sl in binary_meta["slices"]] == [  # type: ignore[index]
+        "Payload/SafeApp.app/SafeApp",
+        "Payload/SafeApp.app/Frameworks/AcmeKit.framework/AcmeKit",
+    ]
 
 
 def test_elf_with_unsafe_rpath_past_50_entries_is_flagged_in_sandbox(

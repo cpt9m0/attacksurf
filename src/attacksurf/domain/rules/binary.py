@@ -602,6 +602,99 @@ ANDROID_VULNERABLE_LIBRARY = Rule(
     ),
 )
 
+IOS_ATS_DISABLED = Rule(
+    id="binary.ios.ats_disabled",
+    title="iOS IPA disables App Transport Security globally (NSAllowsArbitraryLoads)",
+    description=(
+        "The app bundle's Info.plist sets NSAppTransportSecurity.NSAllowsArbitraryLoads to true, "
+        "disabling Apple's default TLS enforcement across network connections and exposing traffic "
+        "to interception or downgrade attacks."
+    ),
+    default_severity=Severity.MEDIUM,
+    remediation=(
+        "Set NSAllowsArbitraryLoads to false (or remove the key) in $target's Info.plist and "
+        "serve all backend endpoints over HTTPS with TLS 1.2 or higher."
+    ),
+    references=(
+        "https://developer.apple.com/documentation/security/preventing-insecure-network-connections",
+        "https://mas.owasp.org/MASTG/tests/ios/MASVS-NETWORK/MASTG-TEST-0065/",
+    ),
+)
+
+IOS_ATS_EXCEPTIONS = Rule(
+    id="binary.ios.ats_exceptions",
+    title="iOS IPA defines permissive App Transport Security exceptions",
+    description=(
+        "The app bundle's Info.plist relaxes App Transport Security via "
+        "NSAllowsArbitraryLoadsInWebContent, NSAllowsArbitraryLoadsForMedia, or non-loopback "
+        "NSExceptionDomains entries allowing insecure HTTP, TLS below 1.2, or disabled forward "
+        "secrecy."
+    ),
+    default_severity=Severity.LOW,
+    remediation=(
+        "Remove or tighten permissive ATS exceptions in $target's Info.plist so external domains "
+        "require HTTPS, TLS 1.2+, and forward secrecy."
+    ),
+    references=(
+        "https://developer.apple.com/documentation/bundleresources/information-property-list/nsapptransportsecurity",
+        "https://mas.owasp.org/MASTG/tests/ios/MASVS-NETWORK/MASTG-TEST-0065/",
+    ),
+)
+
+IOS_GET_TASK_ALLOW = Rule(
+    id="binary.ios.get_task_allow",
+    title="iOS IPA enables get-task-allow debugging entitlement",
+    description=(
+        "The app's Mach-O code signature entitlements or embedded.mobileprovision enable "
+        "get-task-allow (or com.apple.security.get-task-allow), permitting debuggers to attach "
+        "to the process and inspect or alter memory."
+    ),
+    default_severity=Severity.HIGH,
+    remediation=(
+        "Disable get-task-allow in release builds of $target and re-sign with an App Store, "
+        "Ad Hoc, or Enterprise distribution provisioning profile."
+    ),
+    references=(
+        "https://developer.apple.com/documentation/bundleresources/entitlements/get-task-allow",
+        "https://mas.owasp.org/MASTG/tests/ios/MASVS-RESILIENCE/MASTG-TEST-0083/",
+    ),
+)
+
+IOS_ENCRYPTED_BINARY = Rule(
+    id="binary.ios.encrypted_binary",
+    title="iOS IPA contains FairPlay-encrypted Mach-O binary (limited analysis)",
+    description=(
+        "One or more Mach-O binaries inside the IPA carry LC_ENCRYPTION_INFO or "
+        "LC_ENCRYPTION_INFO_64 with a non-zero cryptid (FairPlay DRM). Static string, banner, and "
+        "code-level checks are limited because attacksurf never decrypts protected applications."
+    ),
+    default_severity=Severity.INFO,
+    remediation=(
+        "Upload an unencrypted build (for example an internal Ad Hoc or pre-App-Store archive) "
+        "of $target if full static binary analysis is required."
+    ),
+    references=("https://mas.owasp.org/MASTG/techniques/ios/MASTG-TECH-0059/",),
+)
+
+IOS_URL_SCHEMES = Rule(
+    id="binary.ios.url_schemes",
+    title="iOS IPA registers custom URL schemes",
+    description=(
+        "The app bundle's Info.plist registers one or more custom non-http(s) URL schemes under "
+        "CFBundleURLTypes. Custom URL schemes lack ownership verification and can be hijacked by "
+        "other installed apps on the same device."
+    ),
+    default_severity=Severity.INFO,
+    remediation=(
+        "Audit the custom URL schemes registered by $target, validate all incoming URL parameters, "
+        "and prefer Universal Links (Associated Domains) for sensitive navigation or OAuth flows."
+    ),
+    references=(
+        "https://developer.apple.com/documentation/xcode/defining-a-custom-url-scheme-for-your-app",
+        "https://mas.owasp.org/MASTG/tests/ios/MASVS-PLATFORM/MASTG-TEST-0070/",
+    ),
+)
+
 BINARY_RULES: tuple[Rule, ...] = (
     NO_PIE,
     NO_NX,
@@ -639,4 +732,9 @@ BINARY_RULES: tuple[Rule, ...] = (
     ANDROID_DEBUG_CERTIFICATE,
     ANDROID_DANGEROUS_PERMISSIONS,
     ANDROID_VULNERABLE_LIBRARY,
+    IOS_ATS_DISABLED,
+    IOS_ATS_EXCEPTIONS,
+    IOS_GET_TASK_ALLOW,
+    IOS_ENCRYPTED_BINARY,
+    IOS_URL_SCHEMES,
 )

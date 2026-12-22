@@ -67,8 +67,9 @@ DB, Redis or Docker credentials. Each part refuses rather than guesses:
   plain `http://` with a host; wall time is at most 840 s, below the proxy's 900 s, so
   the launcher's own kill fires first; `runc` is refused in prod.
 - `catalog.py`: each analyzer's command, wall-time cap, and limits are code (`binary-android`,
-  `binary-android-sdks` reusing `osv-scanner`, `binary-native`, `binary-secrets` reusing `gitleaks`,
-  `gitleaks`, `osv-scanner`, `trivy`, `opengrep`, `repo-verify`), and its image digest comes from
+  `binary-android-sdks` reusing `osv-scanner`, `binary-ios` reusing `binary-native`,
+  `binary-native`, `binary-secrets` reusing `gitleaks`, `gitleaks`, `osv-scanner`, `trivy`,
+  `opengrep`, `repo-verify`), and its image digest comes from
   `SANDBOX_IMAGES_LOCK`
   (default `sandbox-images.lock`); `load_catalog` keeps only analyzers present in both. The
   committed lock pins the multi-arch GHCR images; in dev, `make sandbox-images` writes a local

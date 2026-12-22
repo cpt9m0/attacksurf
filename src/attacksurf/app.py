@@ -9,6 +9,7 @@ from attacksurf.infra.logging import configure_logging, init_request_logging
 from attacksurf.infra.sentry import init_sentry
 from attacksurf.scanners.binary import android as _binary_android  # noqa: F401
 from attacksurf.scanners.binary import android_sdks as _binary_android_sdks  # noqa: F401
+from attacksurf.scanners.binary import ios as _binary_ios  # noqa: F401
 from attacksurf.scanners.binary import native as _binary_native  # noqa: F401
 from attacksurf.scanners.binary import secrets as _binary_secrets  # noqa: F401
 from attacksurf.scanners.code import config as _code_config  # noqa: F401

@@ -29,6 +29,7 @@ from attacksurf.infra.db.models import (
 from attacksurf.infra.scope_guard import ScopeGuard, UnverifiedOwnership
 from attacksurf.scanners.binary import android as _binary_android  # noqa: F401
 from attacksurf.scanners.binary import android_sdks as _binary_android_sdks  # noqa: F401
+from attacksurf.scanners.binary import ios as _binary_ios  # noqa: F401
 from attacksurf.scanners.binary import native as _binary_native  # noqa: F401
 from attacksurf.scanners.binary import secrets as _binary_secrets  # noqa: F401
 from attacksurf.scanners.registry import registry
@@ -192,6 +193,7 @@ def test_apk_scan_persists_android_findings_links_verified_deeplinks_and_merges_
         "binary.secrets",
         "binary.android",
         "binary.android.sdks",
+        "binary.ios",
     }
 
     native_res = SandboxResult(
@@ -349,6 +351,9 @@ def test_apk_scan_persists_android_findings_links_verified_deeplinks_and_merges_
         ).encode(),
     )
     android_sdks_res = _android_sdks_res()
+    ios_res = SandboxResult(
+        0, json.dumps({"version": 1, "status": "ok", "format": "apk", "ios": None}).encode()
+    )
     gate = _gate(
         _FakeSandbox(
             {
@@ -356,13 +361,14 @@ def test_apk_scan_persists_android_findings_links_verified_deeplinks_and_merges_
                 "binary-secrets": secrets_res,
                 "binary-android": android_res,
                 "binary-android-sdks": android_sdks_res,
+                "binary-ios": ios_res,
             }
         )
     )
     events = _RecordingEvents()
 
-    # Run native + secrets + android first: artifact must stay until the 4th analysis job completes.
-    for name in ("binary.native", "binary.secrets", "binary.android"):
+    # Run first 4 jobs: artifact must stay until the 5th analysis job completes.
+    for name in ("binary.native", "binary.secrets", "binary.android", "binary.android.sdks"):
         binary_scans.run_binary_scan(
             db_session,
             org_a,
@@ -379,7 +385,7 @@ def test_apk_scan_persists_android_findings_links_verified_deeplinks_and_merges_
     binary_scans.run_binary_scan(
         db_session,
         org_a,
-        analysis_jobs["binary.android.sdks"].id,
+        analysis_jobs["binary.ios"].id,
         store=store,
         policy=POLICY_ZERO,
         registry=registry,

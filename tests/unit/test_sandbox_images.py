@@ -28,6 +28,7 @@ from attacksurf.domain.scanners import AssetRef
 from attacksurf.sandbox_launcher.container import SANDBOX_USER
 from attacksurf.sandbox_launcher.stream import MAX_STDOUT_BYTES
 from attacksurf.scanners.binary.android_output import parse_binary_android_output
+from tests.fixtures.binary_ios.build_ipas import _der_tlv, make_cms_mobileprovision
 
 ROOT = Path(__file__).resolve().parents[2]
 IMAGES = ROOT / "sandbox" / "images"
@@ -501,8 +502,20 @@ def test_binary_native_image_matches_base_runs_as_sandbox_user_and_pins_lief() -
         "COPY --chmod=0644 sandbox/images/binary-native/signatures.py "
         "/opt/binary-native/signatures.py"
     )
+    copy_ipa_common = (
+        "COPY --chmod=0644 sandbox/images/binary-native/ipa_common.py "
+        "/opt/binary-native/ipa_common.py"
+    )
+    copy_ios = (
+        "COPY --chmod=0755 sandbox/images/binary-native/analyze_ios.py "
+        "/opt/binary-native/analyze_ios.py"
+    )
     assert copy_sig in dockerfile
+    assert copy_ipa_common in dockerfile
+    assert copy_ios in dockerfile
     assert (image_dir / "signatures.py").is_file()
+    assert (image_dir / "ipa_common.py").is_file()
+    assert (image_dir / "analyze_ios.py").is_file()
     reqs = (image_dir / "requirements.txt").read_text()
     assert "lief==1.0.0" in reqs
     assert "--hash=sha256:" in reqs
@@ -537,6 +550,206 @@ def test_binary_android_image_matches_base_runs_as_sandbox_user_and_pins_androgu
     notice = (ROOT / "NOTICE").read_text()
     assert "androguard 4.1.4" in notice
     assert "apkInspector 1.3.7" in notice
+
+
+def _load_ipa_common(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    stub_lief = ModuleType("lief")
+    stub_lief.logging = SimpleNamespace(disable=lambda: None)  # type: ignore[attr-defined]
+    stub_lief.MachO = SimpleNamespace(Binary=object)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "lief", stub_lief)
+    spec = importlib.util.spec_from_file_location(
+        "binary_native_ipa_common", IMAGES / "binary-native" / "ipa_common.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_ipa_common_rejects_xml_entity_and_polyglot_app_bundles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ipa_common = _load_ipa_common(monkeypatch)
+    with pytest.raises(ipa_common.BinaryRejected, match="corrupt_binary"):
+        ipa_common.parse_plist_bytes(
+            b'<?xml version="1.0"?><!DOCTYPE plist [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>'
+            b"<plist><dict/></plist>"
+        )
+
+    polyglot = tmp_path / "poly.ipa"
+    with zipfile.ZipFile(polyglot, "w") as zf:
+        zf.writestr("Payload/One.app/Info.plist", b"")
+        zf.writestr("Payload/Two.app/Info.plist", b"")
+    with (
+        zipfile.ZipFile(polyglot, "r") as zf,
+        pytest.raises(ipa_common.BinaryRejected, match="corrupt_binary"),
+    ):
+        ipa_common.find_app_bundle(zf)
+
+    traversal = tmp_path / "slip.ipa"
+    with zipfile.ZipFile(traversal, "w") as zf:
+        zf.writestr("Payload/One.app/../../evil", b"x")
+    with (
+        zipfile.ZipFile(traversal, "r") as zf,
+        pytest.raises(ipa_common.BinaryRejected, match="corrupt_binary"),
+    ):
+        ipa_common.read_bounded_zip_entry(zf, zf.infolist()[0], 1024)
+
+
+def test_ipa_common_unwraps_ber_indefinite_cms_and_der_entitlements(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ipa_common = _load_ipa_common(monkeypatch)
+    cms = make_cms_mobileprovision(
+        {"Name": "BER Profile", "Entitlements": {"get-task-allow": True}},
+        ber_indefinite=True,
+    )
+    unwrapped = ipa_common.extract_cms_signed_data_content(cms)
+    parsed = ipa_common.parse_plist_bytes(unwrapped)
+    assert parsed["Name"] == "BER Profile"
+    assert parsed["Entitlements"]["get-task-allow"] is True
+
+    # Construct minimal ASN.1 DER entitlements blob matching Apple CoreEntitlements format:
+    # [APPLICATION 16](INTEGER 1, [CONTEXT-SPECIFIC 16](SEQ(key, bool), SEQ(key, SEQ(str))))
+    key_node = _der_tlv(0x0C, b"get-task-allow")
+    val_node = _der_tlv(0x01, b"\xff")
+    pair = _der_tlv(0x30, key_node + val_node)
+    assoc_pair = _der_tlv(
+        0x30,
+        _der_tlv(0x0C, b"com.apple.developer.associated-domains")
+        + _der_tlv(0x30, _der_tlv(0x0C, b"applinks:app.acme.example")),
+    )
+    der_blob = _der_tlv(0x70, _der_tlv(0x02, b"\x01") + _der_tlv(0xB0, pair + assoc_pair))
+    assert ipa_common.parse_der_entitlements(der_blob) == {
+        "get-task-allow": True,
+        "com.apple.developer.associated-domains": ["applinks:app.acme.example"],
+    }
+
+
+def _load_binary_native_module(
+    monkeypatch: pytest.MonkeyPatch, name: str, filename: str
+) -> ModuleType:
+    stub_lief = ModuleType("lief")
+    stub_lief.logging = SimpleNamespace(disable=lambda: None)  # type: ignore[attr-defined]
+    stub_lief.MachO = SimpleNamespace(Binary=object)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "lief", stub_lief)
+    spec = importlib.util.spec_from_file_location(name, IMAGES / "binary-native" / filename)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_ipa_common_rejects_malformed_xml_utf16_entity_corrupt_deflate_and_long_oid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ipa_common = _load_ipa_common(monkeypatch)
+
+    # Malformed XML raises ExpatError in plistlib; must map to corrupt_binary.
+    with pytest.raises(ipa_common.BinaryRejected, match="corrupt_binary"):
+        ipa_common.parse_plist_bytes(b"<plist><dict><unclosed>")
+
+    # UTF-16 XML plist with <!ENTITY bypasses ASCII regex; expat handler must reject it.
+    utf16_entity = (
+        '<?xml version="1.0" encoding="UTF-16"?>'
+        '<!DOCTYPE plist [<!ENTITY xxe "boom">]>'
+        "<plist><dict/></plist>"
+    ).encode("utf-16")
+    with pytest.raises(ipa_common.BinaryRejected, match="corrupt_binary"):
+        ipa_common.parse_plist_bytes(utf16_entity)
+
+    # Standard Apple DOCTYPE plist without entity declarations continues to parse.
+    valid_xml = (
+        b'<?xml version="1.0" encoding="UTF-8"?>'
+        b'<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+        b'"http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+        b'<plist version="1.0"><dict><key>k</key><string>v</string></dict></plist>'
+    )
+    assert ipa_common.parse_plist_bytes(valid_xml) == {"k": "v"}
+
+    # Corrupt Deflate block header raises zlib.error; must map to corrupt_binary.
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("a.txt", b"hello world " * 500)
+    raw = bytearray(buf.getvalue())
+    raw[35] = 0x06
+    bad_zip = tmp_path / "bad_deflate.zip"
+    bad_zip.write_bytes(raw)
+    with (
+        zipfile.ZipFile(bad_zip, "r") as zf,
+        pytest.raises(ipa_common.BinaryRejected, match="corrupt_binary"),
+    ):
+        ipa_common.read_bounded_zip_entry(zf, zf.infolist()[0], 1024 * 1024)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    with (
+        zipfile.ZipFile(bad_zip, "r") as zf,
+        pytest.raises(ipa_common.BinaryRejected, match="corrupt_binary"),
+    ):
+        ipa_common.extract_zip_entry_to_scratch(
+            zf, zf.infolist()[0], str(scratch), max_bytes=1024 * 1024
+        )
+    assert list(scratch.iterdir()) == []
+
+    # Oversized OID must reject cleanly instead of raising int_max_str_digits ValueError.
+    long_oid = b"\x2a" + b"\x81" * 100 + b"\x01"
+    with pytest.raises(ipa_common.BinaryRejected, match="corrupt_binary"):
+        ipa_common._decode_oid(long_oid)
+    # X.509 summary swallows BinaryRejected and preserves sha256.
+    bad_cert = _der_tlv(0x30, _der_tlv(0x30, b"\x00" * 4))
+    assert len(ipa_common.parse_x509_cert_summary(bad_cert)["sha256"]) == 64
+
+
+def test_analyze_ios_skips_non_printable_framework_preserves_weak_ats_and_plus_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    analyze_ios = _load_binary_native_module(
+        monkeypatch, "binary_native_analyze_ios", "analyze_ios.py"
+    )
+    signatures = _load_binary_native_module(
+        monkeypatch, "binary_native_signatures", "signatures.py"
+    )
+
+    # Non-printable framework name is skipped in both analyze_ios and signatures.
+    ipa_path = tmp_path / "ctrl.ipa"
+    with zipfile.ZipFile(ipa_path, "w") as zf:
+        zf.writestr("Payload/App.app/Frameworks/\x07.framework/Info.plist", b"")
+    with zipfile.ZipFile(ipa_path, "r") as zf:
+        by_name = {info.filename: info for info in zf.infolist() if not info.is_dir()}
+        assert analyze_ios._collect_framework_entries(zf, by_name, "Payload/App.app") == []
+    assert (
+        signatures.extract_components_from_frameworks(
+            [{"name": "\x07", "evidence": "Frameworks/bad/Info.plist"}]
+        )
+        == []
+    )
+
+    # ATS preserves fine-grained override presence even when False, and keeps weak domains on cap.
+    exceptions = {f"a{i:02d}-benign.example": {"NSIncludesSubdomains": True} for i in range(55)}
+    exceptions["zz-weak.example"] = {"NSExceptionAllowsInsecureHTTPLoads": True}
+    ats = analyze_ios._extract_ats(
+        {
+            "NSAppTransportSecurity": {
+                "NSAllowsArbitraryLoads": True,
+                "NSAllowsLocalNetworking": False,
+                "NSExceptionDomains": exceptions,
+            }
+        }
+    )
+    assert ats["has_fine_grained_override"] is True
+    assert ats["allows_local_networking"] is False
+    assert ats["exception_domains_truncated"] is True
+    assert len(ats["exception_domains"]) == analyze_ios.MAX_EXCEPTION_DOMAINS
+    assert any(d["domain"] == "zz-weak.example" for d in ats["exception_domains"])
+
+    # Associated domain mode supports '+' (Apple's developer+managed).
+    parsed = analyze_ios._parse_associated_domain(
+        "applinks:app.acme.example?mode=developer+managed"
+    )
+    assert parsed is not None
+    assert parsed["mode"] == "developer+managed"
 
 
 def test_binary_native_rejects_apk_lib_ratio_bomb_and_path_traversal(

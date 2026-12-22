@@ -35,7 +35,7 @@ class DetectedComponent(BaseModel):
     name: str = Field(min_length=1, max_length=64)
     display_name: str = Field(min_length=1, max_length=64)
     version: str | None = Field(default=None, min_length=1, max_length=64)
-    source: Literal["embedded_string", "soname", "import"]
+    source: Literal["framework_plist", "embedded_string", "soname", "import"]
     evidence: str = Field(min_length=1, max_length=128)
 
 
@@ -76,7 +76,7 @@ BINARY_COMPONENT_CPES: Mapping[str, tuple[tuple[str, str], ...]] = MappingProxyT
 
 
 def _source_confidence(source: str) -> Confidence:
-    return Confidence.MEDIUM if source == "embedded_string" else Confidence.LOW
+    return Confidence.MEDIUM if source in {"embedded_string", "framework_plist"} else Confidence.LOW
 
 
 def _bounded_component_evidence(
@@ -151,7 +151,12 @@ def match_binary_components(
         comps, merged_vulns, cpes = grouped[name]
         ordered_comps = sorted(
             comps,
-            key=lambda c: (c.source != "embedded_string", c.source, str(c.version), c.evidence),
+            key=lambda c: (
+                c.source not in {"embedded_string", "framework_plist"},
+                c.source,
+                str(c.version),
+                c.evidence,
+            ),
         )
         ordered_vulns = sort_vulnerabilities(list(merged_vulns.values()))
         versions = list(dict.fromkeys(str(c.version) for c in ordered_comps))
@@ -159,7 +164,7 @@ def match_binary_components(
         evidences = list(dict.fromkeys(c.evidence for c in ordered_comps))
         confidence = (
             Confidence.MEDIUM
-            if any(c.source == "embedded_string" for c in ordered_comps)
+            if any(c.source in {"embedded_string", "framework_plist"} for c in ordered_comps)
             else _source_confidence(ordered_comps[0].source)
         )
         evidence_data = _bounded_component_evidence(

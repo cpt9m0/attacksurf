@@ -233,6 +233,25 @@ cleartext endpoints.
 | `binary.android.dangerous_permissions` | `info` | Android APK requests dangerous runtime permissions | [Android Permissions](https://developer.android.com/guide/topics/permissions/overview#runtime) |
 | `binary.android.vulnerable_library` | `medium` *(CVSS + KEV bump)* | Android APK bundles a third-party library with known vulnerabilities | [OSV](https://osv.dev/), [NVD](https://nvd.nist.gov/), [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog), [FIRST EPSS](https://www.first.org/epss/) |
 
+### iOS IPA Analysis (`binary.ios`)
+
+| Rule ID | Default severity | Title | References |
+|---|---|---|---|
+| `binary.ios.ats_disabled` | `medium` | iOS IPA disables App Transport Security globally (`NSAllowsArbitraryLoads`) | [Preventing Insecure Network Connections](https://developer.apple.com/documentation/security/preventing-insecure-network-connections), [OWASP MASTG-TEST-0065](https://mas.owasp.org/MASTG/tests/ios/MASVS-NETWORK/MASTG-TEST-0065/) |
+| `binary.ios.ats_exceptions` | `low` | iOS IPA defines permissive App Transport Security exceptions | [NSAppTransportSecurity](https://developer.apple.com/documentation/bundleresources/information-property-list/nsapptransportsecurity), [OWASP MASTG-TEST-0065](https://mas.owasp.org/MASTG/tests/ios/MASVS-NETWORK/MASTG-TEST-0065/) |
+| `binary.ios.get_task_allow` | `high` | iOS IPA enables `get-task-allow` debugging entitlement | [Apple get-task-allow](https://developer.apple.com/documentation/bundleresources/entitlements/get-task-allow), [OWASP MASTG-TEST-0083](https://mas.owasp.org/MASTG/tests/ios/MASVS-RESILIENCE/MASTG-TEST-0083/) |
+| `binary.ios.encrypted_binary` | `info` | iOS IPA contains FairPlay-encrypted Mach-O binary (limited analysis) | [OWASP MASTG-TECH-0059](https://mas.owasp.org/MASTG/techniques/ios/MASTG-TECH-0059/) |
+| `binary.ios.url_schemes` | `info` | iOS IPA registers custom URL schemes | [Custom URL Schemes](https://developer.apple.com/documentation/xcode/defining-a-custom-url-scheme-for-your-app), [OWASP MASTG-TEST-0070](https://mas.owasp.org/MASTG/tests/ios/MASVS-PLATFORM/MASTG-TEST-0070/) |
+
+The `binary-ios` analyzer runs inside the `binary-native` image (`image_key="binary-native"`),
+parsing `Payload/*.app/Info.plist` via stdlib `plistlib`, Mach-O `LC_CODE_SIGNATURE` entitlements
+and FairPlay `cryptid` via LIEF, and `embedded.mobileprovision` via a bounded pure-stdlib ASN.1
+DER/BER CMS `SignedData` reader. Associated Domains (`com.apple.developer.associated-domains`)
+feed verified-root `RelationKind.REFERENCES` asset-graph links (`#96`). `binary.native` inspects the
+main Mach-O binary and bundled frameworks/dylibs (`no_pie`, `unsigned`, skipping macOS-only
+`no_hardened_runtime` and duplicate `get_task_allow`), and records framework `Info.plist` versions
+(`source="framework_plist"`) in `Asset.details["components"]` for CVE matching (`#104`).
+
 ### Code Analysis (`code.secrets`)
 
 | Rule ID | Default severity | Title | References |

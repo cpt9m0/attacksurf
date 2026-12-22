@@ -3,6 +3,8 @@ analysis scanner."""
 
 from attacksurf.domain.scope import HttpPermission
 from attacksurf.scanners.binary import android as _binary_android  # noqa: F401
+from attacksurf.scanners.binary import android_sdks as _binary_android_sdks  # noqa: F401
+from attacksurf.scanners.binary import ios as _binary_ios  # noqa: F401
 from attacksurf.scanners.binary import native as _binary_native  # noqa: F401
 from attacksurf.scanners.binary import secrets as _binary_secrets  # noqa: F401
 from attacksurf.scanners.code import config as _code_config  # noqa: F401
@@ -137,6 +139,7 @@ def test_binary_static_profile_is_analysis_only_and_not_public() -> None:
         "binary.secrets",
         "binary.android",
         "binary.android.sdks",
+        "binary.ios",
     )
     scanner = registry.get("binary.native")
     assert scanner.queue == "analysis"
@@ -158,6 +161,11 @@ def test_binary_static_profile_is_analysis_only_and_not_public() -> None:
     assert sdks_scanner.grant.http is HttpPermission.NONE
     assert sdks_scanner.grant.dns_lookups == 0
     assert sdks_scanner.grant.sandbox_analyzers == frozenset({"binary-android-sdks"})
+    ios_scanner = registry.get("binary.ios")
+    assert ios_scanner.queue == "analysis"
+    assert ios_scanner.grant.http is HttpPermission.NONE
+    assert ios_scanner.grant.dns_lookups == 0
+    assert ios_scanner.grant.sandbox_analyzers == frozenset({"binary-ios"})
 
 
 def test_code_profile_is_analysis_only_and_not_public() -> None:

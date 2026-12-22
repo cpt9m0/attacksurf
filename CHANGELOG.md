@@ -13,6 +13,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   the scheduler the container was OOM-killed in a loop (`#257`).
 
 ### Added
+- Static iOS IPA analysis (`#107`, ADR 0046): added the `binary-ios` analyzer (reusing the
+  `binary-native` image via `image_key="binary-native"`) parsing `Payload/*.app/Info.plist`
+  (XML and `bplist00`), Mach-O `LC_CODE_SIGNATURE` entitlements (XML/bplist and DER fallback) and
+  FairPlay `cryptid` headers via LIEF, and `embedded.mobileprovision` via a bounded pure-stdlib
+  ASN.1 DER/BER CMS `SignedData` parser; added `binary.ios` scanner and five rules
+  (`binary.ios.ats_disabled`, `ats_exceptions`, `get_task_allow`, `encrypted_binary`,
+  `url_schemes`), Associated Domains `StaticReference` linking via `#96`, extended `binary.native`
+  to inspect IPA main Mach-O binaries and bundled frameworks/dylibs (skipping macOS-only
+  `no_hardened_runtime` and duplicate `get_task_allow`, and feeding framework `Info.plist` versions
+  into `Asset.details["components"]` and CVE matching), and added synthetic unsigned fixture IPAs
+  under `tests/fixtures/binary_ios/`.
 - Android APK SDK inventory and vulnerable library detection (`#106`, ADR 0045): added stdlib-only
   `sandbox_tools/android_sdks.py` (reusing the `osv-scanner` image via `image_key` as
   `binary-android-sdks` with read-only `/data/osv`), detecting bundled SDKs and privacy trackers

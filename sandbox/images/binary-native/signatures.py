@@ -29,7 +29,12 @@ class ScanLimitExceeded(Exception):
 
 
 _BOUNDARY = rb"(?=[\s\x00,;:/)\]'\"-]|$)"
-_SOURCE_RANK: Final[dict[str, int]] = {"import": 0, "soname": 1, "embedded_string": 2}
+_SOURCE_RANK: Final[dict[str, int]] = {
+    "import": 0,
+    "soname": 1,
+    "embedded_string": 2,
+    "framework_plist": 3,
+}
 _MAX_STANDALONE_CANDIDATES: Final = 8
 _BZIP2_MARKERS: Final = (b"bzip2", b"BZ2_bzlibVersion", b"combined CRC =")
 _BZIP2_DATE_ANCHORS: Final = (
@@ -824,6 +829,87 @@ def extract_components_from_libraries(
                     }
                 )
                 break
+    return results
+
+
+# Known native C library framework names / bundle-ID suffixes mapped to canonical component slugs
+# matching `attacksurf.scanners.binary.components.BINARY_COMPONENT_CPES`.
+_FRAMEWORK_ALIASES: Final[tuple[tuple[re.Pattern[str], str, str], ...]] = (
+    (re.compile(r"^(?:openssl|libssl|libcrypto)$"), "openssl", "OpenSSL"),
+    (re.compile(r"^(?:zlib|libz)$"), "zlib", "zlib"),
+    (re.compile(r"^(?:curl|libcurl)$"), "curl", "libcurl"),
+    (re.compile(r"^(?:sqlite|sqlite3|libsqlite3)$"), "sqlite", "SQLite"),
+    (re.compile(r"^(?:libpng|png)$"), "libpng", "libpng"),
+    (re.compile(r"^(?:libxml2|xml2)$"), "libxml2", "libxml2"),
+    (re.compile(r"^(?:expat|libexpat)$"), "expat", "Expat"),
+    (re.compile(r"^(?:libssh2|ssh2)$"), "libssh2", "libssh2"),
+    (re.compile(r"^(?:libssh|ssh)$"), "libssh", "libssh"),
+    (re.compile(r"^(?:bzip2|libbz2|bz2)$"), "bzip2", "bzip2"),
+    (re.compile(r"^(?:xz|liblzma|lzma)$"), "xz", "XZ Utils"),
+    (re.compile(r"^(?:zstd|zstandard|libzstd)$"), "zstd", "Zstandard"),
+    (re.compile(r"^(?:libjpeg[-_]?turbo|turbojpeg|jpeg)$"), "libjpeg_turbo", "libjpeg-turbo"),
+    (re.compile(r"^(?:libtiff|tiff)$"), "libtiff", "libtiff"),
+    (re.compile(r"^(?:pcre2|libpcre2)$"), "pcre2", "PCRE2"),
+    (re.compile(r"^(?:nghttp2|libnghttp2)$"), "nghttp2", "nghttp2"),
+    (re.compile(r"^(?:mbedtls|mbed[-_]?tls|libmbedtls)$"), "mbedtls", "Mbed TLS"),
+    (re.compile(r"^(?:wolfssl|libwolfssl)$"), "wolfssl", "wolfSSL"),
+    (re.compile(r"^(?:freetype|freetype2|libfreetype)$"), "freetype", "FreeType"),
+    (re.compile(r"^(?:lua|liblua)$"), "lua", "Lua"),
+    (re.compile(r"^(?:libarchive|archive)$"), "libarchive", "libarchive"),
+    (re.compile(r"^(?:gnutls|libgnutls)$"), "gnutls", "GnuTLS"),
+    (re.compile(r"^(?:c[-_]?ares|libcares)$"), "c_ares", "c-ares"),
+    (re.compile(r"^(?:libwebp|webp)$"), "libwebp", "libwebp"),
+)
+
+
+def _slugify_framework(name: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+    return (slug[:64] or "framework").strip("_") or "framework"
+
+
+def extract_components_from_frameworks(
+    frameworks: Iterable[dict[str, str | None]],
+) -> list[dict[str, str | None]]:
+    """Map iOS `Frameworks/<Name>.framework/Info.plist` metadata to component records."""
+    results: list[dict[str, str | None]] = []
+    for fw in frameworks:
+        raw_name = (fw.get("name") or "").strip()
+        if not raw_name:
+            continue
+        bundle_id = (fw.get("bundle_id") or "").strip()
+        version_raw = fw.get("short_version") or fw.get("version")
+        version = _clean_text(version_raw, 64).strip() or None if version_raw else None
+        evidence_path = _clean_text(
+            fw.get("evidence") or f"Frameworks/{raw_name}.framework/Info.plist"
+        )
+
+        candidates = [raw_name.lower()]
+        if bundle_id:
+            candidates.append(bundle_id.rsplit(".", 1)[-1].lower())
+
+        canonical_slug: str | None = None
+        display_name = _clean_text(raw_name, 64).strip()
+        evidence_path = evidence_path.strip()
+        if not display_name or not evidence_path:
+            continue
+        for cand in candidates:
+            for pattern, slug, pretty in _FRAMEWORK_ALIASES:
+                if pattern.fullmatch(cand):
+                    canonical_slug = slug
+                    display_name = pretty
+                    break
+            if canonical_slug is not None:
+                break
+
+        results.append(
+            {
+                "name": canonical_slug or _slugify_framework(raw_name),
+                "display_name": display_name,
+                "version": version,
+                "source": "framework_plist",
+                "evidence": evidence_path,
+            }
+        )
     return results
 
 
