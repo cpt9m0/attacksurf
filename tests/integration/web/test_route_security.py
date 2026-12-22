@@ -55,6 +55,7 @@ class RouteSpec:
 
 ROUTE_MATRIX: tuple[RouteSpec, ...] = (
     # Public routes
+    RouteSpec("ui.landing", "GET", "public"),
     RouteSpec("auth.login", "GET", "public"),
     RouteSpec("auth.login", "POST", "public"),
     RouteSpec("auth.signup", "GET", "public"),
@@ -247,7 +248,8 @@ def _url_for_spec(spec: RouteSpec, ids: SeededOrg) -> str:
         "health.healthz": "/healthz",
         "static": "/static/css/app.css",
         "webhooks.github": "/webhooks/github",
-        "ui.dashboard": "/",
+        "ui.landing": "/",
+        "ui.dashboard": "/dashboard",
         "ui.assets": "/assets",
         "ui.add_domain": "/assets",
         "ui.add_url": "/assets/url",

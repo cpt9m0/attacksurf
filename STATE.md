@@ -2,35 +2,32 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-21 · **Branch:** `107-ios-ipa-analysis` · **Issue:** #107 (Analyze iOS IPA bundles)
+**Updated:** 2026-12-22 · **Branch:** `263-public-landing-page` · **Issue:** #263 (Public landing page at `/` and dashboard at `/dashboard`)
 
 ## Status
 
-Done: #107 (static iOS IPA bundle analysis) is open as PR #261 on `107-ios-ipa-analysis` with
-review findings addressed (CoreEntitlements `0xB0` DER tag, strict XML/plist/ZIP/OID error and
-resource bounds, iOS 10+ ATS override handling, non-printable framework name filtering, and fat
-slice location disambiguation). #259 / PR #260, #106 / PR #256, and #257 / PR #258 are merged.
+Done: #263 is implemented on branch `263-public-landing-page` in worktree
+`/Users/ali/Projects/attacksurf-263-landing` (branched off `main` at `74170fb`).
 
 ## Last task
 
-- Added the `binary-ios` sandbox analyzer reusing `binary-native` (`image_key="binary-native"`) with
-  shared bounded helpers (`ipa_common.py`) and `analyze_ios.py` parsing `Payload/*.app/Info.plist`,
-  LIEF Mach-O `LC_CODE_SIGNATURE` entitlements (XML/bplist + DER fallback) and FairPlay `cryptid`,
-  and pure-stdlib DER/BER CMS `embedded.mobileprovision`.
-- Added 5 `binary.ios.*` rules (`ats_disabled`, `ats_exceptions`, `get_task_allow`,
-  `encrypted_binary`, `url_schemes`), `binary.ios` scanner plugin, Associated Domains
-  `StaticReference` linking (`#96`), and extended `binary.native` to analyze IPA main binaries and
-  bundled frameworks/dylibs (skipping macOS-only `no_hardened_runtime` and duplicate
-  `get_task_allow`; adding `framework_plist` version components for CVE matching).
-- Wired `binary.ios` into `BINARY_STATIC_PROFILE`, `MOBILE_BINARY_SCANNERS`, `app.py`, and
-  `workers/app.py`; added synthetic unsigned IPA fixtures (`tests/fixtures/binary_ios/`),
-  unit/integration/sandbox tests, ADR 0046, docs/changelog updates, and refreshed the multi-arch
-  `binary-native` digest in `sandbox-images.lock`.
+- Added public `GET /` (`ui.landing` in `PUBLIC_ENDPOINTS`) with `layouts/public.html` and
+  `pages/landing.html` using the dark-first **Surface Map Atlas** design
+  (`data-default-theme="dark"`, full light-theme parity, strict CSP, zero external CDNs).
+- Moved authenticated `ui.dashboard` from `GET /` to `GET /dashboard` (keeping login gate and
+  `url_for("ui.dashboard")` redirects intact).
+- Exposed `is_signup_open()` from `web/auth.py` so `/` adapts CTAs across signed-out open signup,
+  signed-out closed signup, and signed-in states (with CSRF-protected `POST /logout`).
+- Updated `theme.js` (`data-default-theme` fallback), `app.js` (cross-tab `storage` sync),
+  `tokens.css` (new Atlas & terminal tokens + no-JS dark-default selector), `icons.svg` (6 Lucide
+  symbols), `app.css` (tokens-only landing styles), and `layouts/auth.html` (brand link to `/`).
+- Updated unit, integration, and E2E tests plus `scripts/capture_screenshots.py` for `/dashboard`
+  and added `tests/e2e/web/test_landing_layout.py` and WCAG contrast assertions in
+  `tests/unit/web/test_design_tokens.py`.
 
 ## Next step
 
-Wait for CI / final review on PR #261 and merge, then start `#108` (Binaries UI: binary list,
-detail, hardening matrix, and Android/iOS panel).
+Open/review/merge the PR for #263.
 
 ## Open threads
 

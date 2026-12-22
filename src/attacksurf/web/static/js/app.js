@@ -8,6 +8,15 @@ document.addEventListener("alpine:init", function () {
     return {
       // "true"/"false" string for aria-pressed: screen readers announce the current theme.
       pressed: root.getAttribute("data-theme") === "dark" ? "true" : "false",
+      init: function () {
+        var self = this;
+        window.addEventListener("storage", function (event) {
+          if (event.key !== "theme") return;
+          if (event.newValue !== "light" && event.newValue !== "dark") return;
+          root.setAttribute("data-theme", event.newValue);
+          self.pressed = event.newValue === "dark" ? "true" : "false";
+        });
+      },
       toggle: function () {
         var next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
         root.setAttribute("data-theme", next);

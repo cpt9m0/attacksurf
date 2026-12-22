@@ -97,7 +97,7 @@ from attacksurf.web import export as export_module
 from attacksurf.web import github as github_web
 from attacksurf.web import uploads
 from attacksurf.web.asset_params import parse_asset_filter
-from attacksurf.web.auth import get_settings, require_role
+from attacksurf.web.auth import get_settings, is_signup_open, require_role
 from attacksurf.web.db import get_session
 from attacksurf.web.finding_params import filter_args as finding_filter_args
 from attacksurf.web.finding_params import parse_finding_filter
@@ -182,6 +182,12 @@ def _filesize(value: int | None) -> str:
 
 
 @bp.get("/")
+def landing() -> Response:
+    can_signup = False if current_user.is_authenticated else is_signup_open()
+    return render_page("pages/landing.html", signup_open=can_signup)
+
+
+@bp.get("/dashboard")
 def dashboard() -> Response:
     session = get_session()
     org_id = _org_id()

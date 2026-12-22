@@ -44,10 +44,10 @@ def test_signup_logout_login_round_trip(db_app: Flask, db_session: Session) -> N
     client = db_app.test_client()
 
     _signup(client, "alice@example.com", "Acme")
-    assert "alice@example.com · Acme" in client.get("/").get_data(as_text=True)
+    assert "alice@example.com · Acme" in client.get("/dashboard").get_data(as_text=True)
 
-    client.post("/logout", data={"csrf_token": _token(client, "/")})
-    assert client.get("/").status_code == 302
+    client.post("/logout", data={"csrf_token": _token(client, "/dashboard")})
+    assert client.get("/dashboard").status_code == 302
 
     assert _login(client, "alice@example.com") == 302
     assert client.get("/findings").status_code == 200
@@ -58,10 +58,10 @@ def test_signup_logout_login_round_trip(db_app: Flask, db_session: Session) -> N
 def test_wrong_password_is_rejected_and_audited(db_app: Flask, db_session: Session) -> None:
     client = db_app.test_client()
     _signup(client, "alice@example.com")
-    client.post("/logout", data={"csrf_token": _token(client, "/")})
+    client.post("/logout", data={"csrf_token": _token(client, "/dashboard")})
 
     assert _login(client, "alice@example.com", "wrong password!") == 422
-    assert client.get("/").status_code == 302
+    assert client.get("/dashboard").status_code == 302
     assert db_session.scalar(select(AuditLog).where(AuditLog.action == "user.login_failed"))
 
 
@@ -73,7 +73,7 @@ def test_deactivated_user_loses_access_on_next_request(db_app: Flask, db_session
     user.is_active = False
     db_session.commit()
 
-    assert client.get("/").status_code == 302
+    assert client.get("/dashboard").status_code == 302
 
 
 def test_each_user_sees_only_their_own_org(db_app: Flask) -> None:
@@ -81,10 +81,38 @@ def test_each_user_sees_only_their_own_org(db_app: Flask) -> None:
     _signup(alice, "alice@example.com", "Acme")
     _signup(bob, "bob@example.com", "Globex")
 
-    alice_html = alice.get("/").get_data(as_text=True)
-    bob_html = bob.get("/").get_data(as_text=True)
+    alice_html = alice.get("/dashboard").get_data(as_text=True)
+    bob_html = bob.get("/dashboard").get_data(as_text=True)
 
     assert "Acme" in alice_html
     assert "Globex" not in alice_html
     assert "Globex" in bob_html
     assert "Acme" not in bob_html
+
+
+def test_landing_page_auth_and_logout_round_trip(db_app: Flask, db_session: Session) -> None:
+    anon = db_app.test_client()
+    anon_html = anon.get("/").get_data(as_text=True)
+    assert "Start free" in anon_html
+    assert 'href="/signup"' in anon_html
+
+    _signup(anon, "alice@example.com", "Acme")
+    auth_html = anon.get("/").get_data(as_text=True)
+    assert "Open dashboard" in auth_html
+    assert 'href="/dashboard"' in auth_html
+    assert 'action="/logout"' in auth_html
+    assert "Start free" not in auth_html
+
+    resp = anon.post("/logout", data={"csrf_token": _token(anon, "/")})
+    assert resp.status_code == 302
+    assert resp.headers["Location"] == "/login"
+    assert anon.get("/dashboard").status_code == 302
+
+    # When signups are disabled and users exist, / hides /signup and shows Self-host.
+    settings = db_app.extensions["auth_settings"].model_copy(update={"allow_signup": False})
+    db_app.extensions["auth_settings"] = settings
+    closed_html = anon.get("/").get_data(as_text=True)
+    assert "Start free" not in closed_html
+    assert 'href="/signup"' not in closed_html
+    assert 'href="/login"' in closed_html
+    assert "Self-host" in closed_html

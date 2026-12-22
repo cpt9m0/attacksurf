@@ -124,12 +124,14 @@ def build_screen_specs(
             raise RuntimeError("simulated error")
 
         with patch_populated_ui(), patch.object(finding_views, "get_dashboard", _boom):
-            resp = admin_client.get("/")
+            resp = admin_client.get("/dashboard")
             if resp.status_code != HTTPStatus.INTERNAL_SERVER_ERROR:
                 raise RuntimeError(f"Expected 500 for simulated error, got {resp.status_code}")
             return resp.get_data(as_text=True)
 
     return (
+        ScreenSpec("00-landing-anon", "Landing (signed out)", _with_empty("/", anon_client)),
+        ScreenSpec("00b-landing-auth", "Landing (signed in)", _with_empty("/", admin_client)),
         ScreenSpec("01-login", "Log in", _with_populated("/login", anon_client)),
         ScreenSpec(
             "02-login-error",
@@ -137,8 +139,8 @@ def build_screen_specs(
             lambda _c: _render_login_error_with_fixtures(anon_client),
         ),
         ScreenSpec("03-signup", "Sign up", _with_empty("/signup", anon_client)),
-        ScreenSpec("04-dashboard-empty", "Dashboard (empty)", _with_empty("/")),
-        ScreenSpec("05-dashboard", "Dashboard (populated)", _with_populated("/")),
+        ScreenSpec("04-dashboard-empty", "Dashboard (empty)", _with_empty("/dashboard")),
+        ScreenSpec("05-dashboard", "Dashboard (populated)", _with_populated("/dashboard")),
         ScreenSpec("06-assets-empty", "Assets (empty)", _with_empty("/assets")),
         ScreenSpec("07-assets", "Assets (populated)", _with_populated("/assets")),
         ScreenSpec(

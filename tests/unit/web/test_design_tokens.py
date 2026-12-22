@@ -38,6 +38,12 @@ TEXT_PAIRS: tuple[tuple[str, str], ...] = (
     ("--pill-good-fg", "--pill-good-bg"),
     ("--pill-bad-fg", "--pill-bad-bg"),
     ("--pill-active-fg", "--pill-active-bg"),
+    ("--color-text", "--color-atlas-canvas"),
+    ("--color-text-muted", "--color-atlas-canvas"),
+    ("--color-primary", "--color-atlas-canvas"),
+    ("--color-code-text", "--color-code-bg"),
+    ("--color-code-muted", "--color-code-bg"),
+    ("--color-code-accent", "--color-code-bg"),
 )
 
 

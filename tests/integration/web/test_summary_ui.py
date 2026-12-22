@@ -210,7 +210,7 @@ def test_xss_in_ai_summary_is_escaped_on_scan_page_and_dashboard(
         next_actions=[XSS],
     )
 
-    for path in (f"/scans/{scan_id}/summary", "/"):
+    for path in (f"/scans/{scan_id}/summary", "/dashboard"):
         body = _body(alice, path)
         assert "&lt;script&gt;alert(&#39;summary-xss&#39;)&lt;/script&gt;" in body
         assert XSS not in body
@@ -275,7 +275,7 @@ def test_dashboard_shows_latest_ai_summary_with_top_3_risks_and_scan_link(
     scan_id = scan.id
     _attach_summary(db_session, scan_id, finding_ids=finding_ids)
 
-    body = _body(alice, "/")
+    body = _body(alice, "/dashboard")
     card_start = body.index("ai-summary-card")
     card_end = body.index("</article>", card_start)
     card_html = body[card_start:card_end]
@@ -300,4 +300,4 @@ def test_another_org_gets_404_for_summary_fragment(
     bob = _signup(db_app, "bob@example.com")
 
     assert bob.get(f"/scans/{scan_id}/summary", headers=HTMX).status_code == 404
-    assert "Alice confidential summary" not in _body(bob, "/")
+    assert "Alice confidential summary" not in _body(bob, "/dashboard")

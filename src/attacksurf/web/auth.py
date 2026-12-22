@@ -51,7 +51,7 @@ bp = Blueprint("auth", __name__)
 
 # Everything else requires a logged-in user (default deny).
 PUBLIC_ENDPOINTS = frozenset(
-    {"auth.login", "auth.signup", "static", "health.healthz", "webhooks.github"}
+    {"ui.landing", "auth.login", "auth.signup", "static", "health.healthz", "webhooks.github"}
 )
 LOGIN_LIMITS = ("5 per minute", "20 per hour")
 LOGIN_PER_EMAIL_LIMIT = "10 per hour"
@@ -141,13 +141,13 @@ def login() -> BaseResponse:
         _start_session(user)
         return redirect(next_url or url_for("ui.dashboard"))
     return render_page(
-        "auth/login.html", email=email, next_url=next_url, signup_open=_signup_open()
+        "auth/login.html", email=email, next_url=next_url, signup_open=is_signup_open()
     )
 
 
 @bp.route("/signup", methods=["GET", "POST"])
 def signup() -> BaseResponse:
-    if not _signup_open():
+    if not is_signup_open():
         abort(404)
     if current_user.is_authenticated:
         return redirect(url_for("ui.dashboard"))
@@ -257,10 +257,14 @@ def get_settings() -> Settings:
     return _settings()
 
 
-def _signup_open() -> bool:
+def is_signup_open() -> bool:
+    """Whether `/signup` currently accepts new registrations (display check only)."""
     # The first user may always sign up, so a private instance can create its admin.
     # (Display check only; register_user re-checks atomically.)
     return _settings().allow_signup or not auth_service.has_users(get_session())
+
+
+_signup_open = is_signup_open
 
 
 def _hasher() -> PasswordHasher:
