@@ -2,35 +2,33 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-21 · **Branch:** `107-ios-ipa-analysis` · **Issue:** #107 (Analyze iOS IPA bundles)
+**Updated:** 2026-12-22 · **Branch:** `108-binaries-ui` · **Issue:** #108 (Binaries UI)
 
 ## Status
 
-Done: #107 (static iOS IPA bundle analysis) is open as PR #261 on `107-ios-ipa-analysis` with
-review findings addressed (CoreEntitlements `0xB0` DER tag, strict XML/plist/ZIP/OID error and
-resource bounds, iOS 10+ ATS override handling, non-printable framework name filtering, and fat
-slice location disambiguation). #259 / PR #260, #106 / PR #256, and #257 / PR #258 are merged.
+Done: `#108` (Binaries UI: binary list, detail, hardening matrix, mobile panels, version uploads,
+rescan, and JSON API v1) is committed and open as a PR on branch `108-binaries-ui`. `#107` / PR
+#261 preceded this work.
 
 ## Last task
 
-- Added the `binary-ios` sandbox analyzer reusing `binary-native` (`image_key="binary-native"`) with
-  shared bounded helpers (`ipa_common.py`) and `analyze_ios.py` parsing `Payload/*.app/Info.plist`,
-  LIEF Mach-O `LC_CODE_SIGNATURE` entitlements (XML/bplist + DER fallback) and FairPlay `cryptid`,
-  and pure-stdlib DER/BER CMS `embedded.mobileprovision`.
-- Added 5 `binary.ios.*` rules (`ats_disabled`, `ats_exceptions`, `get_task_allow`,
-  `encrypted_binary`, `url_schemes`), `binary.ios` scanner plugin, Associated Domains
-  `StaticReference` linking (`#96`), and extended `binary.native` to analyze IPA main binaries and
-  bundled frameworks/dylibs (skipping macOS-only `no_hardened_runtime` and duplicate
-  `get_task_allow`; adding `framework_plist` version components for CVE matching).
-- Wired `binary.ios` into `BINARY_STATIC_PROFILE`, `MOBILE_BINARY_SCANNERS`, `app.py`, and
-  `workers/app.py`; added synthetic unsigned IPA fixtures (`tests/fixtures/binary_ios/`),
-  unit/integration/sandbox tests, ADR 0046, docs/changelog updates, and refreshed the multi-arch
-  `binary-native` digest in `sandbox-images.lock`.
+- Added `GET /binaries`, `GET /binaries/<id>`, `POST /binaries/<id>/versions`,
+  `POST /binaries/<id>/rescan`, and JSON API v1 endpoints (`GET /api/v1/binaries`,
+  `GET /api/v1/binaries/<id>`, `POST /api/v1/binaries/<id>/rescan`).
+- Extended `services/binaries.py` (`details["hashes"]` with `SHA-256`/`SHA-1`/`MD5`,
+  `previous_asset_id` version linking with tag inheritance and identical-build rejection, and
+  `start_binary_rescan`) and added `services/binary_views.py` batch-loaded read models.
+- Added `Binaries` nav item (`binary` icon), "Open binary view" link on binary `asset_detail.html`,
+  `pages/binaries.html`, `pages/binary_detail.html`, `pages/_upload_binary_version_form.html`,
+  `components/binary_panels.html`, token-only styles in `app.css`, and screenshot targets
+  `26-binaries`..`28-asset-detail-binary`.
+- Updated `DESIGN.md`, `docs/security.md`, `README.md`, and `CHANGELOG.md`; added unit,
+  integration, route-security, and Playwright E2E tests (`test_binary_layout.py`).
 
 ## Next step
 
-Wait for CI / final review on PR #261 and merge, then start `#108` (Binaries UI: binary list,
-detail, hardening matrix, and Android/iOS panel).
+Verify CI and Codex review on PR #262 and merge once clean, then start `#109` (AI triage for
+binary & mobile findings) and `#110` (AI risk summary + version diff).
 
 ## Open threads
 

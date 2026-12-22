@@ -7,7 +7,7 @@ from flask import Flask, Response, flash
 from flask.testing import FlaskClient
 
 import attacksurf.web
-from attacksurf.services import asset_views, repo_views, scan_views
+from attacksurf.services import asset_views, binary_views, repo_views, scan_views
 from attacksurf.services.scan_views import ScanFilter
 from attacksurf.web import ui as web_ui
 from attacksurf.web.rendering import render_page
@@ -18,6 +18,7 @@ PAGES = [
     ("/", "Dashboard"),
     ("/assets", "Assets"),
     ("/repositories", "Repositories"),
+    ("/binaries", "Binaries"),
     ("/scans", "Scans"),
     ("/findings", "Findings"),
     ("/settings", "Settings"),
@@ -33,6 +34,8 @@ def _no_assets(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(asset_views, "list_technologies", lambda *_args, **_kw: ())
     empty_repos = repo_views.RepoPage(items=(), page=1, pages=1, total=0)
     monkeypatch.setattr(repo_views, "list_repositories", lambda *_args, **_kw: empty_repos)
+    empty_binaries = binary_views.BinaryPage(items=(), page=1, pages=1, total=0)
+    monkeypatch.setattr(binary_views, "list_binaries", lambda *_args, **_kw: empty_binaries)
 
 
 @pytest.mark.parametrize(("path", "title"), PAGES)
@@ -59,6 +62,7 @@ def test_nav_items_include_detail_subpages() -> None:
 
     assert by_endpoint["ui.assets"] == ("ui.asset_detail",)
     assert by_endpoint["ui.repositories"] == ("ui.repository_detail",)
+    assert by_endpoint["ui.binaries"] == ("ui.binary_detail",)
     assert by_endpoint["ui.scans"] == ("ui.scan_detail",)
     assert by_endpoint["ui.findings"] == ("ui.finding_detail",)
 

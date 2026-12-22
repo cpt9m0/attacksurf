@@ -13,6 +13,7 @@ from playwright.sync_api import expect
 
 from tests.e2e.web.conftest import LONG_EMAIL, PHONE_WIDTH, Shell
 from tests.e2e.web.ui_fixtures import (
+    BINARY_ID,
     FINDING_1_ID,
     REPO_ID,
     ROOT_ID,
@@ -34,6 +35,7 @@ NAV_PAGES = (
     ("/", "Dashboard"),
     ("/assets", "Assets"),
     ("/repositories", "Repositories"),
+    ("/binaries", "Binaries"),
     ("/scans", "Scans"),
     ("/findings", "Findings"),
     ("/settings", "Settings"),
@@ -118,6 +120,8 @@ POPULATED_PATHS = (
     f"/assets/{URL_ID}",
     "/repositories",
     f"/repositories/{REPO_ID}",
+    "/binaries",
+    f"/binaries/{BINARY_ID}",
     "/scans",
     f"/scans/{SCAN_DONE_ID}",
     "/findings",
