@@ -345,7 +345,7 @@ def test_dashboard_shows_findings_and_assets(
     root = _asset(db_session, alice_org)
     _finding(db_session, alice_org, root.id, severity=Severity.CRITICAL)
 
-    body = alice.get("/").get_data(as_text=True)
+    body = alice.get("/dashboard").get_data(as_text=True)
 
     assert "Open findings" in body
     assert "Critical" in body

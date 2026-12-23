@@ -68,6 +68,7 @@ from attacksurf.scanners.registry import registry
 from attacksurf.services import (
     asset_views,
     binaries,
+    binary_views,
     finding_views,
     llm_usage,
     notifications,
@@ -97,7 +98,7 @@ from attacksurf.web import export as export_module
 from attacksurf.web import github as github_web
 from attacksurf.web import uploads
 from attacksurf.web.asset_params import parse_asset_filter
-from attacksurf.web.auth import get_settings, require_role
+from attacksurf.web.auth import get_settings, is_signup_open, require_role
 from attacksurf.web.db import get_session
 from attacksurf.web.finding_params import filter_args as finding_filter_args
 from attacksurf.web.finding_params import parse_finding_filter
@@ -132,6 +133,7 @@ NAV_ITEMS = (
     NavItem("ui.dashboard", "Dashboard", "layout-dashboard"),
     NavItem("ui.assets", "Assets", "globe", subpages=("ui.asset_detail",)),
     NavItem("ui.repositories", "Repositories", "folder-git-2", subpages=("ui.repository_detail",)),
+    NavItem("ui.binaries", "Binaries", "binary", subpages=("ui.binary_detail",)),
     NavItem("ui.scans", "Scans", "radar", subpages=("ui.scan_detail",)),
     NavItem("ui.findings", "Findings", "bug", subpages=("ui.finding_detail",)),
     NavItem("ui.settings", "Settings", "settings", subpages=("ui.github_installation_repos",)),
@@ -182,6 +184,12 @@ def _filesize(value: int | None) -> str:
 
 
 @bp.get("/")
+def landing() -> Response:
+    can_signup = False if current_user.is_authenticated else is_signup_open()
+    return render_page("pages/landing.html", signup_open=can_signup)
+
+
+@bp.get("/dashboard")
 def dashboard() -> Response:
     session = get_session()
     org_id = _org_id()
@@ -486,6 +494,104 @@ def rescan_repository(repo_id: UUID) -> BaseResponse:
         abort(404)
     flash("Rescan queued for this repository.", "success")
     return _navigate(url_for("ui.scan_detail", scan_id=scan.id))
+
+
+@bp.get("/binaries", endpoint="binaries")
+def binaries_list() -> Response:
+    """The org's uploaded binaries and mobile apps (#108)."""
+    return render_page(
+        "pages/binaries.html",
+        result=binary_views.list_binaries(get_session(), _org_id(), _page_arg()),
+    )
+
+
+@bp.get("/binaries/<uuid:binary_id>")
+def binary_detail(binary_id: UUID) -> Response:
+    """One binary: hashes, signing, hardening matrix, mobile panels, components, and findings."""
+    try:
+        detail = binary_views.get_binary(get_session(), _org_id(), binary_id)
+    except AssetNotFound:
+        abort(404)
+    return render_page(
+        "pages/binary_detail.html",
+        detail=detail,
+        binary=detail.binary,
+        version_upload_error=None,
+        **uploads.upload_context(),
+    )
+
+
+@bp.post("/binaries/<uuid:binary_id>/rescan")
+def rescan_binary(binary_id: UUID) -> BaseResponse:
+    """Queue a fresh analysis of the stored binary artifact, then show its progress."""
+    try:
+        scan = binaries.start_binary_rescan(
+            get_session(),
+            get_task_queue(),
+            org_id=_org_id(),
+            asset_id=binary_id,
+            actor_id=current_user.session_user.user_id,
+            max_starts_per_hour=get_settings().scan_max_starts_per_hour,
+        )
+    except ScanAlreadyActive as exc:
+        flash("A scan of this binary is already running.", "info")
+        return _navigate(url_for("ui.scan_detail", scan_id=exc.scan_id))
+    except (ScanRateLimited, ScanError) as exc:
+        flash(str(exc), "error")
+        return _navigate(url_for("ui.binary_detail", binary_id=binary_id))
+    except AssetNotFound:
+        abort(404)
+    flash("Rescan queued for this binary.", "success")
+    return _navigate(url_for("ui.scan_detail", scan_id=scan.id))
+
+
+@bp.post("/binaries/<uuid:binary_id>/versions")
+def upload_binary_version(binary_id: UUID) -> BaseResponse:
+    """Upload a newer version linked to an existing binary asset (#108)."""
+    session = get_session()
+    org_id = _org_id()
+    # Check tenant ownership first so foreign/unknown IDs always 404 even without storage or file.
+    if not binary_views.binary_exists(session, org_id, binary_id):
+        abort(404)
+    upload = request.files.get("binary")
+    store = uploads.get_artifact_store()
+    try:
+        if store is None:
+            raise ArtifactStorageUnavailable(uploads.NOT_CONFIGURED)
+        if upload is None or not upload.filename:
+            raise InvalidAssetValue("Choose a file to upload.")
+        done = binaries.upload_binary(
+            session,
+            store,
+            uploads.get_artifact_policy(),
+            get_task_queue(),
+            org_id=org_id,
+            filename=upload.filename,
+            source=upload.stream,
+            actor_id=current_user.session_user.user_id,
+            previous_asset_id=binary_id,
+        )
+    except AssetNotFound:
+        abort(404)
+    except (AssetError, ArtifactError, ScanNotQueued) as exc:
+        status = uploads.upload_error_status(exc)
+        if is_htmx_request():
+            return uploads.upload_form(str(exc), status)
+        detail = binary_views.get_binary(session, org_id, binary_id)
+        return render_page(
+            "pages/binary_detail.html",
+            status=status,
+            detail=detail,
+            binary=detail.binary,
+            version_upload_error=str(exc),
+            **uploads.upload_context(),
+        )
+    flash(
+        f"Uploaded new version {done.asset_value}. Its scan is queued until the analysis worker "
+        "is available.",
+        "success",
+    )
+    return _navigate(url_for("ui.binary_detail", binary_id=done.asset_id))
 
 
 @bp.get("/scans")

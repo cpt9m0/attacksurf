@@ -19,7 +19,7 @@ from tests.integration.factories import T0, make_finding
 _CSRF = re.compile(r'name="csrf_token" value="([^"]+)"')
 
 
-def _csrf(client: FlaskClient, path: str = "/") -> str:
+def _csrf(client: FlaskClient, path: str = "/dashboard") -> str:
     match = _CSRF.search(client.get(path).get_data(as_text=True))
     assert match, path
     return match.group(1)

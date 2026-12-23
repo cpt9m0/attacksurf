@@ -13,6 +13,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   the scheduler the container was OOM-killed in a loop (`#257`).
 
 ### Added
+- Public landing page at `/` (`#263`): added `ui.landing` (`PUBLIC_ENDPOINTS`), `layouts/public.html`,
+  and `pages/landing.html` implementing the dark-first **Surface Map Atlas** design
+  (`data-default-theme="dark"` with full light-theme parity, strict CSP, and zero external CDNs),
+  auth- and signup-aware CTAs (`Start free`/`Log in`, `Log in`/`Self-host` when signups are closed,
+  and `Dashboard`/CSRF `Log out` when signed in), Asset Surface Graph + AI Priority Queue showcase,
+  3-column value strip, DNS/TLS, sandbox hardening, and BYO LLM budget previews, Docker Compose
+  quickstart terminal, and AGPL-3.0 §13 footer. Moved the authenticated dashboard from `/` to
+  `/dashboard` and linked auth card branding back to `/`.
 - AI triage for binary and mobile findings (`#109`, ADR 0036, ADR 0037): added prompt `triage/v4`
   with binary context guidance (network-facing vs. local exploit mitigations, `debuggable` /
   `get-task-allow` in release vs. debug builds, intentionally public Firebase/Google Maps client
@@ -23,6 +31,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   `services/finding_views.py`, `redaction_count` usage accounting, six binary eval fixtures
   (`tests/fixtures/ai/triage_eval/binary_*.json`), and end-to-end leak tests. Binary summaries
   remain skipped until `#110`.
+- Binaries UI (`#108`): added `GET /binaries`, `GET /binaries/<id>`,
+  `POST /binaries/<id>/versions`, `POST /binaries/<id>/rescan`, and read/rescan JSON API routes
+  (`/api/v1/binaries`, `/api/v1/binaries/<id>`, `/api/v1/binaries/<id>/rescan`); added
+  `services/binary_views.py` batch-loaded read models, `Binaries` sidebar nav entry (`binary`
+  icon), "Open binary view" link on binary `asset_detail.html`, copyable `SHA-256`/`SHA-1`/`MD5`
+  hashes (stored in `details["hashes"]` on upload), `previous_asset_id` + package/bundle version
+  lineage with tag inheritance and identical-build rejection, `start_binary_rescan`, per-slice/ABI
+  hardening matrix, signing & provisioning card, conditional Android/iOS platform panels,
+  components & Android SDKs cross-linked to CVE/advisory findings, extracted endpoints (in-scope
+  linked assets + escaped plain-text external references), grouped binary findings, token-only
+  styles in `app.css`, tenant-isolation/route-security tests, Playwright layout & APK upload
+  acceptance test, and screenshot targets `26-binaries`..`28-asset-detail-binary`.
 - Static iOS IPA analysis (`#107`, ADR 0046): added the `binary-ios` analyzer (reusing the
   `binary-native` image via `image_key="binary-native"`) parsing `Payload/*.app/Info.plist`
   (XML and `bplist00`), Mach-O `LC_CODE_SIGNATURE` entitlements (XML/bplist and DER fallback) and

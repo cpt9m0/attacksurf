@@ -6,25 +6,24 @@
 
 ## Status
 
-In progress: PR #264 (`109-binary-ai-triage`) is open and the Codex P2 review finding (stripping
-certificate `subject`/`issuer` identities from binary triage evidence) is fixed and pushed. CI,
-Codex re-review, and live `make eval` with `LLM_API_KEY`/`LLM_MODEL` in `.env` remain before merge.
+In progress: PR #264 (`109-binary-ai-triage`) is synced with `origin/main` (including `#108` / PR
+#262 and `#263` / PR #265), and the Codex P2 review finding (stripping certificate
+`subject`/`issuer` identities from binary triage evidence) is fixed. Waiting for CI and Codex
+re-review before squash-merge.
 
 ## Last task
 
+- Merged `origin/main` (`56441a2`, `#108` Binaries UI and `#263` public landing page) into
+  `109-binary-ai-triage` and resolved conflicts in `CHANGELOG.md`, `docs/security.md`, and
+  `STATE.md`.
 - Added `"subject"` and `"issuer"` to `_BINARY_DROPPED_KEYS` in `src/attacksurf/ai/triage.py`
-  (and updated `_BinarySanitizer`'s docstring) so certificate identities from
-  `binary.android.debug_certificate` evidence and `BinaryContext` never reach the LLM, while
-  non-identifying signing facts like `not_after` remain intact. DB evidence is unchanged.
-- Added regression tests in `tests/unit/ai/test_triage_prompt.py` and
-  `tests/integration/services/test_triage_jobs.py`.
-- Updated `docs/security.md`, `docs/architecture.md`, `CHANGELOG.md`, and `STATE.md`.
+  (and updated `_BinarySanitizer`'s docstring) with unit and integration regression tests so
+  certificate identities never reach the LLM.
 
 ## Next step
 
-Verify CI checks and Codex re-review on PR #264, run live `make eval` with `LLM_API_KEY` and
-`LLM_MODEL` in `.env` and record per-case results on the PR, then merge PR #264 and start `#110`
-(AI risk summary + version diff) once `#108` and `#109` are merged.
+Once CI and Codex review are green on PR #264, squash-merge it and start `#110` (AI risk summary +
+version diff), which is immediately unblocked now that `#108` is merged.
 
 ## Open threads
 

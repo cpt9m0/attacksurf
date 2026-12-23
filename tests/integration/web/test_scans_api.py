@@ -42,7 +42,7 @@ def _signup(app: Flask, email: str) -> FlaskClient:
 
 
 def _post(client: FlaskClient, path: str, body: Any = None) -> Any:
-    return client.post(path, json=body, headers={"X-CSRFToken": _csrf(client, "/")})
+    return client.post(path, json=body, headers={"X-CSRFToken": _csrf(client, "/dashboard")})
 
 
 def _org_id(session: Session, root_id: UUID) -> UUID:

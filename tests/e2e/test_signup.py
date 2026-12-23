@@ -56,7 +56,7 @@ def test_signup_succeeds_against_the_started_stack_schema() -> None:
             )
 
             assert response.status_code == 200
-            assert response.request.path == "/"
+            assert response.request.path == "/dashboard"
             assert email in response.get_data(as_text=True)
             transaction.rollback()
     finally:

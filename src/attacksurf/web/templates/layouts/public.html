@@ -1,0 +1,70 @@
+{#- Public layout for landing page (`/`). Same strict CSP rules as layouts/base.html:
+    no inline <script>, style=, on*=, or external CDNs. Dark-first default when no saved
+    localStorage preference exists (`data-default-theme="dark"`). -#}
+{%- from "components/flash.html" import flash_messages -%}
+{%- from "components/form.html" import csrf_field -%}
+{%- from "components/icon.html" import icon -%}
+<!doctype html>
+<html lang="en" data-default-theme="dark">
+<head>
+  {% include "layouts/_head.html" %}
+  <title>{% block title %}attacksurf{% endblock %}</title>
+</head>
+<body class="public-body" hx-headers='{{ {"X-CSRFToken": csrf_token()} | tojson }}'>
+  <a class="skip-link" href="#content">Skip to content</a>
+
+  <header class="public-header">
+    <div class="public-header-inner">
+      <a class="brand" href="{{ url_for('ui.landing') }}">{{ icon("shield-check") }} attacksurf</a>
+
+      <nav class="public-nav" aria-label="Primary">
+        <ul>
+          <li><a href="#capabilities">Monitoring</a></li>
+          <li><a href="#sandboxes">Sandboxes</a></li>
+          <li><a href="#ai-triage">AI Triage</a></li>
+          <li><a href="#self-host">Self-host</a></li>
+        </ul>
+      </nav>
+
+      <div class="public-actions">
+        <button type="button" class="btn btn-ghost theme-toggle" x-data="themeToggle" @click="toggle"
+                aria-label="Dark mode" aria-pressed="false" :aria-pressed="pressed">
+          <span class="icon-sun">{{ icon("sun") }}</span><span class="icon-moon">{{ icon("moon") }}</span>
+        </button>
+        {%- if current_user.is_authenticated %}
+        <a class="btn btn-primary" href="{{ url_for('ui.dashboard') }}">Dashboard</a>
+        <form method="post" action="{{ url_for('auth.logout') }}">
+          {{ csrf_field() }}
+          <button type="submit" class="btn btn-secondary">Log out</button>
+        </form>
+        {%- elif signup_open %}
+        <a class="btn btn-ghost" href="{{ url_for('auth.login') }}">Log in</a>
+        <a class="btn btn-primary" href="{{ url_for('auth.signup') }}">Start free</a>
+        {%- else %}
+        <a class="btn btn-primary" href="{{ url_for('auth.login') }}">Log in</a>
+        <a class="btn btn-secondary" href="#self-host">Self-host</a>
+        {%- endif %}
+      </div>
+    </div>
+  </header>
+
+  <main class="public-main" id="content">
+    {{ flash_messages() }}
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="public-footer">
+    <div class="public-footer-inner">
+      <a class="brand" href="{{ url_for('ui.landing') }}">{{ icon("shield-check") }} attacksurf</a>
+      <ul class="public-footer-links">
+        <li><a href="https://github.com/cpt9m0/attacksurf/blob/main/docs/README.md" rel="noreferrer noopener">Docs</a></li>
+        <li><a href="https://github.com/cpt9m0/attacksurf/blob/main/docs/security.md" rel="noreferrer noopener">Security</a></li>
+        <li><a href="https://github.com/cpt9m0/attacksurf/blob/main/docs/responsible-use.md" rel="noreferrer noopener">Responsible use</a></li>
+        <li><a href="https://github.com/sponsors/cpt9m0" rel="noreferrer noopener">Sponsor</a></li>
+        {#- AGPL-3.0 §13: network users must be offered the source. #}
+        <li><a href="https://github.com/cpt9m0/attacksurf" rel="noreferrer noopener">Source code</a> (AGPL-3.0)</li>
+      </ul>
+    </div>
+  </footer>
+</body>
+</html>

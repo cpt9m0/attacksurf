@@ -27,7 +27,9 @@
   written as inline expressions.
 - Icons: Lucide (ISC) as an SVG sprite, `static/icons.svg`; use the `icon(name)` macro
   (`components/icon.html`), always next to visible text or an `aria-label`.
-- Theme: `static/js/theme.js` sets `data-theme` before first paint (saved choice, else OS).
+- Theme: `static/js/theme.js` sets `data-theme` before first paint (saved `localStorage` choice,
+  else optional `<html data-default-theme="…">`, else OS preference). `static/js/app.js` keeps
+  open tabs in sync via the `storage` event.
 
 ## 3. Design tokens
 
@@ -50,6 +52,9 @@ Defined once as CSS custom properties on `:root`, overridden under `[data-theme=
 | `--pill-bad-fg/-bg/-border` | negative status pill | `#991b1b` / `#fee2e2` / `#fca5a5` | `#fecaca` / `#450a0a` / `#991b1b` |
 | `--pill-active-fg/-bg/-border` | in-flight status pill | `#1e40af` / `#dbeafe` / `#93c5fd` | `#bfdbfe` / `#172554` / `#1e40af` |
 | `--color-backdrop` | behind modal dialogs | `rgb(15 18 24 / 50%)` | `rgb(0 0 0 / 65%)` |
+| `--color-atlas-canvas` / `--color-atlas-grid` | Surface Map Atlas showcase canvas & dots (`#263`) | `#eef2f7` / `#cbd5e1` | `#0f141e` / `#1f293d` |
+| `--color-hero-glow` | subtle hero radial glow (`#263`) | `rgb(29 78 216 / 7%)` | `rgb(96 165 250 / 10%)` |
+| `--color-code-bg/-text/-muted/-accent/-border` | dark quickstart terminal block (`#263`) | `#0f172a` / `#f1f5f9` / `#94a3b8` / `#60a5fa` / `#1e293b` | `#090d14` / `#f1f5f9` / `#94a3b8` / `#60a5fa` / `#2a3346` |
 
 ### Severity scale (core)
 | Token | Severity | Color (Light fg / bg · Dark fg / bg) | Icon/shape (non-color cue) |
@@ -76,7 +81,7 @@ All severity colors must reach 4.5:1 contrast for text on their badge background
 | `--radius-sm/md/lg` | TBD |
 | `--shadow-sm/md` | TBD |
 | Borders, focus ring, opacity | `--border-width`, `--border-width-accent`, `--focus-ring-width/-offset`, `--opacity-disabled` (placeholders) |
-| Layout widths | `--nav-width`, `--auth-card-width`, `--user-menu-min-width`, `--field-min-width`, `--filter-min-width`, `--meta-column-min-width` (placeholders) |
+| Layout widths | `--nav-width`, `--auth-card-width`, `--user-menu-min-width`, `--field-min-width`, `--filter-min-width`, `--meta-column-min-width`, `--landing-max-width` |
 | Line heights, weights, icons | `--line-height-body/-heading/-badge`, `--font-weight-semibold/-bold`, `--icon-size`, `--icon-size-lg`, `--measure` (placeholders) |
 
 `app.css` uses only these variables (a test rejects raw colors); the only raw dimension is the
@@ -85,7 +90,7 @@ All severity colors must reach 4.5:1 contrast for text on their badge background
 ## 4. Layout
 
 - App shell: top bar (logo, org, user menu, theme toggle) + left nav (Dashboard, Assets,
-  Repositories, Scans, Findings, Settings) + content area. Collapses to a top menu on mobile. On
+  Repositories, Binaries, Scans, Findings, Settings) + content area. Collapses to a top menu on mobile. On
   phones (≤ 48rem) the
   top bar is two rows — brand + theme toggle, then user menu + Log out — with the email truncated
   (`title` keeps the full text), and the nav row scrolls horizontally inside itself, starting at
@@ -94,8 +99,9 @@ All severity colors must reach 4.5:1 contrast for text on their badge background
 - Content width: `.content` fills the main column at every width (no max-width cap). Prose that
   needs a shorter line caps itself with `--measure` (empty-state copy, dialogs), and wide tables
   scroll inside `.table-wrap` (`.content` keeps `min-width: 0`).
-- Templates: `layouts/base.html` (shell), `layouts/fragment.html` (HTMX partial), pages in
-  `pages/`, errors in `errors/error.html`.
+- Templates: `layouts/base.html` (shell), `layouts/public.html` (public landing page at `/`,
+  `data-default-theme="dark"`), `layouts/auth.html` (login/signup with brand link to `/`),
+  `layouts/fragment.html` (HTMX partial), pages in `pages/`, errors in `errors/error.html`.
 
 ## 5. Components
 
@@ -110,7 +116,11 @@ Built in #6: `button`, `severity_badge` + `status_pill` (`badges.html`), `data_t
 Repositories list and detail pages (`pages/repositories.html`, `pages/repository_detail.html`),
 `category_chips`, `finding_group` + `code_finding` + `file_locations`
 (`components/code_findings.html`), the `filesize` template filter, and `nav_items`' Repositories
-entry (`folder-git-2` icon). #24 added
+entry (`folder-git-2` icon). #108 added the Binaries list and detail pages (`pages/binaries.html`,
+`pages/binary_detail.html`), `pages/_upload_binary_version_form.html`,
+`components/binary_panels.html` (`hardening_pill`, `hardening_matrix_card`, `signing_card`,
+`components_card`, `endpoints_card`, `android_panel_card`, `ios_panel_card`,
+`binary_finding_group`), and `nav_items`' Binaries entry (`binary` icon). #24 added
 `/settings` AI provider configuration (`_ai_settings_form.html`, `Alpine.data("aiSettingsForm")`
 replace-key `<dialog>`), `confirm_dialog` for removing a saved key, polled connection test status
 (`_ai_test_status.html`, `.ai-test-status`), a monthly token/cost `data_table`, and `.notice-list`.
@@ -143,6 +153,9 @@ Specs (visuals) stay TBD.
 | URL detail panels | overview cards on `URL` assets (`pages/asset_detail.html`, `check_pill` macro in `badges.html`): unverified notice (when covering root is missing/unverified), Web endpoint (status pill, title, content type, final URL, `.redirect-chain`), Technologies (`.tech-list` chips linked to `/assets?tech=`), TLS summary (`dl.meta` with protocol, cipher, issuer, expiry, trust/hostname `check_pill`s), and Security headers (`.header-grid` / `.header-tile` pass/fail grid). All scan-derived values stay autoescaped (#80) | Implemented in #80 (visual spec TBD) |
 | Repository list | `pages/repositories.html` (`/repositories`): one row per `repo` asset — monospace link to the detail page, source pill (`Uploaded archive` / `GitHub` / `Cloned URL`), last scan (relative time + `Snapshot <12 hex>` or `Commit <12 hex>`, `Never scanned`), language chips (`.tag`), and open findings (count + severity badge + `.category-chips` with one `.category-chip` per category: `Secrets 2`, `Vulnerable dependencies 1`, …). Empty state links to `/assets` to upload a codebase. Paginates at 25 | Implemented in #97 (visual spec TBD) |
 | Repository detail & code findings | `pages/repository_detail.html` (`/repositories/<id>`): breadcrumb back to the list, monospace title with archived and ownership badges, `Rescan` (POST, CSRF) or `View scan progress` while queued/running (a fetched Git pack requires a fresh fetch to recheck ownership), `dl.meta` (type, source, uploaded file, snapshot/commit with the full digest in `title`, last scan, verification, open findings, tags), an ownership notice for an unverified fetched repo, an "AI risk summary" card (`pages/_scan_summary.html`, ADR 0042: polls while queued/running, renders `ai_label`, headline, "What this repository is", "Exposed surfaces", "Secrets to rotate first" linked to `/findings/<id>`, "Top risks", "Changes since last scan", and "Next actions"), a "Repository contents" manifest card (format, files, size via the `filesize` filter, skipped entries + sample reasons, language chips, last analyzed), then one card per finding category in the fixed order Secrets → Vulnerable dependencies → Code patterns → CI/CD & infrastructure → Other. Each `.code-finding` block: severity badge, title link, status pill, rule `<code>`, confidence + last seen, and a monospace `.file-list` of `path:line` locations — linked to the forge blob at the scanned commit for `github.com`/`gitlab.com` (`rel="noreferrer noopener"`, every segment percent-encoded) and plain text for uploads — with a full SHA and a link to that revision on historical occurrences, `(test or fixture path)` markers, `Showing N of M locations`, and a "the scanner caps this list, so more may exist" note when the scanner's own occurrence cap hid the rest. Ends with the latest 5 scans. Empty states distinguish "not scanned yet", a fetch that completed without code analysis, "analysis not finished", "no code findings" after a completed scan, and a failed/cancelled last scan. The list caps at 200 findings; per-category open counts still come from the database, a note above the scan list links to the findings table, and a category the cap cut out entirely keeps its heading, count and a link instead of disappearing | Implemented in #97, #100 (visual spec TBD) |
+| Binary list | `pages/binaries.html` (`/binaries`): one row per uploaded `binary` build — format, monospace name link (with `sha256` prefix and uploaded filename), version, architecture summary, uploaded time, and open findings (count + severity badge + `.category-chips` per category). Paginates at 25; empty state links to `/assets` to upload a binary or mobile app | Implemented in #108 (visual spec TBD) |
+| Binary detail & hardening matrix | `pages/binary_detail.html` (`/binaries/<id>`, macros in `components/binary_panels.html`): breadcrumb back to the list, `Rescan` (POST, CSRF) or `View scan progress` while queued/running, overview & copyable file hashes (`SHA-256`, `SHA-1`, `MD5`), app version history with inline HTMX new-version upload (`pages/_upload_binary_version_form.html`), signing & provisioning card, per-slice/ABI hardening matrix (`.hardening-table` inside focusable `role="region"` `.table-wrap` using `hardening_pill` with `.pill-warn` for partial states), conditional Android manifest/NSC/permissions/exported components/deep links panel or iOS ATS/entitlements/encryption/URL schemes/associated domains/frameworks panel, components & Android SDKs table cross-linked to CVE/advisory findings, extracted endpoints linked to in-scope assets (out-of-scope references as escaped plain text), grouped binary findings (`binary_finding_group`), and recent scans. `asset_detail.html` adds an "Open binary view" link for `binary` assets. Rendered screens live in `docs/images/108-binaries/` (`26-binaries`..`28-asset-detail-binary`, captured by `scripts/capture_screenshots.py`) | Implemented in #108 (visual spec TBD) |
+| Public landing page | `layouts/public.html` + `pages/landing.html` (`GET /`, #263): dark-first **Surface Map Atlas** landing page (`data-default-theme="dark"` with full light-theme parity, strict CSP, zero external CDNs). Auth- and signup-aware CTAs (`Dashboard` + CSRF `Log out` POST form when signed in; `Start free` + `Log in` when signup open; `Log in` + `Self-host` when closed), hero 2-panel Asset Surface Graph + AI Priority Queue (`AI-generated — a person always decides`), 3-column value strip, 3 alternating deep-dive previews (DNS/TLS headers, binary hardening matrix, BYO LLM budget/cache), Docker Compose quickstart terminal reusing `copyField`, and AGPL-3.0 §13 footer. Authenticated dashboard moved to `GET /dashboard` | Implemented in #263 |
 
 Rendered screens of both pages (desktop and phone, light and dark) live in
 `docs/images/97-repositories/` and are regenerated by `make screenshots` (screens
@@ -191,7 +204,9 @@ Rendered screens of both pages (desktop and phone, light and dark) live in
   passes `upload_error`, a full-page render scopes `<field>_error` to its form. Repository archive
   validation returns focus to the re-rendered file picker. Leave `accept` off when the format
   has no dependable extension (executables); the hint lists the formats. To check updated code,
-  upload a new archive; `Rescan` repeats analysis of a stored snapshot.
+  upload a new archive; `Rescan` repeats analysis of a stored snapshot. On `/binaries/<id>`, the
+  version upload form (`POST /binaries/<id>/versions`) links the new build to the previous asset
+  and redirects to the new binary detail page, keeping prior versions active.
 - An uploaded file's name is shown as "Uploaded file" in the asset's meta list, in monospace,
   escaped and wrapping (`overflow-wrap: anywhere`); a binary's title is its `sha256:` value.
 - Dates: `relative_time(dt)` renders "3 days ago" with the exact UTC time on hover (§7).

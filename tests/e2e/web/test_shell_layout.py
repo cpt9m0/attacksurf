@@ -13,6 +13,7 @@ from playwright.sync_api import expect
 
 from tests.e2e.web.conftest import LONG_EMAIL, PHONE_WIDTH, Shell
 from tests.e2e.web.ui_fixtures import (
+    BINARY_ID,
     FINDING_1_ID,
     REPO_ID,
     ROOT_ID,
@@ -31,9 +32,10 @@ pytestmark = [
 
 WIDE_WIDTH = 1440
 NAV_PAGES = (
-    ("/", "Dashboard"),
+    ("/dashboard", "Dashboard"),
     ("/assets", "Assets"),
     ("/repositories", "Repositories"),
+    ("/binaries", "Binaries"),
     ("/scans", "Scans"),
     ("/findings", "Findings"),
     ("/settings", "Settings"),
@@ -58,7 +60,7 @@ def test_nav_pages_fit_a_phone_viewport(shell: Shell, path: str, title: str, the
 
 @pytest.mark.parametrize("theme", THEMES)
 def test_dashboard_fills_the_main_column_on_a_wide_screen(shell: Shell, theme: str) -> None:
-    page = shell("/", theme, width=WIDE_WIDTH)
+    page = shell("/dashboard", theme, width=WIDE_WIDTH)
 
     # The real page, not an error page: the error layout would also render the shell.
     assert page.locator("h1").first.inner_text() == "Dashboard"
@@ -81,7 +83,7 @@ def test_dashboard_fills_the_main_column_on_a_wide_screen(shell: Shell, theme: s
 
 
 def test_user_menu_truncates_instead_of_widening_the_top_bar(shell: Shell) -> None:
-    page = shell("/", "light")
+    page = shell("/dashboard", "light")
 
     menu = page.evaluate(
         """() => {
@@ -96,7 +98,7 @@ def test_user_menu_truncates_instead_of_widening_the_top_bar(shell: Shell) -> No
 
 
 def test_mobile_nav_scrolls_inside_itself(shell: Shell) -> None:
-    page = shell("/", "light")
+    page = shell("/dashboard", "light")
 
     nav = page.evaluate(
         """() => {
@@ -111,13 +113,15 @@ def test_mobile_nav_scrolls_inside_itself(shell: Shell) -> None:
 
 
 POPULATED_PATHS = (
-    "/",
+    "/dashboard",
     "/assets",
     f"/assets/{ROOT_ID}",
     f"/assets/{ROOT_ID}?tab=findings",
     f"/assets/{URL_ID}",
     "/repositories",
     f"/repositories/{REPO_ID}",
+    "/binaries",
+    f"/binaries/{BINARY_ID}",
     "/scans",
     f"/scans/{SCAN_DONE_ID}",
     "/findings",
