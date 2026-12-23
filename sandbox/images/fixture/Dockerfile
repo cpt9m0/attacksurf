@@ -2,7 +2,7 @@
 # CI fixture for the sandbox runtime tests (ADR 0016): one harmless script, no tools, no
 # packages. Same digest-pinned base as the root Dockerfile; Dependabot proposes both together.
 
-FROM python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
+FROM python:3.15-slim@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f
 LABEL org.opencontainers.image.title="attacksurf sandbox fixture" \
       org.opencontainers.image.description="CI fixture for the sandbox runtime tests. Never a real analyzer."
 # The sandbox root is read-only: no bytecode cache to write.
