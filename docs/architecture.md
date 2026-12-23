@@ -535,7 +535,8 @@ flowchart LR
   (≤10 lines / 2,000 chars each, ≤5 per finding, ≤40,000 chars per call), and `secret_hash` /
   `commit_sha` / `sha256` keys are dropped. Binary findings (#109, `triage/v4`) carry normalized
   scanner metadata, `BinaryContext`, and bounded banner strings only — never raw bytes, base64,
-  disassembly, decompiled output, full `strings` dumps, or keyed `secret_hash` values; `secret:<hex>`
+  disassembly, decompiled output, full `strings` dumps, keyed `secret_hash` values, or
+  certificate `subject`/`issuer` identities; `secret:<hex>`
   locations are masked to `secret:<redacted>`, NUL-byte strings and raw `bytes` values are omitted,
   and all remaining text passes through `ai/redaction.py`. Binary summaries remain excluded until
   #110. Each code batch records `redaction_count` (and `code_snippet_count`,

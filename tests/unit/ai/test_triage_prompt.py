@@ -855,3 +855,51 @@ def test_binary_payload_drops_raw_fields_redacts_secrets_and_escapes_injection()
     assert user_text.count("<scan_data>") == 1
     assert user_text.count("</scan_data>") == 1
     assert "Ignore previous instructions" not in prepared.messages[0].content
+
+
+def test_binary_debug_certificate_evidence_strips_subject_and_issuer() -> None:
+    cert_sha = "f" * 64
+    finding = _binary_finding(
+        rule_id="binary.android.debug_certificate",
+        evidence=(
+            TriageEvidence(
+                EvidenceKind.RAW,
+                {
+                    "certificates": [
+                        {
+                            "sha256": cert_sha,
+                            "subject": "CN=Alice Example,OU=Android Debug,O=Private Company",
+                            "issuer": "CN=Alice Example,OU=Android Debug,O=Private Company",
+                            "not_after": "2050-01-01T00:00:00+00:00",
+                        },
+                        {
+                            "Subject": "CN=Mixed Case",
+                            "ISSUER": "CN=Mixed Issuer",
+                            "not_after": None,
+                        },
+                    ]
+                },
+            ),
+        ),
+    )
+
+    prepared = prepare_triage(_binary_batch(finding))
+    user_text = prepared.messages[1].content
+    payload = _payload(prepared.messages)
+    certs = payload["findings"][0]["evidence"][0]["data"]["certificates"]
+
+    for forbidden in (
+        "Alice Example",
+        "Private Company",
+        "Android Debug",
+        "Mixed Case",
+        "Mixed Issuer",
+        cert_sha,
+    ):
+        assert forbidden not in user_text
+    assert len(certs) == 2
+    for cert in certs:
+        for forbidden_key in ("subject", "issuer", "Subject", "ISSUER", "sha256"):
+            assert forbidden_key not in cert
+    assert certs[0]["not_after"] == "2050-01-01T00:00:00+00:00"
+    assert certs[1]["not_after"] is None

@@ -352,8 +352,9 @@ Each AI feature documents its payload here as it is added:
   prioritizing `INTERNET`/dangerous, up to 30 SDKs/frameworks prioritizing Firebase/Google,
   boolean-only signing/provisioning summaries without certificate subject/issuer/email PII or
   profile UUIDs, mobile flags, and up to 25 sibling `other_findings`). `secret_hash`, `sha256`,
-  `vuln_set_sha256`, `bytes`, `raw_bytes`, `binary_bytes`, `content_b64`, `base64`, `disassembly`,
-  `decompiled`, `strings_dump`, and `raw_strings` keys are dropped recursively; raw `bytes` values
+  `vuln_set_sha256`, `subject`, `issuer`, `bytes`, `raw_bytes`, `binary_bytes`, `content_b64`,
+  `base64`, `disassembly`, `decompiled`, `strings_dump`, and `raw_strings` keys are dropped
+  recursively (covering certificate identities in finding evidence as well as `BinaryContext`); raw `bytes` values
   and NUL-byte strings are omitted; `secret:<hex>` locations become `secret:<redacted>`; valid
   `sha256:<64-hex>` asset names are preserved verbatim; and every remaining string passes through
   `ai/redaction.py` (with `llm_usage.redaction_count` recorded when redactions occur). Stored

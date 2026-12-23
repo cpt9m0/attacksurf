@@ -18,7 +18,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   `get-task-allow` in release vs. debug builds, intentionally public Firebase/Google Maps client
   keys vs. privileged secrets, and static-version CVE backport/SONAME caveats), `BinaryContext`
   and deterministic `extract_binary_hints()` / `binary_context_digest()` in `ai/triage.py`,
-  mandatory raw-byte/secret-hash stripping and `ai/redaction.py` sanitization, `asset_context_digests`
+  mandatory raw-byte/secret-hash/certificate-identity stripping and `ai/redaction.py` sanitization, `asset_context_digests`
   staleness tracking across `services/triage.py`, `services/triage_views.py`, and
   `services/finding_views.py`, `redaction_count` usage accounting, six binary eval fixtures
   (`tests/fixtures/ai/triage_eval/binary_*.json`), and end-to-end leak tests. Binary summaries

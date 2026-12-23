@@ -676,6 +676,61 @@ def test_binary_triage_job_uses_v4_records_redactions_and_skips_code_audit(
     )
 
 
+def test_binary_debug_certificate_triage_batch_strips_cert_identities(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scan = _completed_scan(db_session)
+    cert_sha = "f" * 64
+    binary = record_asset(
+        db_session,
+        scan.org_id,
+        AssetType.BINARY,
+        "sha256:" + "b" * 64,
+        source=AssetSource.USER,
+    )
+    binary.details = {
+        "upload": {"filename": "app-debug.apk", "format_hint": "apk"},
+        "binary": {"format": "apk", "slices": []},
+    }
+    finding = _observed(
+        db_session,
+        scan,
+        binary.id,
+        rule_id="binary.android.debug_certificate",
+        title="Android APK signed with debug certificate",
+        location="",
+        evidence=(
+            (
+                EvidenceKind.RAW,
+                {
+                    "certificates": [
+                        {
+                            "sha256": cert_sha,
+                            "subject": "CN=Alice Example,OU=Android Debug,O=Private Company",
+                            "issuer": "CN=Alice Example,OU=Android Debug,O=Private Company",
+                            "not_after": "2050-01-01T00:00:00+00:00",
+                        }
+                    ]
+                },
+            ),
+        ),
+    )
+    job = _job(db_session, scan, "triage_batch", binary.id)
+    provider = FakeLLMProvider(_reply("F1"))
+    _use_provider(monkeypatch, provider)
+
+    _run_batch(db_session, job)
+
+    stored = triage.stored_triage(_refreshed(db_session, finding))
+    assert stored is not None
+    assert stored.prompt_version == "triage/v4"
+    sent = "\n".join(msg.content for msg in provider.calls[0].messages)
+    assert "Alice Example" not in sent
+    assert "Private Company" not in sent
+    assert cert_sha not in sent
+    assert "2050-01-01T00:00:00+00:00" in sent
+
+
 def test_binary_pipeline_triage_never_leaks_bytes_secrets_or_hashes(
     db_session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:

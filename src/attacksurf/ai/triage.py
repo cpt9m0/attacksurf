@@ -169,6 +169,8 @@ _BINARY_DROPPED_KEYS = frozenset(
         "secret_hash",
         "sha256",
         "vuln_set_sha256",
+        "subject",
+        "issuer",
         "bytes",
         "raw_bytes",
         "binary_bytes",
@@ -967,7 +969,7 @@ def _code_evidence(value: Any, *, budget: _CodeBudget, ref: str, taken: list[int
 
 
 class _BinarySanitizer:
-    """Drops raw binary/secret-hash content and redacts every text value of one binary batch."""
+    """Drops raw binary, secret-hash, and certificate-identity fields; redacts text values."""
 
     def __init__(self) -> None:
         self.redactions = 0
