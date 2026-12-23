@@ -257,3 +257,27 @@ def test_dashboard_redirects_anonymous_visitor_to_login(client: FlaskClient) -> 
 
     assert response.status_code == 302
     assert response.headers["Location"] == "/login?next=/dashboard"
+
+
+def test_landing_quickstart_excludes_shell_prompts_from_copy_text(client: FlaskClient) -> None:
+    response = client.get("/")
+    html = response.get_data(as_text=True)
+
+    assert response.status_code == 200
+    match = re.search(
+        r'<pre class="terminal-body" x-ref="value">(.*?)</pre>',
+        html,
+        flags=re.DOTALL,
+    )
+    assert match is not None
+    copied_lines = re.sub(r"<[^>]+>", "", match.group(1)).splitlines()
+    assert copied_lines == [
+        "# Single-VPS or local evaluation",
+        "git clone https://github.com/cpt9m0/attacksurf.git",
+        "cd attacksurf",
+        "cp .env.example .env",
+        "make up  # build, migrate, start web + workers + Postgres + Redis",
+    ]
+    css = (STATIC / "css" / "app.css").read_text()
+    assert ".terminal-prompt::before" in css
+    assert 'content: "$ ";' in css

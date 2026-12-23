@@ -7,27 +7,22 @@
 ## Status
 
 Done: #263 is implemented on branch `263-public-landing-page` in worktree
-`/Users/ali/Projects/attacksurf-263-landing` (branched off `main` at `74170fb`).
+`/Users/ali/Projects/attacksurf-263-landing` (branched off `main` at `74170fb`), PR #265 is open,
+and the Codex P2 review comment on quickstart terminal prompt copying is fixed.
 
 ## Last task
 
-- Added public `GET /` (`ui.landing` in `PUBLIC_ENDPOINTS`) with `layouts/public.html` and
-  `pages/landing.html` using the dark-first **Surface Map Atlas** design
-  (`data-default-theme="dark"`, full light-theme parity, strict CSP, zero external CDNs).
-- Moved authenticated `ui.dashboard` from `GET /` to `GET /dashboard` (keeping login gate and
-  `url_for("ui.dashboard")` redirects intact).
-- Exposed `is_signup_open()` from `web/auth.py` so `/` adapts CTAs across signed-out open signup,
-  signed-out closed signup, and signed-in states (with CSRF-protected `POST /logout`).
-- Updated `theme.js` (`data-default-theme` fallback), `app.js` (cross-tab `storage` sync),
-  `tokens.css` (new Atlas & terminal tokens + no-JS dark-default selector), `icons.svg` (6 Lucide
-  symbols), `app.css` (tokens-only landing styles), and `layouts/auth.html` (brand link to `/`).
-- Updated unit, integration, and E2E tests plus `scripts/capture_screenshots.py` for `/dashboard`
-  and added `tests/e2e/web/test_landing_layout.py` and WCAG contrast assertions in
-  `tests/unit/web/test_design_tokens.py`.
+- Moved the landing page quickstart `$ ` prompts out of DOM text nodes into
+  `.terminal-prompt::before` (`content: "$ ";`) and marked the empty `.terminal-prompt` spans
+  `aria-hidden="true"` so Copy (`copyField.copy()`) and manual selection exclude prompts while
+  preserving visual rendering and strict CSP compliance.
+- Added regression tests in `tests/unit/web/test_ui.py` and
+  `tests/e2e/web/test_landing_layout.py` verifying copied commands omit `$ ` while `::before`
+  renders `"$ "`.
 
 ## Next step
 
-Open/review/merge the PR for #263.
+Review CI and merge PR #265 (optionally trigger `@codex review` on the updated commit).
 
 ## Open threads
 

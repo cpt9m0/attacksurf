@@ -2202,6 +2202,10 @@ table.data td {
   user-select: none;
 }
 
+.terminal-prompt::before {
+  content: "$ ";
+}
+
 .terminal-comment {
   color: var(--color-code-muted);
 }

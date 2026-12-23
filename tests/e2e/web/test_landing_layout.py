@@ -166,3 +166,53 @@ def test_landing_defaults_dark_and_persists_theme_toggle(
         assert page_errors == []
     finally:
         context.close()
+
+
+def test_landing_quickstart_copy_excludes_shell_prompts(
+    browser: Browser,
+    app: Flask,
+) -> None:
+    resp = app.test_client().get("/")
+    assert resp.status_code == 200
+    html = resp.get_data(as_text=True)
+
+    context, page, console_errors, page_errors = _open_landing(
+        browser, html, width=WIDE_WIDTH, theme="dark"
+    )
+    try:
+        page.evaluate(
+            """() => {
+                window.__copied = null;
+                Object.defineProperty(navigator, "clipboard", {
+                    value: {
+                        writeText: (text) => {
+                            window.__copied = text;
+                            return Promise.resolve();
+                        },
+                    },
+                    configurable: true,
+                });
+            }"""
+        )
+        copy_button = page.locator("button.terminal-copy")
+        copy_button.click()
+
+        expect(copy_button).to_have_attribute("aria-pressed", "true")
+        expect(copy_button).to_contain_text("Copied")
+        copied = page.evaluate("() => window.__copied")
+        assert isinstance(copied, str)
+        assert copied.splitlines() == [
+            "# Single-VPS or local evaluation",
+            "git clone https://github.com/cpt9m0/attacksurf.git",
+            "cd attacksurf",
+            "cp .env.example .env",
+            "make up  # build, migrate, start web + workers + Postgres + Redis",
+        ]
+        prompt_content = page.evaluate(
+            "() => getComputedStyle(document.querySelector('.terminal-prompt'), '::before').content"
+        )
+        assert prompt_content == '"$ "'
+        assert console_errors == []
+        assert page_errors == []
+    finally:
+        context.close()
