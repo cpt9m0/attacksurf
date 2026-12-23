@@ -27,6 +27,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from tests.conftest import make_session_user  # noqa: E402
 from tests.e2e.web.ui_fixtures import (  # noqa: E402
+    BINARY_ID,
     FINDING_1_ID,
     REPO_ID,
     ROOT_ID,
@@ -217,6 +218,17 @@ def build_screen_specs(
             "25-repository-detail-clean",
             "Repository detail — clean secret scan",
             _with_populated(f"/repositories/{REPO_ID}", clean_scan=True),
+        ),
+        ScreenSpec("26-binaries", "Binaries (populated)", _with_populated("/binaries")),
+        ScreenSpec(
+            "27-binary-detail",
+            "Binary detail — Android APK manifest & hardening matrix",
+            _with_populated(f"/binaries/{BINARY_ID}"),
+        ),
+        ScreenSpec(
+            "28-asset-detail-binary",
+            "Asset detail — binary (link to the binary view)",
+            _with_populated(f"/assets/{BINARY_ID}"),
         ),
     )
 

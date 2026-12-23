@@ -25,6 +25,10 @@
   <div class="page-actions">
     <a class="btn btn-secondary" href="{{ url_for('ui.repository_detail', repo_id=asset.id) }}">Open repository view</a>
   </div>
+  {%- elif asset.type == "binary" %}
+  <div class="page-actions">
+    <a class="btn btn-secondary" href="{{ url_for('ui.binary_detail', binary_id=asset.id) }}">Open binary view</a>
+  </div>
   {%- endif %}
   {%- if can_scan or can_archive %}
   <div class="page-actions">

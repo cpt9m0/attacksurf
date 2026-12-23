@@ -28,6 +28,7 @@ MULTIPART_OVERHEAD_BYTES = 64 * 1024
 UPLOAD_ENDPOINTS = {
     "ui.upload_repo": "pages/_upload_repo_form.html",
     "ui.upload_binary": "pages/_upload_binary_form.html",
+    "ui.upload_binary_version": "pages/_upload_binary_version_form.html",
 }
 # Text-only artifact intake forms: same encryption-key gate, shared rate limit and in-place
 # HTMX 429 error swap, while keeping the 2 MiB request body ceiling.
@@ -110,6 +111,7 @@ def upload_context() -> dict[str, Any]:
         "uploads_enabled": get_artifact_store() is not None,
         "upload_max_bytes": get_artifact_policy().max_bytes,
         "not_configured": NOT_CONFIGURED,
+        "binary_id": request.view_args.get("binary_id") if request.view_args else None,
     }
 
 

@@ -1,0 +1,649 @@
+{#- Binary detail UI panels (#108). Every scan-derived value is untrusted and autoescaped;
+    never use `|safe`. Out-of-scope references render as plain text, never clickable links. -#}
+{%- from "components/badges.html" import severity_badge, status_pill -%}
+{%- from "components/icon.html" import icon -%}
+{%- from "components/table.html" import data_table -%}
+{%- from "components/time.html" import relative_time -%}
+
+{#- Mitigation status pill: icon + text + semantic tone (never color alone). -#}
+{% macro hardening_pill(cell) -%}
+{%- if cell.state == "pass" -%}
+<span class="pill pill-good">{{ icon("shield-check") }}{{ cell.value }}</span>
+{%- elif cell.state == "partial" -%}
+<span class="pill pill-warn">{{ icon("circle-alert") }}{{ cell.value }}</span>
+{%- elif cell.state == "fail" -%}
+<span class="pill pill-bad">{{ icon("triangle-alert") }}{{ cell.value }}</span>
+{%- elif cell.state == "info" -%}
+<span class="pill pill-active">{{ icon("info") }}{{ cell.value }}</span>
+{%- else -%}
+<span class="pill pill-neutral">{{ icon("info") }}{{ cell.value }}</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro hardening_matrix_card(matrix) -%}
+<section class="card" aria-labelledby="binary-hardening-title">
+  <div class="card-header">
+    <h2 class="card-title" id="binary-hardening-title">Hardening matrix</h2>
+    {%- if matrix.rows %}
+    <span class="pill pill-neutral">{{ matrix.rows | length }} slice{{ "" if matrix.rows | length == 1 else "s" }}</span>
+    {%- endif %}
+  </div>
+  {%- if matrix.rows %}
+  <div class="table-wrap" tabindex="0" role="region" aria-labelledby="binary-hardening-title">
+    <table class="data hardening-table">
+      <caption class="visually-hidden">Exploit mitigation posture per slice or ABI</caption>
+      <thead>
+        <tr>
+          <th scope="col">Target / Slice</th>
+          <th scope="col">Arch</th>
+          {%- for _key, label in matrix.columns %}
+          <th scope="col">{{ label }}</th>
+          {%- endfor %}
+          <th scope="col">Libraries</th>
+        </tr>
+      </thead>
+      <tbody>
+        {%- for row in matrix.rows %}
+        <tr>
+          <th scope="row">
+            <span class="mono">{{ row.target_label }}</span>
+            {%- if row.abi %}<span class="finding-cell-meta muted">ABI: <code>{{ row.abi }}</code></span>{% endif %}
+            {%- if row.soname %}<span class="finding-cell-meta muted">SONAME: <code>{{ row.soname }}</code></span>{% endif %}
+          </th>
+          <td>
+            <span class="mono">{{ row.arch }}</span>
+            <span class="finding-cell-meta muted">{{ row.bitness }}-bit · {{ row.file_type }}{% if row.stripped %} · stripped{% endif %}</span>
+          </td>
+          {%- for cell in row.cells %}
+          <td>{{ hardening_pill(cell) }}</td>
+          {%- endfor %}
+          <td>
+            {%- if row.libraries_count %}
+            <span>{{ row.libraries_count }}{% if row.libraries_truncated %}+{% endif %}</span>
+            {%- if row.libraries_sample %}
+            <span class="finding-cell-meta mono muted">{{ row.libraries_sample | join(", ") }}</span>
+            {%- endif %}
+            {%- else %}
+            <span class="muted">None</span>
+            {%- endif %}
+          </td>
+        </tr>
+        {%- endfor %}
+      </tbody>
+    </table>
+  </div>
+  {%- if matrix.truncated %}
+  <p class="muted">Slice details were trimmed to stay within the observation size limit.</p>
+  {%- endif %}
+  {%- else %}
+  <div class="card-body">
+    <p class="muted">{{ matrix.empty_reason or "No hardening data recorded yet." }}</p>
+  </div>
+  {%- endif %}
+</section>
+{%- endmacro %}
+
+{% macro signing_card(signing) -%}
+<section class="card" aria-labelledby="binary-signing-title">
+  <div class="card-header">
+    <h2 class="card-title" id="binary-signing-title">Signing &amp; provisioning</h2>
+    {%- if signing.signed is sameas true and not signing.has_debug_cert and signing.schemes == ("v1",) %}
+    <span class="pill pill-warn">{{ icon("circle-alert") }}{{ signing.status_label }}</span>
+    {%- elif signing.signed is sameas true and not signing.has_debug_cert %}
+    <span class="pill pill-good">{{ icon("shield-check") }}{{ signing.status_label }}</span>
+    {%- elif signing.has_debug_cert or signing.signed is sameas false %}
+    <span class="pill pill-bad">{{ icon("triangle-alert") }}{{ signing.status_label }}</span>
+    {%- else %}
+    <span class="pill pill-neutral">{{ icon("info") }}{{ signing.status_label }}</span>
+    {%- endif %}
+  </div>
+  <div class="card-body">
+    <dl class="meta">
+      {%- if signing.schemes %}
+      <div>
+        <dt>Signature schemes</dt>
+        <dd>{% for scheme in signing.schemes %}<span class="tag mono">{{ scheme }}</span>{% endfor %}</dd>
+      </div>
+      {%- endif %}
+      {%- if signing.profile_type %}
+      <div>
+        <dt>Provisioning profile</dt>
+        <dd>{{ signing.profile_type | replace("_", " ") | capitalize }}{% if signing.profile_name %} · <span class="mono">{{ signing.profile_name }}</span>{% endif %}</dd>
+      </div>
+      {%- endif %}
+      {%- if signing.team_name or signing.team_ids %}
+      <div>
+        <dt>Team</dt>
+        <dd>
+          {%- if signing.team_name %}{{ signing.team_name }}{% endif %}
+          {%- if signing.team_ids %} <span class="mono muted">{{ signing.team_ids | join(", ") }}</span>{% endif %}
+        </dd>
+      </div>
+      {%- endif %}
+      {%- if signing.expiration_date %}
+      <div>
+        <dt>Profile expires</dt>
+        <dd class="mono">{{ signing.expiration_date }}</dd>
+      </div>
+      {%- endif %}
+      {%- if signing.profile_type %}
+      <div>
+        <dt>Provisioned devices</dt>
+        <dd>{% if signing.provisions_all_devices %}All devices (Enterprise){% else %}{{ signing.provisioned_devices_count }}{% endif %}</dd>
+      </div>
+      {%- endif %}
+    </dl>
+    {%- if signing.has_debug_cert %}
+    <p class="field-error">Signed with a debug or test certificate. Do not ship debug-signed builds to users.</p>
+    {%- endif %}
+  </div>
+  {%- if signing.certificates %}
+  {% call(row, key) data_table([("sha256", "SHA-256"), ("subject", "Subject"), ("issuer", "Issuer"), ("validity", "Valid until")], signing.certificates, "Signing certificates", "No certificates", "") %}
+  {%- if key == "sha256" %}<code class="mono hash-break">{{ row.sha256 }}</code>
+  {%- if row.is_debug %} <span class="pill pill-bad">{{ icon("triangle-alert") }}Debug</span>{% endif %}
+  {%- if row.self_signed %} <span class="pill pill-neutral">Self-signed</span>{% endif %}
+  {%- elif key == "subject" %}<span class="mono">{{ row.subject }}</span>
+  {%- elif key == "issuer" %}<span class="mono">{{ row.issuer }}</span>
+  {%- elif key == "validity" %}<span class="mono">{{ row.not_after or "—" }}</span>{% endif %}
+  {% endcall %}
+  {%- endif %}
+</section>
+{%- endmacro %}
+
+{% macro components_card(panel) -%}
+<section class="card" aria-labelledby="binary-components-title">
+  <div class="card-header">
+    <h2 class="card-title" id="binary-components-title">Components &amp; SDKs</h2>
+    {%- if panel.android_sdks_summary %}
+    <span class="pill pill-neutral">{{ panel.android_sdks_summary.total_sdks }} SDK{{ "" if panel.android_sdks_summary.total_sdks == 1 else "s" }}</span>
+    {%- if panel.android_sdks_summary.vulnerable_sdks %}
+    <span class="pill pill-bad">{{ icon("triangle-alert") }}{{ panel.android_sdks_summary.vulnerable_sdks }} vulnerable</span>
+    {%- endif %}
+    {%- if panel.android_sdks_summary.tracker_count %}
+    <span class="pill pill-warn">{{ icon("circle-alert") }}{{ panel.android_sdks_summary.tracker_count }} tracker{{ "" if panel.android_sdks_summary.tracker_count == 1 else "s" }}</span>
+    {%- endif %}
+    {%- endif %}
+  </div>
+  {%- if panel.android_sdks_summary or panel.android_build %}
+  <div class="card-body">
+    <dl class="meta">
+      {%- if panel.android_sdks_summary %}
+      <div>
+        <dt>Versioned SDKs</dt>
+        <dd>{{ panel.android_sdks_summary.versioned_sdks }} of {{ panel.android_sdks_summary.total_sdks }}</dd>
+      </div>
+      {%- if panel.android_sdks_summary.tracker_categories %}
+      <div>
+        <dt>Tracker categories</dt>
+        <dd>{% for cat in panel.android_sdks_summary.tracker_categories %}<span class="tag">{{ cat | replace("_", " ") }}</span>{% endfor %}</dd>
+      </div>
+      {%- endif %}
+      {%- if panel.android_sdks_summary.snapshot_id %}
+      <div>
+        <dt>OSV snapshot</dt>
+        <dd class="mono">{{ panel.android_sdks_summary.snapshot_id }}</dd>
+      </div>
+      {%- endif %}
+      {%- endif %}
+      {%- if panel.android_build and panel.android_build.agp_version %}
+      <div>
+        <dt>Android Gradle Plugin</dt>
+        <dd class="mono">{{ panel.android_build.agp_version }}</dd>
+      </div>
+      {%- endif %}
+      {%- if panel.android_build and panel.android_build.kotlin_version %}
+      <div>
+        <dt>Kotlin</dt>
+        <dd class="mono">{{ panel.android_build.kotlin_version }}</dd>
+      </div>
+      {%- endif %}
+    </dl>
+  </div>
+  {%- endif %}
+  {%- if panel.native_components %}
+  <div class="card-body">
+    <h3>Native &amp; framework components</h3>
+  </div>
+  {% call(row, key) data_table([("name", "Component"), ("version", "Version"), ("source", "Source"), ("cves", "Known CVEs")], panel.native_components, "Native and framework components", "No native components", "") %}
+  {%- if key == "name" %}<strong>{{ row.name }}</strong>
+  <span class="finding-cell-meta mono muted">{{ row.evidence }}</span>
+  {%- elif key == "version" %}{% if row.version %}<code class="mono">{{ row.version }}</code>{% else %}<span class="muted">—</span>{% endif %}
+  {%- elif key == "source" %}<span class="tag">{{ row.source | replace("_", " ") }}</span>
+  {%- elif key == "cves" -%}
+  {%- if row.finding_id -%}
+  <a href="{{ url_for('ui.finding_detail', finding_id=row.finding_id) }}">{{ row.cve_count }} CVE{{ "" if row.cve_count == 1 else "s" }}</a>
+  {%- if row.severity %} {{ severity_badge(row.severity) }}{% endif %}
+  {%- if row.kev_count %} <span class="pill pill-bad">{{ row.kev_count }} KEV</span>{% endif %}
+  {%- if row.max_cvss is not none %} <span class="muted">CVSS {{ "%.1f" | format(row.max_cvss) }}</span>{% endif %}
+  {%- else %}<span class="muted">None matched</span>{% endif -%}
+  {%- endif %}
+  {% endcall %}
+  {%- if panel.native_truncated %}
+  <p class="muted">Some components were trimmed to stay within the observation size limit.</p>
+  {%- endif %}
+  {%- endif %}
+  {%- if panel.android_sdks %}
+  <div class="card-body">
+    <h3>Android SDKs &amp; trackers</h3>
+  </div>
+  {% call(row, key) data_table([("name", "SDK / Library"), ("version", "Version"), ("category", "Category"), ("advisories", "Advisories")], panel.android_sdks, "Android SDKs and privacy trackers", "No SDKs detected", "") %}
+  {%- if key == "name" -%}
+  <strong>{{ row.name }}</strong>
+  {%- if row.is_tracker %} <span class="pill pill-warn">{{ icon("circle-alert") }}Tracker</span>{% endif %}
+  {%- if row.package %}<span class="finding-cell-meta mono muted">{{ row.package }}</span>{% endif %}
+  {%- elif key == "version" -%}
+  {%- if row.versions %}<code class="mono">{{ row.versions | join(", ") }}</code>{% else %}<span class="muted">—</span>{% endif %}
+  {%- elif key == "category" %}<span class="tag">{{ row.category | replace("_", " ") }}</span>
+  {%- elif key == "advisories" -%}
+  {%- if row.finding_id -%}
+  <a href="{{ url_for('ui.finding_detail', finding_id=row.finding_id) }}">{{ row.advisory_count }} advisor{{ "y" if row.advisory_count == 1 else "ies" }}</a>
+  {%- if row.severity %} {{ severity_badge(row.severity) }}{% endif %}
+  {%- if row.kev_count %} <span class="pill pill-bad">{{ row.kev_count }} KEV</span>{% endif %}
+  {%- if row.fixed_versions %}<span class="finding-cell-meta muted">Fixed: <code>{{ row.fixed_versions | join(", ") }}</code></span>{% endif %}
+  {%- elif row.vulnerable %}<span class="pill pill-bad">Vulnerable</span>
+  {%- else %}<span class="muted">None matched</span>{% endif -%}
+  {%- endif %}
+  {% endcall %}
+  {%- if panel.sdks_truncated %}
+  <p class="muted">Some SDK entries were trimmed to stay within the observation size limit.</p>
+  {%- endif %}
+  {%- endif %}
+  {%- if not panel.native_components and not panel.android_sdks and not panel.android_sdks_summary %}
+  <div class="card-body">
+    <p class="muted">No third-party components or SDKs were detected.</p>
+  </div>
+  {%- endif %}
+</section>
+{%- endmacro %}
+
+{% macro endpoints_card(endpoints) -%}
+<section class="card" aria-labelledby="binary-endpoints-title">
+  <div class="card-header">
+    <h2 class="card-title" id="binary-endpoints-title">Extracted endpoints &amp; references</h2>
+    {%- if endpoints.linked_assets %}
+    <span class="pill pill-good">{{ endpoints.linked_assets | length }} linked asset{{ "" if endpoints.linked_assets | length == 1 else "s" }}</span>
+    {%- endif %}
+  </div>
+  {%- if endpoints.extraction %}
+  <div class="card-body">
+    <p class="muted">
+      Scanned {{ endpoints.extraction.sources_scanned }} string source{{ "" if endpoints.extraction.sources_scanned == 1 else "s" }}
+      ({{ endpoints.extraction.strings_bytes | filesize }} of extracted text){% if endpoints.extraction.truncated %}; extraction reached its size cap{% endif %}.
+    </p>
+  </div>
+  {%- endif %}
+  {%- if endpoints.linked_assets %}
+  {% call(row, key) data_table([("value", "In-scope asset"), ("type", "Type"), ("relation", "Relation"), ("last_seen", "Last seen")], endpoints.linked_assets, "Endpoints linked to in-scope assets", "No linked assets", "") %}
+  {%- if key == "value" %}<a class="mono" href="{{ url_for('ui.asset_detail', asset_id=row.id) }}">{{ row.value }}</a>
+  {%- elif key == "type" %}<span class="tag">{{ row.type }}</span>
+  {%- elif key == "relation" %}{{ row.relation | replace("_", " ") | capitalize }}
+  {%- elif key == "last_seen" %}{{ relative_time(row.last_seen) }}{% endif %}
+  {% endcall %}
+  {%- endif %}
+  {%- if endpoints.external_references %}
+  <div class="card-body">
+    <h3>Out-of-scope &amp; informational references</h3>
+    <p class="muted">Shown as plain text because they are not covered by a verified domain in your org.</p>
+    <ul class="file-list" aria-label="External references">
+      {%- for ref in endpoints.external_references %}
+      <li class="mono">{{ ref }}</li>
+      {%- endfor %}
+    </ul>
+    {%- if endpoints.truncated %}
+    <p class="muted code-finding-extra">Showing the first {{ endpoints.external_references | length }} references.</p>
+    {%- endif %}
+  </div>
+  {%- endif %}
+  {%- if not endpoints.linked_assets and not endpoints.external_references %}
+  <div class="card-body">
+    <p class="muted">No endpoints or domain references were extracted.</p>
+  </div>
+  {%- endif %}
+</section>
+{%- endmacro %}
+
+{% macro android_panel_card(android) -%}
+<section class="card" aria-labelledby="binary-android-title">
+  <div class="card-header">
+    <h2 class="card-title" id="binary-android-title">Android manifest &amp; security config</h2>
+    {%- if android.debuggable %}
+    <span class="pill pill-bad">{{ icon("triangle-alert") }}Debuggable</span>
+    {%- endif %}
+  </div>
+  <div class="card-body">
+    <dl class="meta">
+      <div>
+        <dt>Package</dt>
+        <dd class="mono">{{ android.package or "—" }}</dd>
+      </div>
+      <div>
+        <dt>Version</dt>
+        <dd class="mono">{{ android.version_name or "—" }}{% if android.version_code %} ({{ android.version_code }}){% endif %}</dd>
+      </div>
+      <div>
+        <dt>minSdk / targetSdk</dt>
+        <dd class="mono">
+          API {{ android.min_sdk if android.min_sdk is not none else "—" }} /
+          API {{ android.target_sdk if android.target_sdk is not none else (android.effective_target_sdk ~ " (default)" if android.effective_target_sdk is not none else "—") }}
+        </dd>
+      </div>
+      <div>
+        <dt>Debuggable</dt>
+        <dd>{% if android.debuggable %}<span class="pill pill-bad">{{ icon("triangle-alert") }}Enabled</span>{% else %}<span class="pill pill-good">{{ icon("shield-check") }}Disabled</span>{% endif %}</dd>
+      </div>
+      <div>
+        <dt>allowBackup</dt>
+        <dd>
+          {%- if android.details_truncated and android.allow_backup is none %}
+          <span class="pill pill-neutral">{{ icon("info") }}Details truncated</span>
+          {%- elif android.allow_backup is sameas false %}
+          <span class="pill pill-good">{{ icon("shield-check") }}Disabled</span>
+          {%- elif android.allow_backup is sameas true %}
+          <span class="pill pill-warn">{{ icon("circle-alert") }}Allowed</span>
+          {%- elif android.data_extraction_rules %}
+          <span class="pill pill-good">{{ icon("shield-check") }}Data extraction rules</span>
+          {%- else %}
+          <span class="pill pill-warn">{{ icon("circle-alert") }}Allowed (default)</span>
+          {%- endif %}
+        </dd>
+      </div>
+      <div>
+        <dt>Cleartext traffic</dt>
+        <dd>
+          {%- if android.cleartext_state == "blocked" %}
+          <span class="pill pill-good">{{ icon("shield-check") }}{{ android.cleartext_label }}</span>
+          {%- elif android.cleartext_state == "permitted" %}
+          <span class="pill pill-bad">{{ icon("triangle-alert") }}{{ android.cleartext_label }}</span>
+          {%- elif android.cleartext_state == "warn" %}
+          <span class="pill pill-warn">{{ icon("circle-alert") }}{{ android.cleartext_label }}</span>
+          {%- else %}
+          <span class="pill pill-neutral">{{ icon("info") }}{{ android.cleartext_label }}</span>
+          {%- endif %}
+        </dd>
+      </div>
+    </dl>
+    {%- if android.nsc %}
+    <h3>Network Security Config</h3>
+    <dl class="meta">
+      <div>
+        <dt>Config file</dt>
+        <dd class="mono">{{ android.nsc.config_path or android.nsc_ref or "—" }}</dd>
+      </div>
+      <div>
+        <dt>Base user CAs trusted</dt>
+        <dd>{% if android.nsc.base_trusts_user_cas %}<span class="pill pill-bad">{{ icon("triangle-alert") }}Trusted</span>{% else %}<span class="pill pill-good">{{ icon("shield-check") }}Not trusted</span>{% endif %}</dd>
+      </div>
+      <div>
+        <dt>Debug-override user CAs</dt>
+        <dd>{% if android.nsc.debug_overrides_user_cas %}<span class="pill pill-warn">{{ icon("circle-alert") }}Enabled in debug</span>{% else %}<span class="muted">No</span>{% endif %}</dd>
+      </div>
+    </dl>
+    {%- if android.nsc.cleartext_domains %}
+    <p class="muted">NSC cleartext domains: {% for dom in android.nsc.cleartext_domains %}<code class="mono">{{ dom }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</p>
+    {%- endif %}
+    {%- if android.nsc.user_ca_domains %}
+    <p class="muted">NSC user-CA domains: {% for dom in android.nsc.user_ca_domains %}<code class="mono">{{ dom }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</p>
+    {%- endif %}
+    {%- endif %}
+    <h3>Permissions</h3>
+    {%- if not android.dangerous_permissions and not android.normal_permissions and android.details_truncated %}
+    <p class="muted">Permissions were omitted because manifest details exceeded the observation size limit.</p>
+    {%- elif android.dangerous_permissions %}
+    <p class="muted">Dangerous runtime permissions ({{ android.dangerous_permissions | length }}):</p>
+    <ul class="perm-list" aria-label="Dangerous Android permissions">
+      {%- for perm in android.dangerous_permissions %}
+      <li><span class="pill pill-warn">{{ icon("circle-alert") }}<span class="mono">{{ perm }}</span></span></li>
+      {%- endfor %}
+    </ul>
+    {%- else %}
+    <p class="muted">No dangerous runtime permissions requested.</p>
+    {%- endif %}
+    {%- if android.normal_permissions %}
+    <p class="muted">Other requested permissions ({{ android.normal_permissions | length }}):</p>
+    <ul class="perm-list" aria-label="Other Android permissions">
+      {%- for perm in android.normal_permissions %}
+      <li><span class="tag mono">{{ perm }}</span></li>
+      {%- endfor %}
+    </ul>
+    {%- endif %}
+    {%- if android.permissions_truncated %}
+    <p class="muted code-finding-extra">Permission list was trimmed to stay within the observation size limit.</p>
+    {%- endif %}
+  </div>
+  {%- if android.exported_components %}
+  <div class="card-body">
+    <h3>Exported components ({{ android.exported_components | length }})</h3>
+  </div>
+  {% call(row, key) data_table([("kind", "Kind"), ("name", "Component"), ("status", "Protection"), ("permission", "Permission")], android.exported_components, "Exported Android components", "No exported components", "") %}
+  {%- if key == "kind" %}<span class="tag">{{ row.kind }}</span>
+  {%- elif key == "name" %}<span class="mono">{{ row.name }}</span>
+  {%- elif key == "status" -%}
+  {%- if row.status == "unprotected" %}<span class="pill pill-bad">{{ icon("triangle-alert") }}Unprotected</span>
+  {%- elif row.status == "launcher" %}<span class="pill pill-neutral">{{ icon("info") }}Launcher</span>
+  {%- else %}<span class="pill pill-good">{{ icon("shield-check") }}Protected</span>{% endif -%}
+  {%- elif key == "permission" -%}
+  {%- set perms = [row.permission, row.read_permission, row.write_permission] | select | list -%}
+  {%- if perms %}<span class="mono">{{ perms | join(", ") }}</span>{% else %}<span class="muted">None</span>{% endif -%}
+  {%- endif %}
+  {% endcall %}
+  {%- endif %}
+  {%- if android.deep_links %}
+  <div class="card-body">
+    <h3>Deep links &amp; App Links ({{ android.deep_links | length }})</h3>
+    <ul class="file-list" aria-label="Android deep links">
+      {%- for link in android.deep_links %}
+      <li>
+        <span class="mono">{% if link.scheme %}{{ link.scheme }}://{% endif %}{{ link.host }}{% if link.port %}:{{ link.port }}{% endif %}</span>
+        <span class="muted">→ <code>{{ link.component }}</code>{% if link.auto_verify %} (autoVerify){% endif %}</span>
+      </li>
+      {%- endfor %}
+    </ul>
+  </div>
+  {%- endif %}
+  {%- if android.details_truncated %}
+  <p class="muted">Some Android manifest details were trimmed to stay within the observation size limit.</p>
+  {%- endif %}
+</section>
+{%- endmacro %}
+
+{% macro ios_panel_card(ios) -%}
+<section class="card" aria-labelledby="binary-ios-title">
+  <div class="card-header">
+    <h2 class="card-title" id="binary-ios-title">iOS bundle, ATS &amp; entitlements</h2>
+    {%- if ios.any_encrypted %}
+    <span class="pill pill-active">{{ icon("info") }}FairPlay encrypted</span>
+    {%- endif %}
+  </div>
+  <div class="card-body">
+    <dl class="meta">
+      <div>
+        <dt>Bundle ID</dt>
+        <dd class="mono">{{ ios.bundle_id or "—" }}</dd>
+      </div>
+      <div>
+        <dt>App bundle</dt>
+        <dd class="mono">{{ ios.app_bundle or "—" }}</dd>
+      </div>
+      <div>
+        <dt>Display name</dt>
+        <dd>{{ ios.display_name or ios.bundle_name or "—" }}</dd>
+      </div>
+      <div>
+        <dt>Version</dt>
+        <dd class="mono">{{ ios.short_version or "—" }}{% if ios.version and ios.version != ios.short_version %} ({{ ios.version }}){% endif %}</dd>
+      </div>
+      <div>
+        <dt>Minimum iOS</dt>
+        <dd class="mono">{{ ios.min_os_version or "—" }}</dd>
+      </div>
+      <div>
+        <dt>Executable</dt>
+        <dd class="mono">{{ ios.executable or "—" }}</dd>
+      </div>
+      <div>
+        <dt>File sharing</dt>
+        <dd>{% if ios.file_sharing_enabled %}<span class="pill pill-warn">{{ icon("circle-alert") }}Enabled</span>{% else %}<span class="muted">Disabled</span>{% endif %}</dd>
+      </div>
+      {%- if ios.device_families %}
+      <div>
+        <dt>Device families</dt>
+        <dd>{% for fam in ios.device_families %}<span class="tag">{{ fam }}</span>{% endfor %}</dd>
+      </div>
+      {%- endif %}
+    </dl>
+    {%- if ios.any_encrypted %}
+    <p class="muted">One or more Mach-O binaries carry FairPlay DRM (<code>cryptid != 0</code>). Static string analysis is limited because encrypted apps are never decrypted.</p>
+    {%- endif %}
+    {%- if ios.ats %}
+    <h3>App Transport Security (ATS)</h3>
+    <div class="header-grid">
+      <div class="header-tile">
+        <span class="header-tile-label">NSAllowsArbitraryLoads</span>
+        {%- if ios.ats.allows_arbitrary_loads and (not ios.ats.has_ios10_override or ios.ats.pre_ios10_vulnerable) %}
+        <span class="pill pill-bad">{{ icon("triangle-alert") }}Disabled globally</span>
+        {%- elif ios.ats.allows_arbitrary_loads %}
+        <span class="pill pill-warn">{{ icon("circle-alert") }}Overridden on iOS 10+</span>
+        {%- else %}
+        <span class="pill pill-good">{{ icon("shield-check") }}Enforced</span>
+        {%- endif %}
+      </div>
+      <div class="header-tile">
+        <span class="header-tile-label">Arbitrary web content</span>
+        {% if ios.ats.allows_arbitrary_loads_in_web_content %}<span class="pill pill-bad">{{ icon("triangle-alert") }}Allowed</span>{% else %}<span class="pill pill-good">{{ icon("shield-check") }}Blocked</span>{% endif %}
+      </div>
+      <div class="header-tile">
+        <span class="header-tile-label">Arbitrary media</span>
+        {% if ios.ats.allows_arbitrary_loads_for_media %}<span class="pill pill-bad">{{ icon("triangle-alert") }}Allowed</span>{% else %}<span class="pill pill-good">{{ icon("shield-check") }}Blocked</span>{% endif %}
+      </div>
+      <div class="header-tile">
+        <span class="header-tile-label">Local networking</span>
+        {%- if ios.ats.allows_local_networking %}<span class="pill pill-neutral">Allowed</span>{% else %}<span class="muted">No</span>{% endif %}
+      </div>
+    </div>
+    {%- if ios.ats.exception_domains %}
+    <ul class="file-list" aria-label="ATS exception domains">
+      {%- for exc in ios.ats.exception_domains %}
+      <li>
+        <span class="mono">{{ exc.domain }}</span>
+        <span class="muted">
+          {%- if exc.includes_subdomains %} (incl. subdomains){% endif %}
+          {%- if exc.allows_insecure_http %} · insecure HTTP{% endif %}
+          {%- if exc.minimum_tls_version %} · min {{ exc.minimum_tls_version }}{% endif %}
+          {%- if not exc.requires_forward_secrecy %} · no PFS{% endif %}
+        </span>
+      </li>
+      {%- endfor %}
+    </ul>
+    {%- endif %}
+    {%- endif %}
+    {%- if ios.entitlements %}
+    <h3>Entitlements</h3>
+    <dl class="meta">
+      <div>
+        <dt>get-task-allow</dt>
+        <dd>{% if ios.entitlements.get_task_allow %}<span class="pill pill-bad">{{ icon("triangle-alert") }}Enabled</span>{% else %}<span class="pill pill-good">{{ icon("shield-check") }}Disabled</span>{% endif %}</dd>
+      </div>
+      {%- if ios.entitlements.aps_environment %}
+      <div>
+        <dt>APS environment</dt>
+        <dd class="mono">{{ ios.entitlements.aps_environment }}</dd>
+      </div>
+      {%- endif %}
+      {%- if ios.entitlements.application_identifier %}
+      <div>
+        <dt>Application ID</dt>
+        <dd class="mono">{{ ios.entitlements.application_identifier }}</dd>
+      </div>
+      {%- endif %}
+      {%- if ios.entitlements.team_identifier %}
+      <div>
+        <dt>Team ID</dt>
+        <dd class="mono">{{ ios.entitlements.team_identifier }}</dd>
+      </div>
+      {%- endif %}
+    </dl>
+    {%- endif %}
+    {%- if ios.custom_url_schemes %}
+    <h3>Custom URL schemes</h3>
+    <ul class="perm-list" aria-label="Custom URL schemes">
+      {%- for scheme in ios.custom_url_schemes %}
+      <li><span class="tag mono">{{ scheme }}://</span></li>
+      {%- endfor %}
+    </ul>
+    {%- endif %}
+    {%- if ios.associated_domains %}
+    <h3>Associated Domains</h3>
+    <ul class="file-list" aria-label="iOS associated domains">
+      {%- for dom in ios.associated_domains %}
+      <li><span class="mono">{{ dom.raw }}</span> <span class="muted">({{ dom.service }}{% if dom.mode %}, {{ dom.mode }}{% endif %})</span></li>
+      {%- endfor %}
+    </ul>
+    {%- endif %}
+    {%- if ios.usage_descriptions %}
+    <h3>Privacy usage descriptions</h3>
+    <ul class="perm-list" aria-label="iOS privacy usage keys">
+      {%- for key in ios.usage_descriptions %}
+      <li><span class="tag mono">{{ key }}</span></li>
+      {%- endfor %}
+    </ul>
+    {%- endif %}
+  </div>
+  {%- if ios.frameworks %}
+  <div class="card-body">
+    <h3>Bundled frameworks ({{ ios.frameworks | length }})</h3>
+  </div>
+  {% call(row, key) data_table([("name", "Framework"), ("version", "Version"), ("path", "Path"), ("status", "Status")], ios.frameworks, "Bundled iOS frameworks", "No frameworks", "") %}
+  {%- if key == "name" %}<strong>{{ row.name }}</strong>
+  {%- if row.bundle_id %}<span class="finding-cell-meta mono muted">{{ row.bundle_id }}</span>{% endif %}
+  {%- elif key == "version" %}{% if row.version %}<code class="mono">{{ row.version }}</code>{% else %}<span class="muted">—</span>{% endif %}
+  {%- elif key == "path" %}<span class="mono">{{ row.path }}</span>
+  {%- elif key == "status" -%}
+  {%- if row.signed %}<span class="pill pill-good">{{ icon("shield-check") }}Signed</span>{% else %}<span class="pill pill-bad">{{ icon("triangle-alert") }}Unsigned</span>{% endif %}
+  {%- if row.encrypted %} <span class="pill pill-active">{{ icon("info") }}Encrypted</span>{% endif %}
+  {%- endif %}
+  {% endcall %}
+  {%- endif %}
+  {%- if ios.details_truncated %}
+  <p class="muted">Some iOS bundle details were trimmed to stay within the observation size limit.</p>
+  {%- endif %}
+</section>
+{%- endmacro %}
+
+{% macro binary_finding_group(group, binary_value) -%}
+<section class="card" aria-labelledby="binary-category-{{ group.category }}">
+  <div class="card-header">
+    <h2 class="card-title" id="binary-category-{{ group.category }}">{{ group.label }}</h2>
+    <span class="pill pill-neutral">{{ group.active_count }} open</span>
+  </div>
+  <p class="muted">{{ group.description }}</p>
+  <div class="code-findings">
+    {%- for finding in group.findings %}
+    <article class="code-finding">
+      <div class="code-finding-head">
+        {{ severity_badge(finding.severity) }}
+        <a class="code-finding-title" href="{{ url_for('ui.finding_detail', finding_id=finding.id) }}">{{ finding.title }}</a>
+        {{ status_pill(finding.status) }}
+        <code class="code-finding-rule">{{ finding.rule_id }}</code>
+        <span class="muted code-finding-meta">{{ finding.confidence }} confidence · last seen {{ relative_time(finding.last_seen) }}</span>
+      </div>
+      {%- if finding.location %}
+      <p class="finding-cell-meta mono muted">{{ finding.location }}</p>
+      {%- endif %}
+      {%- if finding.details %}
+      <ul class="file-list" aria-label="Finding evidence summary">
+        {%- for line in finding.details %}
+        <li class="mono">{{ line }}</li>
+        {%- endfor %}
+      </ul>
+      {%- if finding.details_truncated %}
+      <p class="muted code-finding-extra">Showing the first {{ finding.details | length }} items; open the finding for the complete evidence.</p>
+      {%- endif %}
+      {%- endif %}
+    </article>
+    {%- else %}
+    <p class="muted code-finding-extra">None of these findings are in the list shown on this page.
+      <a href="{{ url_for('ui.findings', asset=binary_value) }}">Open the findings table</a> for the complete list.</p>
+    {%- endfor %}
+  </div>
+</section>
+{%- endmacro %}

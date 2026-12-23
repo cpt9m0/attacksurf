@@ -21,6 +21,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   3-column value strip, DNS/TLS, sandbox hardening, and BYO LLM budget previews, Docker Compose
   quickstart terminal, and AGPL-3.0 §13 footer. Moved the authenticated dashboard from `/` to
   `/dashboard` and linked auth card branding back to `/`.
+- Binaries UI (`#108`): added `GET /binaries`, `GET /binaries/<id>`,
+  `POST /binaries/<id>/versions`, `POST /binaries/<id>/rescan`, and read/rescan JSON API routes
+  (`/api/v1/binaries`, `/api/v1/binaries/<id>`, `/api/v1/binaries/<id>/rescan`); added
+  `services/binary_views.py` batch-loaded read models, `Binaries` sidebar nav entry (`binary`
+  icon), "Open binary view" link on binary `asset_detail.html`, copyable `SHA-256`/`SHA-1`/`MD5`
+  hashes (stored in `details["hashes"]` on upload), `previous_asset_id` + package/bundle version
+  lineage with tag inheritance and identical-build rejection, `start_binary_rescan`, per-slice/ABI
+  hardening matrix, signing & provisioning card, conditional Android/iOS platform panels,
+  components & Android SDKs cross-linked to CVE/advisory findings, extracted endpoints (in-scope
+  linked assets + escaped plain-text external references), grouped binary findings, token-only
+  styles in `app.css`, tenant-isolation/route-security tests, Playwright layout & APK upload
+  acceptance test, and screenshot targets `26-binaries`..`28-asset-detail-binary`.
 - Static iOS IPA analysis (`#107`, ADR 0046): added the `binary-ios` analyzer (reusing the
   `binary-native` image via `image_key="binary-native"`) parsing `Payload/*.app/Info.plist`
   (XML and `bplist00`), Mach-O `LC_CODE_SIGNATURE` entitlements (XML/bplist and DER fallback) and

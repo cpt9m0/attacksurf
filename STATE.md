@@ -2,27 +2,26 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-22 · **Branch:** `263-public-landing-page` · **Issue:** #263 (Public landing page at `/` and dashboard at `/dashboard`)
+**Updated:** 2026-12-23 · **Branch:** `263-public-landing-page` · **Issue:** #263 (Public landing page at `/` and dashboard at `/dashboard`)
 
 ## Status
 
 Done: #263 is implemented on branch `263-public-landing-page` in worktree
-`/Users/ali/Projects/attacksurf-263-landing` (branched off `main` at `74170fb`), PR #265 is open,
-and the Codex P2 review comment on quickstart terminal prompt copying is fixed.
+`/Users/ali/Projects/attacksurf-263-landing`, synced with `origin/main` (including `#108` / PR
+#262), PR #265 is open, and the Codex P2 review comment on quickstart terminal prompt copying is
+fixed.
 
 ## Last task
 
-- Moved the landing page quickstart `$ ` prompts out of DOM text nodes into
+- Merged `origin/main` (`63e423c`, `#108` Binaries UI) into `263-public-landing-page` and resolved
+  conflicts keeping both `#108` and `#263` changes.
+- Previously moved the landing page quickstart `$ ` prompts out of DOM text nodes into
   `.terminal-prompt::before` (`content: "$ ";`) and marked the empty `.terminal-prompt` spans
-  `aria-hidden="true"` so Copy (`copyField.copy()`) and manual selection exclude prompts while
-  preserving visual rendering and strict CSP compliance.
-- Added regression tests in `tests/unit/web/test_ui.py` and
-  `tests/e2e/web/test_landing_layout.py` verifying copied commands omit `$ ` while `::before`
-  renders `"$ "`.
+  `aria-hidden="true"` with unit and Playwright regression tests.
 
 ## Next step
 
-Review CI and merge PR #265 (optionally trigger `@codex review` on the updated commit).
+Wait for CI and Codex review on PR #265 and squash-merge once green.
 
 ## Open threads
 

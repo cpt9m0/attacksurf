@@ -17,14 +17,22 @@ from attacksurf.domain.artifacts import (
     StoredArtifact,
     UnsupportedArtifactFormat,
 )
-from attacksurf.domain.assets import AssetSource, AssetType
-from attacksurf.domain.scans import JobStatus, ScanNotQueued, ScanStatus
+from attacksurf.domain.assets import AssetNotFound, AssetSource, AssetType, InvalidAssetValue
+from attacksurf.domain.scans import (
+    JobStatus,
+    ScanAlreadyActive,
+    ScanError,
+    ScanNotQueued,
+    ScanRateLimited,
+    ScanStatus,
+)
 from attacksurf.infra.db.models import Artifact, Asset, AuditLog, Job, Org, Scan
 from attacksurf.scanners.profiles import BINARY_STATIC_PROFILE, PROFILES, WORKER_PROFILES
 from attacksurf.services.binaries import (
     BINARY_SCAN_TASK,
     BINARY_SCANNERS,
     MOBILE_BINARY_SCANNERS,
+    start_binary_rescan,
     upload_binary,
 )
 from attacksurf.services.uploads import AssetUpload
@@ -301,3 +309,144 @@ def test_the_same_binary_in_two_orgs_is_two_separate_assets(db_session: Session)
         assert (org_id, upload.artifact_id) in store.blobs
     audited = db_session.scalars(select(AuditLog).where(AuditLog.action == "binary.uploaded"))
     assert sorted(entry.org_id for entry in audited) == sorted([acme, other])
+
+
+def test_upload_records_sha256_sha1_and_md5_hashes(db_session: Session) -> None:
+    org_id = _org(db_session)
+
+    upload = _upload(db_session, FakeArtifactStore(), org_id)
+
+    hashes = db_session.get_one(Asset, upload.asset_id).details["hashes"]
+    assert hashes == {
+        "sha256": hashlib.sha256(ELF).hexdigest(),
+        "sha1": hashlib.sha1(ELF, usedforsecurity=False).hexdigest(),
+        "md5": hashlib.md5(ELF, usedforsecurity=False).hexdigest(),
+    }
+
+
+def test_upload_new_version_links_predecessor_and_inherits_tags(db_session: Session) -> None:
+    org_id, store, queue = _org(db_session), FakeArtifactStore(), FakeQueue(db_session)
+    first = _upload(db_session, store, org_id, queue=queue, data=ELF, filename="app-v1.bin")
+    first_asset = db_session.get_one(Asset, first.asset_id)
+    first_asset.tags = ["mobile", "prod"]
+    db_session.commit()
+
+    second = upload_binary(
+        db_session,
+        store,
+        POLICY,
+        queue,
+        org_id=org_id,
+        filename="app-v2.exe",
+        source=io.BytesIO(CORPUS["pe64.exe"]),
+        actor_id=None,
+        previous_asset_id=first.asset_id,
+    )
+
+    second_asset = db_session.get_one(Asset, second.asset_id)
+    assert second.asset_id != first.asset_id
+    assert second_asset.details["upload"]["previous_asset_id"] == str(first.asset_id)
+    assert second_asset.tags == ["mobile", "prod"]
+    assert db_session.get_one(Asset, first.asset_id).is_active is True
+
+    # Re-uploading the same v2 bytes without `previous_asset_id` preserves its lineage link.
+    reupload = _upload(
+        db_session,
+        store,
+        org_id,
+        queue=queue,
+        data=CORPUS["pe64.exe"],
+        filename="app-v2-reupload.exe",
+    )
+    assert reupload.asset_id == second.asset_id
+    reupload_asset = db_session.get_one(Asset, reupload.asset_id)
+    assert reupload_asset.details["upload"]["filename"] == "app-v2-reupload.exe"
+    assert reupload_asset.details["upload"]["previous_asset_id"] == str(first.asset_id)
+
+
+def test_upload_new_version_rejects_same_digest_and_foreign_predecessor(
+    db_session: Session,
+) -> None:
+    acme, other = _org(db_session, "acme"), _org(db_session, "other")
+    store, queue = FakeArtifactStore(), FakeQueue(db_session)
+    first = _upload(db_session, store, acme, queue=queue, data=ELF)
+
+    with pytest.raises(InvalidAssetValue, match="same SHA-256"):
+        upload_binary(
+            db_session,
+            store,
+            POLICY,
+            queue,
+            org_id=acme,
+            filename="same.bin",
+            source=io.BytesIO(ELF),
+            actor_id=None,
+            previous_asset_id=first.asset_id,
+        )
+
+    with pytest.raises(AssetNotFound):
+        upload_binary(
+            db_session,
+            store,
+            POLICY,
+            queue,
+            org_id=other,
+            filename="other.exe",
+            source=io.BytesIO(CORPUS["pe64.exe"]),
+            actor_id=None,
+            previous_asset_id=first.asset_id,
+        )
+
+
+def test_start_binary_rescan_selects_scanners_and_enforces_guards(db_session: Session) -> None:
+    org_id, store, queue = _org(db_session), FakeArtifactStore(), FakeQueue(db_session)
+    apk = _upload(db_session, store, org_id, queue=queue, data=CORPUS["app.apk"], filename="a.apk")
+    initial_scan = db_session.get_one(Scan, apk.scan_id)
+
+    with pytest.raises(ScanAlreadyActive) as active_exc:
+        start_binary_rescan(db_session, queue, org_id=org_id, asset_id=apk.asset_id, actor_id=None)
+    assert active_exc.value.scan_id == initial_scan.id
+
+    initial_scan.status = ScanStatus.COMPLETED
+    db_session.commit()
+
+    with pytest.raises(ScanRateLimited):
+        start_binary_rescan(
+            db_session,
+            queue,
+            org_id=org_id,
+            asset_id=apk.asset_id,
+            actor_id=None,
+            max_starts_per_hour=1,
+        )
+
+    rescanned = start_binary_rescan(
+        db_session, queue, org_id=org_id, asset_id=apk.asset_id, actor_id=None
+    )
+    jobs = db_session.scalars(
+        select(Job).where(Job.scan_id == rescanned.id, Job.stage == "analysis")
+    ).all()
+    assert [j.scanner for j in jobs] == list(MOBILE_BINARY_SCANNERS)
+    assert db_session.scalars(
+        select(AuditLog).where(AuditLog.action == "binary.rescan_requested")
+    ).all()
+
+    rescanned.status = ScanStatus.COMPLETED
+    artifact = db_session.get_one(Artifact, apk.artifact_id)
+    artifact.deleted_at = artifact.created_at
+    artifact.key_envelope = None
+    db_session.commit()
+    with pytest.raises(ScanError, match="No stored artifact"):
+        start_binary_rescan(db_session, queue, org_id=org_id, asset_id=apk.asset_id, actor_id=None)
+
+    artifact.deleted_at = None
+    artifact.key_envelope = b"\x01" + b"k" * 60
+    db_session.commit()
+    with pytest.raises(ScanNotQueued):
+        start_binary_rescan(
+            db_session,
+            FakeQueue(db_session, fail=True),
+            org_id=org_id,
+            asset_id=apk.asset_id,
+            actor_id=None,
+        )

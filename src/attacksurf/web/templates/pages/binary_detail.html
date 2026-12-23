@@ -1,0 +1,189 @@
+{% extends "layouts/fragment.html" if is_htmx else "layouts/base.html" %}
+{% from "components/badges.html" import severity_badge, status_pill %}
+{% from "components/binary_panels.html" import android_panel_card, binary_finding_group, components_card, endpoints_card, hardening_matrix_card, ios_panel_card, signing_card %}
+{% from "components/empty_state.html" import empty_state %}
+{% from "components/form.html" import csrf_field %}
+{% from "components/table.html" import data_table %}
+{% from "components/time.html" import relative_time %}
+{% block title %}{{ binary.name }}{% endblock %}
+{% block content %}
+<nav class="breadcrumb" aria-label="Breadcrumb">
+  <a href="{{ url_for('ui.binaries') }}">Binaries</a>
+</nav>
+
+<div class="page-header">
+  <h1>{{ binary.name }}</h1>
+  <span class="pill pill-neutral">{{ binary.format_label }}</span>
+  {%- if not binary.is_active %} {{ status_pill("archived") }}{% endif %}
+  {%- if detail.running_scan_id or not detail.rescan_blocked_reason %}
+  <div class="page-actions">
+    {%- if detail.running_scan_id %}
+    <a class="btn btn-secondary" href="{{ url_for('ui.scan_detail', scan_id=detail.running_scan_id) }}">View scan progress</a>
+    {%- else %}
+    <form method="post" action="{{ url_for('ui.rescan_binary', binary_id=binary.id) }}">
+      {{ csrf_field() }}
+      <button type="submit" class="btn btn-primary">Rescan</button>
+    </form>
+    {%- endif %}
+  </div>
+  {%- endif %}
+</div>
+{%- if detail.rescan_blocked_reason and not detail.running_scan_id %}
+<p class="muted">{{ detail.rescan_blocked_reason }}</p>
+{%- endif %}
+
+<section class="card" aria-labelledby="binary-overview-title">
+  <h2 class="card-title" id="binary-overview-title">Overview &amp; file hashes</h2>
+  <div class="card-body">
+    <dl class="meta">
+      <div>
+        <dt>Format</dt>
+        <dd>{{ binary.format_label }}</dd>
+      </div>
+      {%- if binary.package_id %}
+      <div>
+        <dt>Package / Bundle ID</dt>
+        <dd class="mono">{{ binary.package_id }}</dd>
+      </div>
+      {%- endif %}
+      <div>
+        <dt>Version</dt>
+        <dd class="mono">{{ binary.version or "—" }}</dd>
+      </div>
+      <div>
+        <dt>Architecture / ABIs</dt>
+        <dd class="mono">{{ binary.arch_summary }}</dd>
+      </div>
+      <div>
+        <dt>File size</dt>
+        <dd>{{ binary.size_bytes | filesize }}</dd>
+      </div>
+      {%- if binary.uploaded_as %}
+      <div>
+        <dt>Uploaded file</dt>
+        <dd class="mono">{{ binary.uploaded_as }}</dd>
+      </div>
+      {%- endif %}
+      <div>
+        <dt>Uploaded</dt>
+        <dd>{{ relative_time(binary.uploaded_at) }}</dd>
+      </div>
+      <div>
+        <dt>Last scan</dt>
+        <dd>
+          {%- if binary.last_scan_id %}
+          <a href="{{ url_for('ui.scan_detail', scan_id=binary.last_scan_id) }}">{{ relative_time(binary.last_scan_at) }}</a>
+          {{ status_pill(binary.last_scan_status) }}
+          {%- else %}<span class="muted">Never scanned</span>{% endif %}
+        </dd>
+      </div>
+      <div>
+        <dt>Open findings</dt>
+        <dd>{% if binary.open_findings %}{{ binary.open_findings }} {{ severity_badge(binary.max_severity) }}{% else %}None{% endif %}</dd>
+      </div>
+      <div>
+        <dt>Tags</dt>
+        <dd>{% for tag in binary.tags %}<span class="tag">{{ tag }}</span>{% else %}<span class="muted">—</span>{% endfor %}</dd>
+      </div>
+    </dl>
+    <dl class="meta hash-list">
+      <div>
+        <dt>SHA-256</dt>
+        <dd class="copy-field" x-data="copyField">
+          <code x-ref="value" class="mono hash-break">{{ detail.hashes.sha256 }}</code>
+          <button type="button" class="btn btn-secondary" @click="copy" aria-pressed="false" :aria-pressed="pressed" x-text="evidenceLabel">Copy</button>
+        </dd>
+      </div>
+      {%- if detail.hashes.sha1 %}
+      <div>
+        <dt>SHA-1</dt>
+        <dd class="copy-field" x-data="copyField">
+          <code x-ref="value" class="mono hash-break">{{ detail.hashes.sha1 }}</code>
+          <button type="button" class="btn btn-secondary" @click="copy" aria-pressed="false" :aria-pressed="pressed" x-text="evidenceLabel">Copy</button>
+        </dd>
+      </div>
+      {%- endif %}
+      {%- if detail.hashes.md5 %}
+      <div>
+        <dt>MD5</dt>
+        <dd class="copy-field" x-data="copyField">
+          <code x-ref="value" class="mono hash-break">{{ detail.hashes.md5 }}</code>
+          <button type="button" class="btn btn-secondary" @click="copy" aria-pressed="false" :aria-pressed="pressed" x-text="evidenceLabel">Copy</button>
+        </dd>
+      </div>
+      {%- endif %}
+    </dl>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="binary-versions-title">
+  <div class="card-header">
+    <h2 class="card-title" id="binary-versions-title">App versions &amp; upload new version</h2>
+    {%- if detail.versions %}
+    <span class="pill pill-neutral">{{ detail.versions | length }} builds</span>
+    {%- endif %}
+  </div>
+  <div class="card-body">
+    {%- with upload_error = version_upload_error, binary_id = binary.id %}
+    {% include "pages/_upload_binary_version_form.html" %}
+    {%- endwith %}
+  </div>
+  {%- if detail.versions %}
+  {% call(row, key) data_table([("version", "Build"), ("uploaded_as", "File"), ("uploaded_at", "Uploaded"), ("findings", "Open findings")], detail.versions, "Version history of this app", "No other versions", "") %}
+  {%- if key == "version" -%}
+  {%- if row.is_current %}<strong>{{ row.version or row.name }}</strong> <span class="pill pill-active">Current</span>
+  {%- else %}<a href="{{ url_for('ui.binary_detail', binary_id=row.id) }}">{{ row.version or row.name }}</a>{% endif %}
+  <span class="finding-cell-meta mono muted">sha256:{{ row.short_sha256 }}</span>
+  {%- elif key == "uploaded_as" %}<span class="mono">{{ row.uploaded_as or "—" }}</span>
+  {%- elif key == "uploaded_at" %}{{ relative_time(row.uploaded_at) }}
+  {%- elif key == "findings" -%}
+  {%- if row.open_findings %}{{ row.open_findings }} {{ severity_badge(row.max_severity) }}{% else %}<span class="muted">None</span>{% endif %}
+  {%- endif %}
+  {% endcall %}
+  {%- endif %}
+</section>
+
+{{ signing_card(detail.signing) }}
+{{ hardening_matrix_card(detail.hardening) }}
+
+{%- if detail.android %}
+{{ android_panel_card(detail.android) }}
+{%- endif %}
+{%- if detail.ios %}
+{{ ios_panel_card(detail.ios) }}
+{%- endif %}
+
+{{ components_card(detail.components) }}
+{{ endpoints_card(detail.endpoints) }}
+
+{%- if detail.groups %}
+{%- for group in detail.groups %}{{ binary_finding_group(group, binary.value) }}{% endfor %}
+{%- if detail.findings_truncated %}
+<p class="muted">Showing the highest-severity findings. <a href="{{ url_for('ui.findings', asset=binary.value) }}">Open the findings table</a> for the complete list.</p>
+{%- endif %}
+{%- else %}
+<section class="card">
+  {%- if not binary.last_scan_id %}
+  {{ empty_state("This binary hasn't been scanned yet", "Findings appear here after its first static analysis.") }}
+  {%- elif binary.last_scan_status in ("queued", "running") %}
+  {{ empty_state("The analysis hasn't finished yet", "Findings appear here when the scan completes.") }}
+  {%- elif binary.last_scan_status == "completed" %}
+  {{ empty_state("No binary findings yet", "The completed static checks found no issues.") }}
+  {%- else %}
+  {{ empty_state("The last scan did not finish", "No findings were recorded because the analysis failed or was cancelled. Rescan the binary to try again.") }}
+  {%- endif %}
+</section>
+{%- endif %}
+
+{%- if detail.scans %}
+<section class="card" aria-label="Recent scans">
+  <h2 class="card-title">Recent scans</h2>
+  {% call(row, key) data_table([("created_at", "Queued"), ("status", "Status"), ("revision", "Digest"), ("finished_at", "Finished")], detail.scans, "Recent scans of this binary", "No scans yet", "") %}
+  {%- if key == "created_at" %}<a href="{{ url_for('ui.scan_detail', scan_id=row.id) }}">{{ relative_time(row.created_at) }}</a>
+  {%- elif key == "status" %}{{ status_pill(row.status) }}
+  {%- elif key == "revision" %}{% if row.revision %}<span class="mono">{{ row.revision[:12] }}</span>{% else %}<span class="muted">—</span>{% endif %}
+  {%- elif key == "finished_at" %}{% if row.finished_at %}{{ relative_time(row.finished_at) }}{% else %}<span class="muted">—</span>{% endif %}{% endif %}
+  {% endcall %}
+</section>
+{%- endif %}
+{% endblock %}

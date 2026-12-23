@@ -45,8 +45,16 @@ from attacksurf.domain.scans import (
 )
 from attacksurf.scanners.profiles import PROFILES
 from attacksurf.scanners.registry import registry
-from attacksurf.services import asset_views, finding_views, repo_views, scan_views, summary_views
+from attacksurf.services import (
+    asset_views,
+    binary_views,
+    finding_views,
+    repo_views,
+    scan_views,
+    summary_views,
+)
 from attacksurf.services import assets as assets_service
+from attacksurf.services import binaries as binaries_service
 from attacksurf.services import findings as findings_service
 from attacksurf.services import github_app as github_app_service
 from attacksurf.services import repos as repos_service
@@ -340,6 +348,60 @@ def rescan_repository(repo_id: UUID) -> Response:
         if error is not None:
             return error
         log.warning("repository rescan not queued", error=type(exc).__name__)
+        return _error(503, "The scan could not be queued. Try again in a moment.")
+    detail = scan_views.get_scan_detail(session, _org_id(), scan.id)
+    response = jsonify(_json(detail))
+    response.status_code = 201
+    response.headers["Location"] = url_for("api_v1.get_scan", scan_id=scan.id)
+    return response
+
+
+@bp.get("/binaries")
+def list_binaries() -> Response:
+    """The org's uploaded binaries and mobile apps (#108)."""
+    result = binary_views.list_binaries(
+        get_session(), _org_id(), _page_arg(request.args.get("page"))
+    )
+    return jsonify(
+        items=[_json(row) for row in result.items],
+        page=result.page,
+        pages=result.pages,
+        total=result.total,
+    )
+
+
+@bp.get("/binaries/<uuid:binary_id>")
+def get_binary(binary_id: UUID) -> Response:
+    """One binary with hashes, hardening matrix, mobile panels, components, and findings (#108)."""
+    try:
+        detail = binary_views.get_binary(get_session(), _org_id(), binary_id)
+    except AssetNotFound as exc:
+        return _asset_error(exc)
+    return jsonify(_json(detail))
+
+
+@bp.post("/binaries/<uuid:binary_id>/rescan")
+def rescan_binary(binary_id: UUID) -> Response:
+    """Queue a fresh analysis of the stored binary artifact (needs `X-CSRFToken`)."""
+    session = get_session()
+    try:
+        scan = binaries_service.start_binary_rescan(
+            session,
+            get_task_queue(),
+            org_id=_org_id(),
+            asset_id=binary_id,
+            actor_id=current_user.session_user.user_id,
+            max_starts_per_hour=get_settings().scan_max_starts_per_hour,
+        )
+    except HTTPException:
+        raise
+    except ScanNotQueued as exc:
+        return _error(503, str(exc))
+    except Exception as exc:
+        error = _scan_start_error(exc)
+        if error is not None:
+            return error
+        log.warning("binary rescan not queued", error=type(exc).__name__)
         return _error(503, "The scan could not be queued. Try again in a moment.")
     detail = scan_views.get_scan_detail(session, _org_id(), scan.id)
     response = jsonify(_json(detail))
