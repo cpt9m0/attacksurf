@@ -2,33 +2,26 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-22 · **Branch:** `108-binaries-ui` · **Issue:** #108 (Binaries UI)
+**Updated:** 2026-12-23 · **Branch:** `263-public-landing-page` · **Issue:** #263 (Public landing page at `/` and dashboard at `/dashboard`)
 
 ## Status
 
-Done: `#108` (Binaries UI: binary list, detail, hardening matrix, mobile panels, version uploads,
-rescan, and JSON API v1) is committed and open as a PR on branch `108-binaries-ui`. `#107` / PR
-#261 preceded this work.
+Done: #263 is implemented on branch `263-public-landing-page` in worktree
+`/Users/ali/Projects/attacksurf-263-landing`, synced with `origin/main` (including `#108` / PR
+#262), PR #265 is open, and the Codex P2 review comment on quickstart terminal prompt copying is
+fixed.
 
 ## Last task
 
-- Added `GET /binaries`, `GET /binaries/<id>`, `POST /binaries/<id>/versions`,
-  `POST /binaries/<id>/rescan`, and JSON API v1 endpoints (`GET /api/v1/binaries`,
-  `GET /api/v1/binaries/<id>`, `POST /api/v1/binaries/<id>/rescan`).
-- Extended `services/binaries.py` (`details["hashes"]` with `SHA-256`/`SHA-1`/`MD5`,
-  `previous_asset_id` version linking with tag inheritance and identical-build rejection, and
-  `start_binary_rescan`) and added `services/binary_views.py` batch-loaded read models.
-- Added `Binaries` nav item (`binary` icon), "Open binary view" link on binary `asset_detail.html`,
-  `pages/binaries.html`, `pages/binary_detail.html`, `pages/_upload_binary_version_form.html`,
-  `components/binary_panels.html`, token-only styles in `app.css`, and screenshot targets
-  `26-binaries`..`28-asset-detail-binary`.
-- Updated `DESIGN.md`, `docs/security.md`, `README.md`, and `CHANGELOG.md`; added unit,
-  integration, route-security, and Playwright E2E tests (`test_binary_layout.py`).
+- Merged `origin/main` (`63e423c`, `#108` Binaries UI) into `263-public-landing-page` and resolved
+  conflicts keeping both `#108` and `#263` changes.
+- Previously moved the landing page quickstart `$ ` prompts out of DOM text nodes into
+  `.terminal-prompt::before` (`content: "$ ";`) and marked the empty `.terminal-prompt` spans
+  `aria-hidden="true"` with unit and Playwright regression tests.
 
 ## Next step
 
-Verify CI and Codex review on PR #262 and merge once clean, then start `#109` (AI triage for
-binary & mobile findings) and `#110` (AI risk summary + version diff).
+Wait for CI and Codex review on PR #265 and squash-merge once green.
 
 ## Open threads
 

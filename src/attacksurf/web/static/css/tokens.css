@@ -94,6 +94,22 @@
   --color-backdrop: rgb(15 18 24 / 50%);
   /* behind modal dialogs */
 
+  /* Public landing page (Surface Map Atlas, #263) */
+  --color-atlas-canvas: #eef2f7;
+  --color-atlas-grid: #cbd5e1;
+  --color-hero-glow: rgb(29 78 216 / 7%);
+  --color-code-bg: #0f172a;
+  --color-code-text: #f1f5f9;
+  --color-code-muted: #94a3b8;
+  --color-code-accent: #60a5fa;
+  --color-code-border: #1e293b;
+
+  --landing-max-width: 75rem;
+  --hero-heading-size: clamp(2rem, 4.2vw, 3.125rem);
+  --section-heading-size: clamp(1.375rem, 2.5vw, 1.875rem);
+  --line-height-display: 1.12;
+  --space-9: 5.5rem;
+
   --nav-width: 13.5rem;
   --auth-card-width: 26rem;
   --user-menu-min-width: 10rem;
@@ -107,8 +123,9 @@
   /* Mobile breakpoint: 48rem. CSS can't read custom properties in @media, so app.css repeats it. */
 }
 
-/* Dark: explicit choice, or the OS preference when the user hasn't chosen. */
-[data-theme="dark"] {
+/* Dark: explicit choice, page default when unset, or the OS preference when the user hasn't chosen. */
+[data-theme="dark"],
+:root[data-default-theme="dark"]:not([data-theme="light"]) {
   color-scheme: dark;
 
   --color-bg: #0b0e14;
@@ -153,6 +170,15 @@
   --shadow-sm: 0 1px 2px rgb(0 0 0 / 45%);
   --shadow-md: 0 4px 12px rgb(0 0 0 / 60%);
   --color-backdrop: rgb(0 0 0 / 65%);
+
+  --color-atlas-canvas: #0f141e;
+  --color-atlas-grid: #1f293d;
+  --color-hero-glow: rgb(96 165 250 / 10%);
+  --color-code-bg: #090d14;
+  --color-code-text: #f1f5f9;
+  --color-code-muted: #94a3b8;
+  --color-code-accent: #60a5fa;
+  --color-code-border: #2a3346;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -201,5 +227,14 @@
     --shadow-sm: 0 1px 2px rgb(0 0 0 / 45%);
     --shadow-md: 0 4px 12px rgb(0 0 0 / 60%);
     --color-backdrop: rgb(0 0 0 / 65%);
+
+    --color-atlas-canvas: #0f141e;
+    --color-atlas-grid: #1f293d;
+    --color-hero-glow: rgb(96 165 250 / 10%);
+    --color-code-bg: #090d14;
+    --color-code-text: #f1f5f9;
+    --color-code-muted: #94a3b8;
+    --color-code-accent: #60a5fa;
+    --color-code-border: #2a3346;
   }
 }

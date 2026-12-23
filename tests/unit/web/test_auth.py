@@ -122,7 +122,9 @@ def test_anonymous_api_request_gets_401_json(app: Flask) -> None:
     assert response.get_json() == {"error": "Unauthorized"}
 
 
-@pytest.mark.parametrize("path", ["/healthz", "/static/css/app.css", "/login", "/no-such-page"])
+@pytest.mark.parametrize(
+    "path", ["/", "/healthz", "/static/css/app.css", "/login", "/no-such-page"]
+)
 def test_public_paths_do_not_redirect(client: FlaskClient, signup_state: dict, path: str) -> None:
     assert client.get(path).status_code in {200, 404}
 
@@ -131,7 +133,7 @@ def test_invalid_user_id_in_session_is_anonymous(client: FlaskClient) -> None:
     with client.session_transaction() as sess:
         sess["_user_id"] = "not-a-uuid"
 
-    assert client.get("/").status_code == 302
+    assert client.get("/dashboard").status_code == 302
 
 
 def test_deactivated_user_is_logged_out(
@@ -141,7 +143,7 @@ def test_deactivated_user_is_logged_out(
     with client.session_transaction() as sess:
         sess["_user_id"] = str(make_session_user().user_id)
 
-    assert client.get("/").status_code == 302
+    assert client.get("/dashboard").status_code == 302
 
 
 # Login
@@ -166,8 +168,8 @@ def test_login_success_redirects_and_sets_session(
     )
 
     assert response.status_code == 302
-    assert response.headers["Location"] == "/"
-    assert client.get("/").status_code == 200
+    assert response.headers["Location"] == "/dashboard"
+    assert client.get("/dashboard").status_code == 200
 
 
 def test_login_starts_a_fresh_session(
@@ -221,13 +223,13 @@ def test_safe_next_rejects_offsite_targets(target: str | None) -> None:
     assert _safe_next(target) is None
 
 
-@pytest.mark.parametrize("target", ["/", "/findings?severity=high"])
+@pytest.mark.parametrize("target", ["/", "/dashboard", "/findings?severity=high"])
 def test_safe_next_accepts_local_paths(target: str) -> None:
     assert _safe_next(target) == target
 
 
 def test_logged_in_user_visiting_login_goes_to_dashboard(auth_client: FlaskClient) -> None:
-    assert auth_client.get("/login").headers["Location"] == "/"
+    assert auth_client.get("/login").headers["Location"] == "/dashboard"
 
 
 def test_login_without_csrf_token_is_rejected(client: FlaskClient, fake_authenticate: Mock) -> None:
@@ -249,7 +251,7 @@ def test_shell_sends_csrf_token_header_for_htmx(app: Flask, auth_client: FlaskCl
     the header token instead — the property that matters — with one request only.
     """
     add_csrf_probe_route(app)
-    html = auth_client.get("/").get_data(as_text=True)
+    html = auth_client.get("/dashboard").get_data(as_text=True)
 
     match = _HX_HEADERS.search(html)
     assert match
@@ -280,7 +282,7 @@ def test_csrf_token_strings_are_not_stable_across_boundaries(
 
 def test_shell_csrf_header_rejects_a_corrupted_token(app: Flask, auth_client: FlaskClient) -> None:
     add_csrf_probe_route(app)
-    html = auth_client.get("/").get_data(as_text=True)
+    html = auth_client.get("/dashboard").get_data(as_text=True)
     match = _HX_HEADERS.search(html)
     assert match
     header = json.loads(match.group(1))["X-CSRFToken"]
@@ -301,7 +303,7 @@ def test_shell_csrf_tokens_from_two_responses_both_validate(
     add_csrf_probe_route(app)
     tokens = []
     for _ in range(2):
-        match = _HX_HEADERS.search(auth_client.get("/").get_data(as_text=True))
+        match = _HX_HEADERS.search(auth_client.get("/dashboard").get_data(as_text=True))
         assert match
         tokens.append(json.loads(match.group(1))["X-CSRFToken"])
 
@@ -320,7 +322,7 @@ def test_anonymous_page_carries_a_valid_csrf_header(app: Flask, client: FlaskCli
 
 def test_htmx_post_needs_csrf_header(app: Flask, auth_client: FlaskClient) -> None:
     app.add_url_rule("/_test/action", "action", view_func=lambda: "done", methods=["POST"])
-    token = csrf_token(auth_client, "/")
+    token = csrf_token(auth_client, "/dashboard")
 
     assert auth_client.post("/_test/action", headers={"HX-Request": "true"}).status_code == 400
     ok = auth_client.post("/_test/action", headers={"HX-Request": "true", "X-CSRFToken": token})
@@ -335,7 +337,7 @@ def test_logout_records_event_and_clears_session(
 ) -> None:
     record = Mock()
     monkeypatch.setattr(auth_service, "record_logout", record)
-    token = csrf_token(auth_client, "/")
+    token = csrf_token(auth_client, "/dashboard")
 
     response = auth_client.post("/logout", data={"csrf_token": token})
 
@@ -351,7 +353,7 @@ def test_logout_needs_csrf_token(auth_client: FlaskClient) -> None:
 
 
 def test_shell_shows_user_and_logout_form(auth_client: FlaskClient) -> None:
-    html = auth_client.get("/").get_data(as_text=True)
+    html = auth_client.get("/dashboard").get_data(as_text=True)
 
     assert "alice@example.com · Acme" in html
     assert 'action="/logout"' in html
@@ -401,8 +403,8 @@ def test_signup_success_logs_in(
         data={"email": "new@example.com", "password": "long enough pass", "csrf_token": token},
     )
 
-    assert response.headers["Location"] == "/"
-    assert "Welcome to attacksurf." in client.get("/").get_data(as_text=True)
+    assert response.headers["Location"] == "/dashboard"
+    assert "Welcome to attacksurf." in client.get("/dashboard").get_data(as_text=True)
 
 
 def test_signup_error_is_shown(
@@ -652,7 +654,7 @@ def test_logout_clears_session_even_if_audit_fails(
     auth_client: FlaskClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(auth_service, "record_logout", Mock(side_effect=RuntimeError("db down")))
-    token = csrf_token(auth_client, "/")
+    token = csrf_token(auth_client, "/dashboard")
 
     response = auth_client.post("/logout", data={"csrf_token": token})
 
@@ -684,7 +686,7 @@ def test_session_without_login_time_is_rejected(
     with client.session_transaction() as sess:
         sess["_user_id"] = str(user.user_id)  # e.g. a cookie minted before this check existed
 
-    assert client.get("/").status_code == 302
+    assert client.get("/dashboard").status_code == 302
 
 
 def test_unchanged_session_cookie_is_not_reissued(

@@ -13,6 +13,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   the scheduler the container was OOM-killed in a loop (`#257`).
 
 ### Added
+- Public landing page at `/` (`#263`): added `ui.landing` (`PUBLIC_ENDPOINTS`), `layouts/public.html`,
+  and `pages/landing.html` implementing the dark-first **Surface Map Atlas** design
+  (`data-default-theme="dark"` with full light-theme parity, strict CSP, and zero external CDNs),
+  auth- and signup-aware CTAs (`Start free`/`Log in`, `Log in`/`Self-host` when signups are closed,
+  and `Dashboard`/CSRF `Log out` when signed in), Asset Surface Graph + AI Priority Queue showcase,
+  3-column value strip, DNS/TLS, sandbox hardening, and BYO LLM budget previews, Docker Compose
+  quickstart terminal, and AGPL-3.0 §13 footer. Moved the authenticated dashboard from `/` to
+  `/dashboard` and linked auth card branding back to `/`.
 - Binaries UI (`#108`): added `GET /binaries`, `GET /binaries/<id>`,
   `POST /binaries/<id>/versions`, `POST /binaries/<id>/rescan`, and read/rescan JSON API routes
   (`/api/v1/binaries`, `/api/v1/binaries/<id>`, `/api/v1/binaries/<id>/rescan`); added
