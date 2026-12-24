@@ -2,26 +2,28 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-23 · **Branch:** `263-public-landing-page` · **Issue:** #263 (Public landing page at `/` and dashboard at `/dashboard`)
+**Updated:** 2026-12-23 · **Branch:** `109-binary-ai-triage` · **Issue:** #109 (Extend AI triage to binary findings)
 
 ## Status
 
-Done: #263 is implemented on branch `263-public-landing-page` in worktree
-`/Users/ali/Projects/attacksurf-263-landing`, synced with `origin/main` (including `#108` / PR
-#262), PR #265 is open, and the Codex P2 review comment on quickstart terminal prompt copying is
-fixed.
+In progress: PR #264 (`109-binary-ai-triage`) is synced with `origin/main` (including `#108` / PR
+#262 and `#263` / PR #265), and the Codex P2 review finding (stripping certificate
+`subject`/`issuer` identities from binary triage evidence) is fixed. Waiting for CI and Codex
+re-review before squash-merge.
 
 ## Last task
 
-- Merged `origin/main` (`63e423c`, `#108` Binaries UI) into `263-public-landing-page` and resolved
-  conflicts keeping both `#108` and `#263` changes.
-- Previously moved the landing page quickstart `$ ` prompts out of DOM text nodes into
-  `.terminal-prompt::before` (`content: "$ ";`) and marked the empty `.terminal-prompt` spans
-  `aria-hidden="true"` with unit and Playwright regression tests.
+- Merged `origin/main` (`56441a2`, `#108` Binaries UI and `#263` public landing page) into
+  `109-binary-ai-triage` and resolved conflicts in `CHANGELOG.md`, `docs/security.md`, and
+  `STATE.md`.
+- Added `"subject"` and `"issuer"` to `_BINARY_DROPPED_KEYS` in `src/attacksurf/ai/triage.py`
+  (and updated `_BinarySanitizer`'s docstring) with unit and integration regression tests so
+  certificate identities never reach the LLM.
 
 ## Next step
 
-Wait for CI and Codex review on PR #265 and squash-merge once green.
+Once CI and Codex review are green on PR #264, squash-merge it and start `#110` (AI risk summary +
+version diff), which is immediately unblocked now that `#108` is merged.
 
 ## Open threads
 
@@ -33,9 +35,6 @@ Wait for CI and Codex review on PR #265 and squash-merge once green.
 
 ## Notes for the next agent
 
-- On macOS, run `TMPDIR=/tmp` when executing `tests/unit/sandbox_proxy/test_server.py` so the
-  temporary Unix domain socket path stays under the 104-byte `AF_UNIX` limit, and note the two
-  `gcc -Wl,--disable-new-dtags` tests in `tests/integration/sandbox/test_binary_native.py` target GNU
-  `ld` on Linux.
-- Use `SCALE_BUDGET_SECONDS=300` and a disposable `*_test` PostgreSQL database for the full test
-  suite on local macOS.
+- On macOS, run `TMPDIR=/tmp` for `tests/unit/sandbox_proxy/test_server.py` (104-byte `AF_UNIX`
+  path limit) and `SCALE_BUDGET_SECONDS=300` for full-suite pytest runs and `git push` (pre-push
+  hook runs pytest).

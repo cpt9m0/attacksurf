@@ -21,6 +21,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   3-column value strip, DNS/TLS, sandbox hardening, and BYO LLM budget previews, Docker Compose
   quickstart terminal, and AGPL-3.0 §13 footer. Moved the authenticated dashboard from `/` to
   `/dashboard` and linked auth card branding back to `/`.
+- AI triage for binary and mobile findings (`#109`, ADR 0036, ADR 0037): added prompt `triage/v4`
+  with binary context guidance (network-facing vs. local exploit mitigations, `debuggable` /
+  `get-task-allow` in release vs. debug builds, intentionally public Firebase/Google Maps client
+  keys vs. privileged secrets, and static-version CVE backport/SONAME caveats), `BinaryContext`
+  and deterministic `extract_binary_hints()` / `binary_context_digest()` in `ai/triage.py`,
+  mandatory raw-byte/secret-hash/certificate-identity stripping and `ai/redaction.py` sanitization, `asset_context_digests`
+  staleness tracking across `services/triage.py`, `services/triage_views.py`, and
+  `services/finding_views.py`, `redaction_count` usage accounting, six binary eval fixtures
+  (`tests/fixtures/ai/triage_eval/binary_*.json`), and end-to-end leak tests. Binary summaries
+  remain skipped until `#110`.
 - Binaries UI (`#108`): added `GET /binaries`, `GET /binaries/<id>`,
   `POST /binaries/<id>/versions`, `POST /binaries/<id>/rescan`, and read/rescan JSON API routes
   (`/api/v1/binaries`, `/api/v1/binaries/<id>`, `/api/v1/binaries/<id>/rescan`); added

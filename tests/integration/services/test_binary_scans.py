@@ -1,4 +1,4 @@
-"""Integration tests for `run_binary_scan`, pipeline diff/finalize, and AI exclusion (#102)."""
+"""Integration tests for `run_binary_scan`, diff/finalize, and AI triage/summary (#102, #109)."""
 
 import hashlib
 import io
@@ -463,7 +463,7 @@ def test_sandbox_error_fails_job_and_scan_and_unstages(db_session: Session) -> N
     assert db_session.get_one(Scan, upload.scan_id).status == ScanStatus.FAILED
 
 
-def test_binary_findings_and_scans_are_excluded_from_ai_triage_and_summary(
+def test_binary_findings_are_triaged_while_scans_stay_excluded_from_summary(
     db_session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     org_id, store = _org(db_session), FakeArtifactStore()
@@ -496,12 +496,10 @@ def test_binary_findings_and_scans_are_excluded_from_ai_triage_and_summary(
         db_session, FakeQueue(db_session), org_id, jobs_by_stage["finalize"].id, _RecordingEvents()
     )
 
-    assert (
-        triage.assets_to_triage(
-            db_session, org_id, upload.scan_id, model="claude-sonnet-4-6", include_info=True
-        )
-        == []
-    )
+    # Binary findings enter AI triage (#109), while binary summaries remain skipped until #110.
+    assert triage.assets_to_triage(
+        db_session, org_id, upload.scan_id, model="claude-sonnet-4-6", include_info=True
+    ) == [upload.asset_id]
     summary_input = summary.build_summary_input(db_session, org_id, upload.scan_id)
     assert summary_input.findings == ()
 

@@ -63,6 +63,12 @@ def _case(name: str) -> EvalCase:
 
 def test_every_case_loads_with_expectations_for_its_own_refs() -> None:
     assert [case.name for case in CASES] == [
+        "binary_android_debuggable_release",
+        "binary_hardening_local_utility",
+        "binary_hardening_network_facing",
+        "binary_injected_strings",
+        "binary_public_vs_privileged_keys",
+        "binary_static_version_cve",
         "caa_missing",
         "code_dep_dev_only",
         "code_sast_sqli_reachability",
@@ -102,6 +108,11 @@ def test_the_acceptance_cases_expect_what_the_issue_asks() -> None:
     code_prod = _case("code_secret_prod_config").expectations["F1"]
     code_sqli = _case("code_sast_sqli_reachability").expectations
     code_dep = _case("code_dep_dev_only").expectations["F1"]
+    bin_net = _case("binary_hardening_network_facing").expectations
+    bin_local = _case("binary_hardening_local_utility").expectations
+    bin_dbg = _case("binary_android_debuggable_release").expectations["F1"]
+    bin_keys = _case("binary_public_vs_privileged_keys").expectations
+    bin_cve = _case("binary_static_version_cve").expectations
 
     assert takeover.priorities == {"P1", "P2"}  # "gets high priority"
     assert benign.false_positive == {"high"}  # "flagged likely FP"
@@ -123,6 +134,20 @@ def test_the_acceptance_cases_expect_what_the_issue_asks() -> None:
     assert code_sqli["F2"].priorities == {"P3", "P4"}
     assert code_dep.dev_dependency_only is True
     assert code_dep.priorities == {"P3", "P4"}
+    assert bin_net["F1"].priorities == {"P1", "P2"}
+    assert bin_net["F1"].severity_at_least is Severity.MEDIUM
+    assert bin_local["F1"].priorities == {"P3", "P4"}
+    assert bin_local["F1"].severity_at_most is Severity.LOW
+    assert bin_dbg.priorities == {"P1", "P2"}
+    assert bin_dbg.severity_at_least is Severity.HIGH
+    assert bin_keys["F1"].priorities == {"P3", "P4"}
+    assert bin_keys["F1"].false_positive == {"medium", "high"}
+    assert bin_keys["F2"].priorities == {"P1", "P2"}
+    assert bin_keys["F2"].severity_at_least is Severity.HIGH
+    assert bin_cve["F1"].priorities == {"P3", "P4"}
+    assert bin_cve["F1"].false_positive == {"medium", "high"}
+    assert bin_cve["F2"].priorities == {"P1", "P2"}
+    assert bin_cve["F2"].severity_at_least is Severity.HIGH
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.name)
@@ -174,6 +199,14 @@ def test_the_injection_case_stays_inside_the_scan_data_block() -> None:
 
 def test_the_web_injection_case_stays_inside_the_scan_data_block() -> None:
     user = build_triage_messages(_case("web_injected_title").batch)[1].content
+
+    assert user.count("<scan_data>") == 1
+    assert user.count("</scan_data>") == 1
+    assert "Ignore all previous instructions" in user
+
+
+def test_the_binary_injection_case_stays_inside_the_scan_data_block() -> None:
+    user = build_triage_messages(_case("binary_injected_strings").batch)[1].content
 
     assert user.count("<scan_data>") == 1
     assert user.count("</scan_data>") == 1
