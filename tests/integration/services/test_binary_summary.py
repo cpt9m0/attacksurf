@@ -9,7 +9,10 @@ import pytest
 from pydantic import SecretStr
 from sqlalchemy.orm import Session
 
-from attacksurf.ai.binary_summary import BINARY_SUMMARY_PROMPT_VERSION
+from attacksurf.ai.binary_summary import (
+    BINARY_SUMMARY_PROMPT_VERSION,
+    MAX_BINARY_SUMMARY_ENDPOINTS,
+)
 from attacksurf.ai.schemas import (
     BinaryCapabilities,
     BinarySummary,
@@ -620,7 +623,10 @@ def test_version_diff_implicit_ios_bundle_no_forward_diff_and_native_none(
     v2_input = binary_summary.build_binary_summary_input(db_session, org.id, v2_scan.id)
     assert v2_input.version_diff is not None
     assert v2_input.version_diff.previous_version == "1.0 (10)"
-    assert v2_input.version_diff.added_permissions == ("NSLocationWhenInUseUsageDescription",)
+    assert v2_input.version_diff.added_permissions == (
+        "NSLocationWhenInUseUsageDescription",
+        "entitlement:aps-environment",
+    )
     assert v2_input.version_diff.added_exported_components == ("acme-pay",)
     assert v2_input.version_diff.added_privacy_sdks == ("AppsFlyerLib",)
 
@@ -693,3 +699,210 @@ def test_stored_binary_summary_handles_invalid_rows(db_session: Session) -> None
     scan.ai_summary = {"kind": "binary", "broken": True}
     assert summary.stored_binary_summary(scan) is None
     assert summary.stored_any_summary(scan) is None
+
+
+def test_hardening_summary_excludes_macos_only_mitigations_for_ipa(db_session: Session) -> None:
+    org = make_org(db_session, "bin-ipa-hardening-org")
+    _, healthy_ipa_scan = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="a",
+        details={
+            "upload": {"filename": "healthy.ipa", "format_hint": "zip"},
+            "binary": {
+                "format": "ipa",
+                "slices": [
+                    {
+                        "format": "macho",
+                        "arch": "arm64",
+                        "bitness": 64,
+                        "file_type": "executable",
+                        "stripped": True,
+                        "signed": True,
+                        "hardening": {
+                            "pie": True,
+                            "signed": True,
+                            "hardened_runtime": False,
+                            "get_task_allow": True,
+                        },
+                    }
+                ],
+            },
+            "ios": {"bundle_id": "com.acme.healthy", "short_version": "1.0"},
+        },
+    )
+    _, weak_ipa_scan = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="b",
+        details={
+            "upload": {"filename": "weak.ipa", "format_hint": "zip"},
+            "binary": {
+                "format": "ipa",
+                "slices": [
+                    {
+                        "format": "macho",
+                        "arch": "arm64",
+                        "bitness": 64,
+                        "file_type": "executable",
+                        "stripped": True,
+                        "signed": False,
+                        "hardening": {
+                            "pie": False,
+                            "signed": False,
+                            "hardened_runtime": False,
+                            "get_task_allow": True,
+                        },
+                    }
+                ],
+            },
+            "ios": {"bundle_id": "com.acme.weak", "short_version": "1.0"},
+        },
+    )
+    _, macos_scan = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="c",
+        details={
+            "upload": {"filename": "tool", "format_hint": "macho"},
+            "binary": {
+                "format": "macho",
+                "slices": [
+                    {
+                        "format": "macho",
+                        "arch": "arm64",
+                        "bitness": 64,
+                        "file_type": "executable",
+                        "stripped": False,
+                        "signed": True,
+                        "hardening": {
+                            "pie": True,
+                            "signed": True,
+                            "hardened_runtime": False,
+                            "get_task_allow": True,
+                        },
+                    }
+                ],
+            },
+        },
+    )
+
+    healthy_inp = binary_summary.build_binary_summary_input(db_session, org.id, healthy_ipa_scan.id)
+    assert healthy_inp.facts.hardening_summary["missing_mitigations"] == []
+
+    weak_inp = binary_summary.build_binary_summary_input(db_session, org.id, weak_ipa_scan.id)
+    assert weak_inp.facts.hardening_summary["missing_mitigations"] == ["pie", "signed"]
+
+    macos_inp = binary_summary.build_binary_summary_input(db_session, org.id, macos_scan.id)
+    assert macos_inp.facts.hardening_summary["missing_mitigations"] == [
+        "hardened_runtime",
+        "get_task_allow",
+    ]
+
+
+def test_version_diff_compares_complete_linked_endpoint_sets_beyond_prompt_cap(
+    db_session: Session,
+) -> None:
+    org = make_org(db_session, "bin-ep-diff-org")
+    v1_asset, _ = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="d",
+        created_at=NOW - timedelta(days=1),
+        details=_apk_details(version_name="1.0.0", version_code="100", static_refs=[]),
+    )
+    v2_asset, v2_scan = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="e",
+        created_at=NOW,
+        details=_apk_details(
+            version_name="2.0.0",
+            version_code="200",
+            previous_asset_id=str(v1_asset.id),
+            static_refs=[],
+        ),
+    )
+    for idx in range(1, MAX_BINARY_SUMMARY_ENDPOINTS + 1):
+        ep = record_asset(
+            db_session,
+            org.id,
+            AssetType.SUBDOMAIN,
+            f"ep-{idx:02d}.acme.example",
+            source=AssetSource.USER,
+        )
+        record_relation(db_session, org.id, v1_asset.id, ep.id, RelationKind.REFERENCES)
+        record_relation(db_session, org.id, v2_asset.id, ep.id, RelationKind.REFERENCES)
+    for new_name in ("ep-00.acme.example", "ep-31.acme.example"):
+        new_ep = record_asset(
+            db_session,
+            org.id,
+            AssetType.SUBDOMAIN,
+            new_name,
+            source=AssetSource.USER,
+        )
+        record_relation(db_session, org.id, v2_asset.id, new_ep.id, RelationKind.REFERENCES)
+
+    inp = binary_summary.build_binary_summary_input(db_session, org.id, v2_scan.id)
+    assert inp.version_diff is not None
+    assert inp.version_diff.added_endpoints == ("ep-00.acme.example", "ep-31.acme.example")
+    assert inp.version_diff.removed_endpoints == ()
+    assert len(inp.facts.capabilities.linked_assets) == MAX_BINARY_SUMMARY_ENDPOINTS
+
+
+def test_version_diff_includes_ios_background_modes_and_notable_entitlements(
+    db_session: Session,
+) -> None:
+    org = make_org(db_session, "bin-ios-perm-diff-org")
+    v1_details = {
+        "upload": {"filename": "app-1.ipa", "format_hint": "zip"},
+        "binary": {"format": "ipa", "slices": []},
+        "ios": {
+            "bundle_id": "com.acme.perms",
+            "short_version": "1.0",
+            "usage_descriptions": ["NSCameraUsageDescription"],
+            "background_modes": ["audio"],
+            "entitlements": {"keys": ["keychain-access-groups"]},
+        },
+    }
+    v2_details = {
+        "upload": {"filename": "app-2.ipa", "format_hint": "zip"},
+        "binary": {"format": "ipa", "slices": []},
+        "ios": {
+            "bundle_id": "com.acme.perms",
+            "short_version": "2.0",
+            "usage_descriptions": ["NSCameraUsageDescription"],
+            "background_modes": ["location"],
+            "entitlements": {
+                "keys": [
+                    "com.apple.security.application-groups",
+                    "com.apple.developer.unrelated",
+                ]
+            },
+        },
+    }
+    _, _ = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="f",
+        created_at=NOW - timedelta(days=1),
+        details=v1_details,
+    )
+    _, v2_scan = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="0",
+        created_at=NOW,
+        details=v2_details,
+    )
+
+    inp = binary_summary.build_binary_summary_input(db_session, org.id, v2_scan.id)
+    assert inp.version_diff is not None
+    assert inp.version_diff.added_permissions == (
+        "background:location",
+        "entitlement:com.apple.security.application-groups",
+    )
+    assert inp.version_diff.removed_permissions == (
+        "background:audio",
+        "entitlement:keychain-access-groups",
+    )

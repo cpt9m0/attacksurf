@@ -6,28 +6,25 @@
 
 ## Status
 
-Implemented locally on `110-binary-ai-summary` (branched from `origin/main` after PR #264 / `#109`
-merged). Ready to verify, commit, and open a PR for `#110`.
+PR #270 is open on `110-binary-ai-summary`. Codex P2 review feedback has been addressed locally
+with regression tests; awaiting CI/re-review and squash-merge.
 
 ## Last task
 
-- Added `BinaryCapabilities`, `BinarySummary`, and `StoredBinarySummary` (`kind: "binary"`) in
-  `src/attacksurf/ai/schemas.py`, prompt `src/attacksurf/ai/prompts/binary_summary/v1.md` (pinned in
-  `tests/unit/ai/test_prompts.py`), and contract/sanitizer/validator in
-  `src/attacksurf/ai/binary_summary.py`.
-- Added `src/attacksurf/services/binary_summary.py` with tenant-scoped binary fact extraction,
-  `triage/v4` staleness validation via `binary_context_digests`, and deterministic previous-version
-  diffing across permissions, endpoints, components/SDKs, exported components, privacy SDKs, and
-  open finding rules.
-- Enabled `AssetType.BINARY` in `services/summary.py`, `services/summary_views.py`,
-  `services/notifications.py`, `web/ui.py`, `web/api/v1.py`, `pages/_scan_summary.html`, and
-  `pages/binary_detail.html`.
-- Added ADR `0047-ai-binary-risk-summary.md`, updated `docs/security.md`, `DESIGN.md`, and
-  `CHANGELOG.md`, and added unit, integration, and E2E tests.
+- Excluded macOS-only mitigations (`hardened_runtime`, `get_task_allow`) from iOS IPA
+  `hardening_summary.missing_mitigations` in `src/attacksurf/services/binary_summary.py` to match
+  `scanners/binary/native.py` and `services/binary_views.py`.
+- Removed the SQL `.limit(MAX_BINARY_SUMMARY_ENDPOINTS)` from `_load_linked_assets` so version
+  diffs compare complete endpoint sets before capping output; kept the prompt cap in
+  `_build_capabilities`.
+- Reused `_ios_permissions` in `_version_permissions` so iOS `background:<mode>` and notable
+  `entitlement:<key>` changes appear in binary version diffs.
+- Added regression tests covering all three fixes in
+  `tests/integration/services/test_binary_summary.py`.
 
 ## Next step
 
-Open PR for `#110`, verify CI and review feedback, squash-merge, then start `#111` (AI risk chains
+Verify CI and Codex re-review on PR #270, squash-merge it, then start `#111` (AI risk chains
 across all modules).
 
 ## Open threads

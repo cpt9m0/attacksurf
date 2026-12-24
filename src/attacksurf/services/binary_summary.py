@@ -311,7 +311,6 @@ def _load_linked_assets(
         )
         .with_only_columns(Asset.type, Asset.value)
         .order_by(Asset.type, Asset.value)
-        .limit(MAX_BINARY_SUMMARY_ENDPOINTS)
     ).all()
     return [(asset_type, value) for asset_type, value in rows]
 
@@ -342,7 +341,7 @@ def _extract_binary_facts(
 
     slices, all_libs, file_types = _extract_slices_and_libs(binary_map)
     components_raw, components_facts = _extract_components(details, active_findings)
-    hardening_summary = _build_hardening_summary(binary_map)
+    hardening_summary = _build_hardening_summary(binary_map, top_format=fmt)
     signing_summary = _build_signing_summary(fmt, binary_map, android_map, ios_map)
     build_metadata = _extract_build_metadata(android_sdks_map)
     frameworks = _extract_frameworks(android_sdks_map, ios_map)
@@ -460,7 +459,9 @@ def _extract_components(
     return tuple(raw_list), tuple(facts)
 
 
-def _build_hardening_summary(binary_map: Mapping[str, Any]) -> dict[str, Any]:
+def _build_hardening_summary(
+    binary_map: Mapping[str, Any], *, top_format: str = ""
+) -> dict[str, Any]:
     raw_slices = binary_map.get("slices")
     if not isinstance(raw_slices, list) or not raw_slices:
         return {}
@@ -469,7 +470,7 @@ def _build_hardening_summary(binary_map: Mapping[str, Any]) -> dict[str, Any]:
         return {}
     missing: list[str] = []
     for sl in slice_maps:
-        for flag in _missing_mitigations(sl):
+        for flag in _missing_mitigations(sl, top_format=top_format):
             if flag not in missing:
                 missing.append(flag)
     return {
@@ -480,7 +481,7 @@ def _build_hardening_summary(binary_map: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _missing_mitigations(sl: Mapping[str, Any]) -> list[str]:
+def _missing_mitigations(sl: Mapping[str, Any], *, top_format: str = "") -> list[str]:
     h = _submap(sl, "hardening")
     sl_format = _opt_str(sl.get("format")) or ""
     ftype = _opt_str(sl.get("file_type")) or ""
@@ -492,7 +493,7 @@ def _missing_mitigations(sl: Mapping[str, Any]) -> list[str]:
             for key in ("dynamic_base", "high_entropy_va", "nx_compat", "cfg", "signed")
             if h.get(key) is False
         ]
-    return _missing_macho_mitigations(ftype, h)
+    return _missing_macho_mitigations(ftype, h, is_ipa=top_format == "ipa")
 
 
 def _missing_elf_mitigations(ftype: str, h: Mapping[str, Any]) -> list[str]:
@@ -507,11 +508,19 @@ def _missing_elf_mitigations(ftype: str, h: Mapping[str, Any]) -> list[str]:
     return missing
 
 
-def _missing_macho_mitigations(ftype: str, h: Mapping[str, Any]) -> list[str]:
+def _missing_macho_mitigations(
+    ftype: str, h: Mapping[str, Any], *, is_ipa: bool = False
+) -> list[str]:
     missing: list[str] = []
     if ftype == "executable" and h.get("pie") is False:
         missing.append("pie")
-    missing.extend(key for key in ("signed", "hardened_runtime") if h.get(key) is False)
+    if h.get("signed") is False:
+        missing.append("signed")
+    if is_ipa:
+        # macOS-only CS_RUNTIME does not apply to iOS; iOS entitlements/posture own get_task_allow.
+        return missing
+    if h.get("hardened_runtime") is False:
+        missing.append("hardened_runtime")
     if h.get("get_task_allow") is True:
         missing.append("get_task_allow")
     return missing
@@ -758,7 +767,9 @@ def _build_capabilities(
                 if any(m in lowered for m in _CRYPTO_MARKERS) and name not in crypto_libs:
                     crypto_libs.append(name)
 
-    linked_assets = tuple(f"{val} ({atype.value})" for atype, val in linked_rows)
+    linked_assets = tuple(
+        f"{val} ({atype.value})" for atype, val in linked_rows[:MAX_BINARY_SUMMARY_ENDPOINTS]
+    )
     static_refs = _submap(details, "static_references")
     external_refs = tuple(_str_list(static_refs.get("info_only"))[:MAX_BINARY_SUMMARY_ENDPOINTS])
 
@@ -769,7 +780,7 @@ def _build_capabilities(
         dangerous_permissions=dangerous_perms[:MAX_BINARY_SUMMARY_PERMISSIONS],
         other_permissions=other_perms[:MAX_BINARY_SUMMARY_PERMISSIONS],
         total_permissions_count=total_perms,
-        linked_assets=linked_assets[:MAX_BINARY_SUMMARY_ENDPOINTS],
+        linked_assets=linked_assets,
         external_references=external_refs,
         mobile_posture=MappingProxyType(mobile_posture),
     )
@@ -1102,7 +1113,8 @@ def _version_permissions(details: Mapping[str, Any]) -> tuple[set[str], set[str]
         return all_perms, dangerous
     ios_map = _submap(details, "ios")
     if ios_map:
-        return set(_str_list(ios_map.get("usage_descriptions"))), set()
+        usage, other, _ = _ios_permissions(ios_map)
+        return set(usage) | set(other), set()
     return set(), set()
 
 
