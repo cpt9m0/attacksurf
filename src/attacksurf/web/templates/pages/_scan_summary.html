@@ -9,19 +9,91 @@
          hx-trigger="every 2s" hx-target="this" hx-swap="outerHTML" hx-sync="this:replace"{% endif %}
          aria-busy="{{ 'true' if summary.active else 'false' }}">
   <div class="card-header">
-    <h2 class="card-title" id="scan-summary-title">{{ "AI risk summary" if (summary.is_repo or summary.repo_summary) else "AI exposure summary" }}</h2>
+    {%- set is_risk_summary = summary.is_repo or summary.repo_summary or summary.is_binary or summary.binary_summary -%}
+    <h2 class="card-title" id="scan-summary-title">{{ "AI risk summary" if is_risk_summary else "AI exposure summary" }}</h2>
     {%- if summary.state == "pending" %} <span class="pill pill-active" role="status">Queued…</span>
     {%- elif summary.state == "running" %} <span class="pill pill-active" role="status">Summarizing…</span>
     {%- endif %}
   </div>
   <div class="card-body">
-    {%- set summary_label = "AI risk summary" if summary.is_repo else "AI exposure summary" -%}
+    {%- set summary_label = "AI risk summary" if (summary.is_repo or summary.is_binary) else "AI exposure summary" -%}
     {%- if summary.state == "awaiting_scan" %}
     <p class="muted" role="status">{{ summary_label }} starts once triage completes.</p>
     {%- elif summary.state == "not_started" %}
     <p class="muted">No {{ summary_label | lower }} ran for this scan.</p>
     {%- elif summary.notice %}
     <p class="muted" role="status">{{ summary.notice }}</p>
+    {%- elif summary.binary_summary %}
+    <div class="ai-summary">
+      {{ ai_label(summary.binary_summary, summary.binary_summary.generated_at) }}
+      <p class="ai-summary-headline">{{ summary.binary_summary.headline }}</p>
+
+      <h3>What this binary is</h3>
+      <p class="prose">{{ summary.binary_summary.overview }}</p>
+
+      {%- set caps = summary.binary_summary.capabilities -%}
+      {%- if caps.network or caps.crypto or caps.ipc or caps.permissions %}
+      <h3>Capabilities</h3>
+      <ul class="ai-summary-list">
+        {%- if caps.network %}
+        <li>
+          <div class="ai-summary-item-head"><strong>Network</strong></div>
+          <p class="prose">{{ caps.network }}</p>
+        </li>
+        {%- endif %}
+        {%- if caps.crypto %}
+        <li>
+          <div class="ai-summary-item-head"><strong>Crypto</strong></div>
+          <p class="prose">{{ caps.crypto }}</p>
+        </li>
+        {%- endif %}
+        {%- if caps.ipc %}
+        <li>
+          <div class="ai-summary-item-head"><strong>IPC &amp; exported surfaces</strong></div>
+          <p class="prose">{{ caps.ipc }}</p>
+        </li>
+        {%- endif %}
+        {%- if caps.permissions %}
+        <li>
+          <div class="ai-summary-item-head"><strong>Permissions</strong></div>
+          <p class="prose">{{ caps.permissions }}</p>
+        </li>
+        {%- endif %}
+      </ul>
+      {%- endif %}
+
+      {%- if summary.binary_summary.privacy_sdks %}
+      <h3>Privacy-relevant SDKs</h3>
+      <p class="prose">{{ summary.binary_summary.privacy_sdks }}</p>
+      {%- endif %}
+
+      {%- if summary.key_risks %}
+      <h3>Top risks</h3>
+      <ul class="ai-summary-list">
+        {%- for risk in summary.key_risks %}
+        <li>
+          <div class="ai-summary-item-head">
+            {{ severity_badge(risk.severity) }}
+            <a href="{{ url_for('ui.finding_detail', finding_id=risk.finding_id) }}">{{ risk.title }}</a>
+          </div>
+          <p class="prose">{{ risk.why }}</p>
+        </li>
+        {%- endfor %}
+      </ul>
+      {%- endif %}
+
+      <h3>Changes since previous version</h3>
+      <p class="prose">{{ summary.binary_summary.changes }}</p>
+
+      {%- if summary.binary_summary.next_actions %}
+      <h3>Next actions</h3>
+      <ol class="ai-steps">
+        {%- for action in summary.binary_summary.next_actions %}
+        <li>{{ action }}</li>
+        {%- endfor %}
+      </ol>
+      {%- endif %}
+    </div>
     {%- elif summary.repo_summary %}
     <div class="ai-summary">
       {{ ai_label(summary.repo_summary, summary.repo_summary.generated_at) }}

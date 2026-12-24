@@ -2,28 +2,33 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-23 · **Branch:** `109-binary-ai-triage` · **Issue:** #109 (Extend AI triage to binary findings)
+**Updated:** 2026-12-24 · **Branch:** `110-binary-ai-summary` · **Issue:** #110 (AI risk summary per binary or app scan)
 
 ## Status
 
-In progress: PR #264 (`109-binary-ai-triage`) is synced with `origin/main` (including `#108` / PR
-#262 and `#263` / PR #265), and the Codex P2 review finding (stripping certificate
-`subject`/`issuer` identities from binary triage evidence) is fixed. Waiting for CI and Codex
-re-review before squash-merge.
+Implemented locally on `110-binary-ai-summary` (branched from `origin/main` after PR #264 / `#109`
+merged). Ready to verify, commit, and open a PR for `#110`.
 
 ## Last task
 
-- Merged `origin/main` (`56441a2`, `#108` Binaries UI and `#263` public landing page) into
-  `109-binary-ai-triage` and resolved conflicts in `CHANGELOG.md`, `docs/security.md`, and
-  `STATE.md`.
-- Added `"subject"` and `"issuer"` to `_BINARY_DROPPED_KEYS` in `src/attacksurf/ai/triage.py`
-  (and updated `_BinarySanitizer`'s docstring) with unit and integration regression tests so
-  certificate identities never reach the LLM.
+- Added `BinaryCapabilities`, `BinarySummary`, and `StoredBinarySummary` (`kind: "binary"`) in
+  `src/attacksurf/ai/schemas.py`, prompt `src/attacksurf/ai/prompts/binary_summary/v1.md` (pinned in
+  `tests/unit/ai/test_prompts.py`), and contract/sanitizer/validator in
+  `src/attacksurf/ai/binary_summary.py`.
+- Added `src/attacksurf/services/binary_summary.py` with tenant-scoped binary fact extraction,
+  `triage/v4` staleness validation via `binary_context_digests`, and deterministic previous-version
+  diffing across permissions, endpoints, components/SDKs, exported components, privacy SDKs, and
+  open finding rules.
+- Enabled `AssetType.BINARY` in `services/summary.py`, `services/summary_views.py`,
+  `services/notifications.py`, `web/ui.py`, `web/api/v1.py`, `pages/_scan_summary.html`, and
+  `pages/binary_detail.html`.
+- Added ADR `0047-ai-binary-risk-summary.md`, updated `docs/security.md`, `DESIGN.md`, and
+  `CHANGELOG.md`, and added unit, integration, and E2E tests.
 
 ## Next step
 
-Once CI and Codex review are green on PR #264, squash-merge it and start `#110` (AI risk summary +
-version diff), which is immediately unblocked now that `#108` is merged.
+Open PR for `#110`, verify CI and review feedback, squash-merge, then start `#111` (AI risk chains
+across all modules).
 
 ## Open threads
 

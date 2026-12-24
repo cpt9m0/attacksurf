@@ -116,6 +116,11 @@
   </div>
 </section>
 
+{%- if summary | default(none) and summary_scan_id | default(none) %}
+{% set scan_id = summary_scan_id %}
+{% include "pages/_scan_summary.html" %}
+{%- endif %}
+
 <section class="card" aria-labelledby="binary-versions-title">
   <div class="card-header">
     <h2 class="card-title" id="binary-versions-title">App versions &amp; upload new version</h2>

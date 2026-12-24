@@ -14,6 +14,13 @@ import structlog
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
+from attacksurf.ai.binary_summary import (
+    BINARY_SUMMARY_PROMPT_VERSION,
+    ValidatedBinarySummary,
+    prepare_binary_summary,
+    send_prepared_binary_summary,
+    validate_binary_summary,
+)
 from attacksurf.ai.factory import build_provider
 from attacksurf.ai.repo_summary import (
     MAX_REPO_SUMMARY_FINDINGS,
@@ -29,7 +36,12 @@ from attacksurf.ai.repo_summary import (
     summarize_repo,
     validate_repo_summary,
 )
-from attacksurf.ai.schemas import StoredRepoSummary, StoredSummary, TriagePriority
+from attacksurf.ai.schemas import (
+    StoredBinarySummary,
+    StoredRepoSummary,
+    StoredSummary,
+    TriagePriority,
+)
 from attacksurf.ai.summary import (
     MAX_SUMMARY_ASSETS,
     MAX_SUMMARY_DIFF_ASSETS,
@@ -60,7 +72,14 @@ from attacksurf.domain.net import DnsResolver
 from attacksurf.domain.scans import ScanNotFound, ScanStatus
 from attacksurf.infra.db.models import Asset, AssetRelation, Finding, FindingObservation, Job, Scan
 from attacksurf.infra.db.tenancy import get_scoped, scoped
-from attacksurf.services import jobs, notifications, org_settings, repo_views, scan_views
+from attacksurf.services import (
+    binary_summary,
+    jobs,
+    notifications,
+    org_settings,
+    repo_views,
+    scan_views,
+)
 from attacksurf.services.llm_usage import record_llm_usage
 from attacksurf.services.scans import root_is_active
 from attacksurf.services.triage import stored_triage, triage_is_stale, url_context_digests
@@ -102,6 +121,19 @@ def run_summary(
         return
     if root_asset_type is AssetType.REPO:
         _run_repo_summary(
+            session,
+            org_id=org_id,
+            job_id=job_id,
+            scan_id=scan_id,
+            root_asset_id=root_asset_id,
+            config=config,
+            retry_allowed=retry_allowed,
+            queue=queue,
+            now=now,
+        )
+        return
+    if root_asset_type is AssetType.BINARY:
+        _run_binary_summary(
             session,
             org_id=org_id,
             job_id=job_id,
@@ -216,6 +248,58 @@ def _run_repo_summary(
         notifications.queue_scan_notification(session, queue, org_id, scan_id)
 
 
+def _run_binary_summary(
+    session: Session,
+    *,
+    org_id: UUID,
+    job_id: UUID,
+    scan_id: UUID,
+    root_asset_id: UUID,
+    config: LLMConfig,
+    retry_allowed: bool,
+    queue: TaskQueue | None,
+    now: datetime | None,
+) -> None:
+    summary_input = binary_summary.build_binary_summary_input(session, org_id, scan_id)
+    prepared = prepare_binary_summary(summary_input)
+    session.rollback()  # no transaction stays open during a call that can take minutes
+    try:
+        result = send_prepared_binary_summary(build_provider(config), prepared)
+    except LLMError as exc:
+        usage = record_llm_usage(session, org_id, config, purpose=SUMMARY_PURPOSE, outcome=exc)
+        if prepared.redactions > 0:
+            usage.redaction_count = prepared.redactions
+        session.commit()
+        if isinstance(exc, LLMUnavailable) and retry_allowed:
+            raise
+        jobs.mark_job_failed(session, org_id, job_id, exc)
+        log.warning(
+            "binary summary failed",
+            org_id=str(org_id),
+            job_id=str(job_id),
+            error=jobs.describe_error(exc),
+        )
+        if queue is not None:
+            notifications.queue_scan_notification(session, queue, org_id, scan_id)
+        return
+    validated = validate_binary_summary(summary_input, result.parsed)
+    session.scalars(scoped(Asset, org_id).where(Asset.id == root_asset_id).with_for_update()).one()
+    usage = record_llm_usage(session, org_id, config, purpose=SUMMARY_PURPOSE, outcome=result)
+    if prepared.redactions > 0:
+        usage.redaction_count = prepared.redactions
+    store_binary_summary(
+        session,
+        org_id,
+        scan_id,
+        validated,
+        config=config,
+        generated_at=now or datetime.now(UTC),
+    )
+    session.commit()
+    if queue is not None:
+        notifications.queue_scan_notification(session, queue, org_id, scan_id)
+
+
 def build_summary_input(session: Session, org_id: UUID, scan_id: UUID) -> SummaryInput:
     """Assemble the bounded, tenant-scoped input for `scan_id` (no raw evidence).
 
@@ -279,9 +363,43 @@ def stored_repo_summary(scan: Scan) -> StoredRepoSummary | None:
         return None
 
 
-def stored_any_summary(scan: Scan) -> StoredRepoSummary | StoredSummary | None:
-    """Either stored summary variant for `scan`, or None."""
-    return stored_repo_summary(scan) or stored_summary(scan)
+def stored_binary_summary(scan: Scan) -> StoredBinarySummary | None:
+    """The scan's stored binary/app risk summary, or None when absent or invalid."""
+    if not isinstance(scan.ai_summary, Mapping) or scan.ai_summary.get("kind") != "binary":
+        return None
+    try:
+        return StoredBinarySummary.model_validate(scan.ai_summary)
+    except ValidationError:
+        return None
+
+
+def stored_any_summary(
+    scan: Scan,
+) -> StoredBinarySummary | StoredRepoSummary | StoredSummary | None:
+    """Any stored summary variant for `scan`, or None."""
+    return stored_binary_summary(scan) or stored_repo_summary(scan) or stored_summary(scan)
+
+
+def store_binary_summary(
+    session: Session,
+    org_id: UUID,
+    scan_id: UUID,
+    validated: ValidatedBinarySummary,
+    *,
+    config: LLMConfig,
+    generated_at: datetime,
+) -> StoredBinarySummary:
+    """Persist `validated` onto `Scan.ai_summary`. Building block: doesn't commit."""
+    scan = get_scoped(session, Scan, scan_id, org_id)
+    if scan is None:
+        raise ScanNotFound(str(scan_id))
+    record = validated.to_stored(
+        prompt_version=BINARY_SUMMARY_PROMPT_VERSION,
+        config=config,
+        generated_at=generated_at,
+    )
+    scan.ai_summary = record.model_dump(mode="json")
+    return record
 
 
 def build_repo_summary_input(session: Session, org_id: UUID, scan_id: UUID) -> RepoSummaryInput:
@@ -391,15 +509,6 @@ def _prepare_summary_run(
         jobs.mark_job_skipped(session, org_id, job_id, "The domain was archived.")
         return None
     root_asset = get_scoped(session, Asset, scan.root_asset_id, org_id)
-    if root_asset is not None and root_asset.type is AssetType.BINARY:
-        scan_id = scan.id
-        session.rollback()
-        jobs.mark_job_skipped(
-            session, org_id, job_id, "AI summary is not enabled for this asset type."
-        )
-        if queue is not None:
-            notifications.queue_scan_notification(session, queue, org_id, scan_id)
-        return None
     root_type = root_asset.type if root_asset is not None else AssetType.DOMAIN
     return scan.id, scan.root_asset_id, root_type
 

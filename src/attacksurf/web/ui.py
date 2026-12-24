@@ -507,15 +507,20 @@ def binaries_list() -> Response:
 
 @bp.get("/binaries/<uuid:binary_id>")
 def binary_detail(binary_id: UUID) -> Response:
-    """One binary: hashes, signing, hardening matrix, mobile panels, components, and findings."""
+    """One binary: hashes, AI summary, signing, hardening, mobile panels, and findings."""
+    session = get_session()
+    org_id = _org_id()
     try:
-        detail = binary_views.get_binary(get_session(), _org_id(), binary_id)
+        detail = binary_views.get_binary(session, org_id, binary_id)
     except AssetNotFound:
         abort(404)
+    summary_scan_id, summary = summary_views.get_latest_binary_summary(session, org_id, binary_id)
     return render_page(
         "pages/binary_detail.html",
         detail=detail,
         binary=detail.binary,
+        summary=summary,
+        summary_scan_id=summary_scan_id,
         version_upload_error=None,
         **uploads.upload_context(),
     )
@@ -578,11 +583,16 @@ def upload_binary_version(binary_id: UUID) -> BaseResponse:
         if is_htmx_request():
             return uploads.upload_form(str(exc), status)
         detail = binary_views.get_binary(session, org_id, binary_id)
+        summary_scan_id, summary = summary_views.get_latest_binary_summary(
+            session, org_id, binary_id
+        )
         return render_page(
             "pages/binary_detail.html",
             status=status,
             detail=detail,
             binary=detail.binary,
+            summary=summary,
+            summary_scan_id=summary_scan_id,
             version_upload_error=str(exc),
             **uploads.upload_context(),
         )

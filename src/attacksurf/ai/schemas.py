@@ -45,6 +45,9 @@ MAX_EXPOSED_SURFACES_LENGTH = 600
 MAX_SECRETS_TO_ROTATE = 10
 MAX_SECRET_TARGET_LENGTH = 160
 MAX_SECRET_URGENCY_LENGTH = 200
+MAX_BINARY_OVERVIEW_LENGTH = 600
+MAX_BINARY_CAPABILITY_LENGTH = 400
+MAX_BINARY_PRIVACY_SDKS_LENGTH = 600
 _SHA256_HEX = r"^[0-9a-f]{64}$"
 
 
@@ -573,6 +576,111 @@ class StoredRepoSummary(BaseModel):
         default_factory=list, max_length=MAX_SECRETS_TO_ROTATE
     )
     changes: SummaryChanges
+    next_actions: NextActions
+    prompt_version: str = Field(min_length=1, max_length=50)
+    provider: ProviderKind
+    model: str = Field(min_length=1, max_length=200)  # as long as `LLMUsage.model`
+    generated_at: AwareDatetime
+
+
+# --- Binary / mobile app risk summary (#110) -------------------------------------------------
+
+BinarySummaryHeadline = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=MAX_HEADLINE_LENGTH,
+        description="One short sentence summarizing the binary or app's current security posture.",
+    ),
+]
+BinaryOverview = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=MAX_BINARY_OVERVIEW_LENGTH,
+        description=(
+            "Short factual description of what the binary or app is based solely on scanner facts "
+            "(platform, format, architectures/ABIs, build and signing posture, frameworks, "
+            "libraries, and SDKs)."
+        ),
+    ),
+]
+BinaryCapabilityText = Annotated[
+    str,
+    Field(
+        max_length=MAX_BINARY_CAPABILITY_LENGTH,
+        description=(
+            "Concise summary of this capability from scanner facts, or an empty string if not "
+            "observed."
+        ),
+    ),
+]
+BinaryPrivacySdks = Annotated[
+    str,
+    Field(
+        max_length=MAX_BINARY_PRIVACY_SDKS_LENGTH,
+        description=(
+            "Short summary of detected tracker, analytics, advertising, attribution, or crash-"
+            "reporting SDKs, or an empty string when none were observed."
+        ),
+    ),
+]
+BinaryChanges = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=MAX_CHANGES_LENGTH,
+        description=(
+            "What changed since the previous version of the app (new or removed permissions, "
+            "endpoints, components/SDKs, exported components, privacy SDKs, and findings), or "
+            "rescan changes when no previous version exists, or that this is the initial build."
+        ),
+    ),
+]
+
+
+class BinaryCapabilities(BaseModel):
+    """Capabilities observed from binary/app scanner facts (empty string if not observed)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    network: BinaryCapabilityText = ""
+    crypto: BinaryCapabilityText = ""
+    ipc: BinaryCapabilityText = ""
+    permissions: BinaryCapabilityText = ""
+
+
+class BinarySummary(BaseModel):
+    """A short risk summary for one scanned native binary or mobile app."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    headline: BinarySummaryHeadline
+    overview: BinaryOverview
+    capabilities: BinaryCapabilities
+    privacy_sdks: BinaryPrivacySdks
+    top_risks: list[KeyRisk] = Field(
+        max_length=MAX_KEY_RISKS,
+        description=(
+            "Up to five top risks, ranked most urgent first, each citing a finding from the input."
+        ),
+    )
+    changes: BinaryChanges
+    next_actions: NextActions
+
+
+class StoredBinarySummary(BaseModel):
+    """`Scan.ai_summary` for a binary/app scan: validated summary with real IDs and provenance."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["binary"] = "binary"
+    headline: BinarySummaryHeadline
+    overview: BinaryOverview
+    capabilities: BinaryCapabilities
+    privacy_sdks: BinaryPrivacySdks = ""
+    top_risks: list[StoredKeyRisk] = Field(max_length=MAX_KEY_RISKS)
+    changes: BinaryChanges
     next_actions: NextActions
     prompt_version: str = Field(min_length=1, max_length=50)
     provider: ProviderKind
