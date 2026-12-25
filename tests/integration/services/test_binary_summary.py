@@ -27,7 +27,7 @@ from attacksurf.ai.triage import TRIAGE_BINARY_PROMPT_VERSION
 from attacksurf.config import Settings
 from attacksurf.domain.artifacts import ArtifactKind
 from attacksurf.domain.assets import AssetSource, AssetType, RelationKind
-from attacksurf.domain.findings import Confidence, Severity
+from attacksurf.domain.findings import Confidence, EvidenceKind, Severity
 from attacksurf.domain.llm import (
     KeySource,
     LLMConfig,
@@ -40,6 +40,7 @@ from attacksurf.infra.db.models import (
     Artifact,
     Asset,
     AuditLog,
+    Evidence,
     Finding,
     FindingObservation,
     Job,
@@ -1134,3 +1135,145 @@ def test_dex_only_apk_populates_android_sdk_network_and_crypto_capabilities(
     inp = binary_summary.build_binary_summary_input(db_session, org.id, scan.id)
     assert inp.facts.capabilities.network_libraries == ("OkHttp",)
     assert inp.facts.capabilities.crypto_libraries == ("BouncyCastle", "Conscrypt")
+
+
+def test_extract_components_matches_vulnerable_identities_and_versions(
+    db_session: Session,
+) -> None:
+    org = make_org(db_session, "bin-vuln-comp-org")
+    asset, scan = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="a",
+        details={
+            "upload": {"filename": "svc", "format_hint": "elf"},
+            "binary": {"format": "elf", "slices": []},
+            "components": [
+                {"name": "OpenSSL", "version": "1.0.2k", "source": "embedded_string"},
+                {"name": "OpenSSL", "version": "3.0.14", "source": "embedded_string"},
+                {"name": "OpenSSL", "version": None, "source": "soname"},
+                {"name": "libcurl", "version": "7.68.0", "source": "soname"},
+                {"name": "GNU C Library", "version": "2.27", "source": "soname"},
+                {"name": "zlib", "version": "1.3.1", "source": "soname"},
+            ],
+        },
+    )
+    openssl_f = _observed(
+        db_session,
+        scan,
+        asset.id,
+        rule_id="binary.components.known_vulnerable",
+        title="Known vulnerable native component",
+        severity=Severity.HIGH,
+        location="openssl",
+    )
+    db_session.add(
+        Evidence(
+            org_id=org.id,
+            finding_id=openssl_f.id,
+            kind=EvidenceKind.RAW,
+            data={"product": "OpenSSL", "versions": ["1.0.2k"]},
+            captured_at=NOW,
+        )
+    )
+    _observed(
+        db_session,
+        scan,
+        asset.id,
+        rule_id="binary.components.known_vulnerable",
+        title="Known vulnerable native component",
+        severity=Severity.MEDIUM,
+        location="curl",
+    )
+    _observed(
+        db_session,
+        scan,
+        asset.id,
+        rule_id="binary.components.known_vulnerable",
+        title="Known vulnerable native component",
+        severity=Severity.HIGH,
+        location="glibc",
+    )
+    db_session.flush()
+
+    inp = binary_summary.build_binary_summary_input(db_session, org.id, scan.id)
+    by_pair = {(c.name, c.version): c.vulnerable for c in inp.facts.components}
+    assert by_pair == {
+        ("OpenSSL", "1.0.2k"): True,
+        ("OpenSSL", "3.0.14"): False,
+        ("OpenSSL", None): False,
+        ("libcurl", "7.68.0"): True,
+        ("GNU C Library", "2.27"): True,
+        ("zlib", "1.3.1"): False,
+    }
+
+
+def test_version_diff_preserves_multiple_native_component_versions(
+    db_session: Session,
+) -> None:
+    org = make_org(db_session, "bin-multiver-org")
+    v1_asset, _ = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="1",
+        created_at=NOW - timedelta(days=2),
+        details={
+            "upload": {"filename": "svc-v1", "format_hint": "elf"},
+            "binary": {"format": "elf", "slices": []},
+            "components": [
+                {"name": "OpenSSL", "version": "1.0.2k", "source": "embedded_string"},
+                {"name": "OpenSSL", "version": "1.1.1w", "source": "embedded_string"},
+                {"name": "zlib", "version": "1.2.11", "source": "soname"},
+            ],
+        },
+    )
+    v2_asset, v2_scan = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="2",
+        created_at=NOW - timedelta(days=1),
+        details={
+            "upload": {
+                "filename": "svc-v2",
+                "format_hint": "elf",
+                "previous_asset_id": str(v1_asset.id),
+            },
+            "binary": {"format": "elf", "slices": []},
+            "components": [
+                {"name": "OpenSSL", "version": "1.0.2u", "source": "embedded_string"},
+                {"name": "OpenSSL", "version": "1.1.1w", "source": "embedded_string"},
+                {"name": "zlib", "version": "1.2.11", "source": "soname"},
+                {"name": "zlib", "version": "1.3.1", "source": "soname"},
+            ],
+        },
+    )
+    _, v3_scan = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="3",
+        created_at=NOW,
+        details={
+            "upload": {
+                "filename": "svc-v3",
+                "format_hint": "elf",
+                "previous_asset_id": str(v2_asset.id),
+            },
+            "binary": {"format": "elf", "slices": []},
+            "components": [
+                {"name": "OpenSSL", "version": "1.1.1w", "source": "embedded_string"},
+                {"name": "zlib", "version": "1.2.11", "source": "soname"},
+                {"name": "zlib", "version": "1.3.1", "source": "soname"},
+            ],
+        },
+    )
+
+    v2_inp = binary_summary.build_binary_summary_input(db_session, org.id, v2_scan.id)
+    assert v2_inp.version_diff is not None
+    assert v2_inp.version_diff.updated_components == (
+        "OpenSSL: 1.0.2k -> 1.0.2u",
+        "zlib: added 1.3.1",
+    )
+
+    v3_inp = binary_summary.build_binary_summary_input(db_session, org.id, v3_scan.id)
+    assert v3_inp.version_diff is not None
+    assert v3_inp.version_diff.updated_components == ("OpenSSL: removed 1.0.2u",)

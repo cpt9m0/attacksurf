@@ -56,6 +56,7 @@ from attacksurf.infra.db.models import (
     Artifact,
     Asset,
     AssetRelation,
+    Evidence,
     Finding,
     FindingObservation,
     Scan,
@@ -170,6 +171,24 @@ _IOS_PRIVACY_SDK_CATEGORIES: tuple[tuple[str, str], ...] = (
     ("vungle", "advertising"),
     ("chartboost", "advertising"),
 )
+_COMPONENT_DISPLAY_TO_SLUG: Mapping[str, str] = MappingProxyType(
+    {
+        "libcurl": "curl",
+        "xz utils": "xz",
+        "zstandard": "zstd",
+        "mbed tls": "mbedtls",
+        "dropbear ssh": "dropbear",
+        "gnu c library": "glibc",
+    }
+)
+_MAX_VERSION_DIFF_ITEMS_PER_COMP = 5
+
+
+def _component_slug(name: str) -> str:
+    lowered = " ".join(name.strip().lower().split())
+    if lowered in _COMPONENT_DISPLAY_TO_SLUG:
+        return _COMPONENT_DISPLAY_TO_SLUG[lowered]
+    return lowered.replace("-", "_").replace(" ", "_")
 
 
 def build_binary_summary_input(session: Session, org_id: UUID, scan_id: UUID) -> BinarySummaryInput:
@@ -196,12 +215,14 @@ def build_binary_summary_input(session: Session, org_id: UUID, scan_id: UUID) ->
         .limit(1)
     )
     linked_rows = _load_linked_assets(session, org_id, root.id)
+    component_evidence = _load_component_evidence(session, org_id, current_findings)
     all_rule_ids = tuple(sorted({finding.rule_id for finding in current_findings}))
     facts = _extract_binary_facts(
         root,
         size_bytes=latest_size,
         linked_rows=linked_rows,
         active_findings=current_findings,
+        component_evidence=component_evidence,
         all_rule_ids=all_rule_ids,
     )
 
@@ -324,12 +345,72 @@ def _load_linked_assets(
     return [(asset_type, value) for asset_type, value in rows]
 
 
+def _load_component_evidence(
+    session: Session, org_id: UUID, findings: Sequence[Finding]
+) -> dict[UUID, Mapping[str, Any]]:
+    finding_ids = [f.id for f in findings if f.rule_id == "binary.components.known_vulnerable"]
+    if not finding_ids:
+        return {}
+    rows = session.scalars(
+        scoped(Evidence, org_id)
+        .where(Evidence.finding_id.in_(finding_ids))
+        .order_by(Evidence.captured_at.desc(), Evidence.id.desc())
+    ).all()
+    latest: dict[UUID, Mapping[str, Any]] = {}
+    for row in rows:
+        if row.finding_id not in latest and isinstance(row.data, Mapping):
+            latest[row.finding_id] = row.data
+    return latest
+
+
+def _extract_evidence_versions(ev: Mapping[str, Any]) -> tuple[str, ...]:
+    versions = _str_list(ev.get("versions"))
+    if versions:
+        return tuple(versions)
+    single = _opt_str(ev.get("version"))
+    if single:
+        parts = tuple(part.strip() for part in single.split(",") if part.strip())
+        if parts:
+            return parts
+    return ()
+
+
+def _index_vulnerable_components(
+    active_findings: Sequence[Finding],
+    evidence_by_finding: Mapping[UUID, Mapping[str, Any]],
+) -> tuple[set[tuple[str, str]], set[str]]:
+    versioned: set[tuple[str, str]] = set()
+    unversioned: set[str] = set()
+    for finding in active_findings:
+        if finding.rule_id != "binary.components.known_vulnerable":
+            continue
+        keys: set[str] = set()
+        if loc := _opt_str(finding.location):
+            keys.add(loc.casefold())
+            keys.add(_component_slug(loc))
+        ev = evidence_by_finding.get(finding.id) or {}
+        if product := _opt_str(ev.get("product")):
+            keys.add(product.casefold())
+            keys.add(_component_slug(product))
+        if not keys:
+            continue
+        versions = _extract_evidence_versions(ev)
+        if versions:
+            for key in keys:
+                for ver in versions:
+                    versioned.add((key, ver))
+        else:
+            unversioned.update(keys)
+    return versioned, unversioned
+
+
 def _extract_binary_facts(
     root: Asset,
     *,
     size_bytes: int | None,
     linked_rows: Sequence[tuple[AssetType, str]],
     active_findings: Sequence[Finding],
+    component_evidence: Mapping[UUID, Mapping[str, Any]],
     all_rule_ids: tuple[str, ...],
 ) -> BinaryFacts:
     details = root.details if isinstance(root.details, Mapping) else {}
@@ -349,7 +430,9 @@ def _extract_binary_facts(
     arch_summary = _arch_summary(binary_map, fmt)
 
     slices, all_libs, file_types = _extract_slices_and_libs(binary_map)
-    components_raw, components_facts = _extract_components(details, active_findings)
+    components_raw, components_facts = _extract_components(
+        details, active_findings, component_evidence
+    )
     hardening_summary = _build_hardening_summary(binary_map, top_format=fmt)
     signing_summary = _build_signing_summary(fmt, binary_map, android_map, ios_map)
     build_metadata = _extract_build_metadata(android_sdks_map)
@@ -440,18 +523,17 @@ def _extract_slices_and_libs(
 
 
 def _extract_components(
-    details: Mapping[str, Any], active_findings: Sequence[Finding]
+    details: Mapping[str, Any],
+    active_findings: Sequence[Finding],
+    component_evidence: Mapping[UUID, Mapping[str, Any]],
 ) -> tuple[tuple[BinaryComponent, ...], tuple[BinaryComponentFact, ...]]:
     raw_comps = details.get("components")
     if not isinstance(raw_comps, list):
         return (), ()
-    vulnerable_names = {
-        finding.title.lower()
-        for finding in active_findings
-        if finding.rule_id == "binary.components.known_vulnerable"
-    }
-    raw_list: list[BinaryComponent] = []
-    facts: list[BinaryComponentFact] = []
+    versioned_vulns, unversioned_vulns = _index_vulnerable_components(
+        active_findings, component_evidence
+    )
+    paired: list[tuple[BinaryComponent, BinaryComponentFact]] = []
     for item in raw_comps:
         if not isinstance(item, Mapping):
             continue
@@ -460,14 +542,26 @@ def _extract_components(
             continue
         version = _opt_str(item.get("version"))
         source = _opt_str(item.get("source")) or ""
-        is_vuln = any(name.lower() in title for title in vulnerable_names)
-        raw_list.append(BinaryComponent(name=name, version=version, source=source))
-        facts.append(
-            BinaryComponentFact(name=name, version=version, source=source, vulnerable=is_vuln)
+        is_vuln = False
+        if version is not None:
+            folded = name.casefold()
+            slug = _component_slug(name)
+            is_vuln = (
+                (folded, version) in versioned_vulns
+                or (slug, version) in versioned_vulns
+                or folded in unversioned_vulns
+                or slug in unversioned_vulns
+            )
+        paired.append(
+            (
+                BinaryComponent(name=name, version=version, source=source),
+                BinaryComponentFact(name=name, version=version, source=source, vulnerable=is_vuln),
+            )
         )
-        if len(facts) >= MAX_BINARY_SUMMARY_COMPONENTS:
-            break
-    return tuple(raw_list), tuple(facts)
+    # Keep vulnerable components ahead of benign ones before applying the prompt cap.
+    paired.sort(key=lambda entry: not entry[1].vulnerable)
+    capped = paired[:MAX_BINARY_SUMMARY_COMPONENTS]
+    return tuple(raw for raw, _ in capped), tuple(fact for _, fact in capped)
 
 
 def _build_hardening_summary(
@@ -1178,9 +1272,16 @@ def _version_endpoints(
     return endpoints
 
 
-def _version_components(details: Mapping[str, Any]) -> dict[str, tuple[str, str]]:
-    """Map normalized component key -> (display_name, version_label)."""
-    comps: dict[str, tuple[str, str]] = {}
+def _version_components(details: Mapping[str, Any]) -> dict[str, tuple[str, frozenset[str]]]:
+    """Map normalized component key -> (display_name, complete version set)."""
+    display_by_key: dict[str, str] = {}
+    versions_by_key: dict[str, set[str]] = {}
+
+    def _record(key: str, display: str, versions: Sequence[str]) -> None:
+        display_by_key.setdefault(key, display)
+        bucket = versions_by_key.setdefault(key, set())
+        bucket.update(versions)
+
     raw_native = details.get("components")
     if isinstance(raw_native, list):
         for item in raw_native:
@@ -1188,7 +1289,8 @@ def _version_components(details: Mapping[str, Any]) -> dict[str, tuple[str, str]
                 continue
             name = _opt_str(item.get("name"))
             if name:
-                comps[f"native:{name.lower()}"] = (name, _opt_str(item.get("version")) or "")
+                ver = _opt_str(item.get("version"))
+                _record(f"native:{name.lower()}", name, (ver,) if ver else ())
     raw_sdks = _submap(details, "android_sdks").get("sdks")
     if isinstance(raw_sdks, list):
         for item in raw_sdks:
@@ -1198,10 +1300,8 @@ def _version_components(details: Mapping[str, Any]) -> dict[str, tuple[str, str]
             pkg = _opt_str(item.get("package"))
             if not name and not pkg:
                 continue
-            versions = _str_list(item.get("versions"))
-            ver = ", ".join(versions[:3])
-            key = f"android:{(pkg or name or '').lower()}"
-            comps[key] = (pkg or name or "", ver)
+            label = pkg or name or ""
+            _record(f"android:{label.lower()}", label, _str_list(item.get("versions")))
     raw_fws = _submap(details, "ios").get("frameworks")
     if isinstance(raw_fws, list):
         for item in raw_fws:
@@ -1209,23 +1309,51 @@ def _version_components(details: Mapping[str, Any]) -> dict[str, tuple[str, str]
                 continue
             name = _opt_str(item.get("name"))
             if name:
-                ver = _opt_str(item.get("short_version")) or _opt_str(item.get("version")) or ""
-                comps[f"ios:{name.lower()}"] = (name, ver)
-    return comps
+                ver = _opt_str(item.get("short_version")) or _opt_str(item.get("version"))
+                _record(f"ios:{name.lower()}", name, (ver,) if ver else ())
+    return {key: (display_by_key[key], frozenset(versions_by_key[key])) for key in display_by_key}
+
+
+def _format_version_set(
+    versions: frozenset[str], *, limit: int = _MAX_VERSION_DIFF_ITEMS_PER_COMP
+) -> str:
+    ordered = sorted(versions)
+    if len(ordered) <= limit:
+        return ", ".join(ordered)
+    return f"{', '.join(ordered[:limit])} (+{len(ordered) - limit} more)"
 
 
 def _diff_components(
-    prev: Mapping[str, tuple[str, str]], curr: Mapping[str, tuple[str, str]]
+    prev: Mapping[str, tuple[str, frozenset[str]]],
+    curr: Mapping[str, tuple[str, frozenset[str]]],
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
-    added = [f"{name} {ver}".strip() for key, (name, ver) in curr.items() if key not in prev]
-    removed = [f"{name} {ver}".strip() for key, (name, ver) in prev.items() if key not in curr]
+    added = [
+        f"{name} {_format_version_set(vers)}".strip()
+        for key, (name, vers) in curr.items()
+        if key not in prev
+    ]
+    removed = [
+        f"{name} {_format_version_set(vers)}".strip()
+        for key, (name, vers) in prev.items()
+        if key not in curr
+    ]
     updated: list[str] = []
-    for key, (name, new_ver) in curr.items():
+    for key, (name, new_vers) in curr.items():
         if key not in prev:
             continue
-        _, old_ver = prev[key]
-        if old_ver and new_ver and old_ver != new_ver:
-            updated.append(f"{name}: {old_ver} -> {new_ver}")
+        _, old_vers = prev[key]
+        if old_vers == new_vers:
+            continue
+        removed_v = old_vers - new_vers
+        added_v = new_vers - old_vers
+        if removed_v and added_v:
+            updated.append(
+                f"{name}: {_format_version_set(removed_v)} -> {_format_version_set(added_v)}"
+            )
+        elif added_v:
+            updated.append(f"{name}: added {_format_version_set(added_v)}")
+        elif removed_v:
+            updated.append(f"{name}: removed {_format_version_set(removed_v)}")
     return (
         tuple(sorted(added)[:MAX_BINARY_SUMMARY_DIFF_ITEMS]),
         tuple(sorted(removed)[:MAX_BINARY_SUMMARY_DIFF_ITEMS]),

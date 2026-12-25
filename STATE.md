@@ -6,18 +6,21 @@
 
 ## Status
 
-PR #270 is open on `110-binary-ai-summary`. Both rounds of Codex P2 review feedback have been
-addressed locally with regression tests; awaiting verification, push, Codex re-review, and merge.
+PR #270 is open on `110-binary-ai-summary`. All three rounds of Codex P2 review feedback have been
+addressed locally with regression tests; awaiting push, Codex re-review, and squash-merge.
 
 ## Last task
 
 - Round 1 (`5ddce3d`): excluded macOS-only mitigations from IPA hardening summaries, compared
   complete linked endpoint sets before capping version diffs, and reused `_ios_permissions` in
   `_version_permissions`.
-- Round 2: preserved relocatable ELF and 32-bit PE applicability exclusions in hardening summaries,
-  returned complete privacy SDK inventories for version diffs before capping `BinaryFacts`, and
-  populated Android SDK network/crypto capability libraries in `_build_capabilities`.
-- Added regression tests for both rounds in `tests/integration/services/test_binary_summary.py`.
+- Round 2 (`84bcc67`): preserved relocatable ELF and 32-bit PE applicability exclusions in
+  hardening summaries, returned complete privacy SDK inventories for version diffs, and populated
+  Android SDK network/crypto capability libraries.
+- Round 3: matched vulnerable native components by scanner identity/evidence (canonical slug +
+  version set, vulnerable sorted first) and preserved complete version sets in `_version_components`
+  / `_diff_components`.
+- Added regression tests for all rounds in `tests/integration/services/test_binary_summary.py`.
 
 ## Next step
 
@@ -35,5 +38,5 @@ across all modules).
 ## Notes for the next agent
 
 - On macOS, run `TMPDIR=/tmp` for `tests/unit/sandbox_proxy/test_server.py` (104-byte `AF_UNIX`
-  path limit) and `SCALE_BUDGET_SECONDS=300` for full-suite pytest runs and `git push` (pre-push
-  hook runs pytest).
+  path limit) and `SCALE_BUDGET_SECONDS=600` (max allowed) for full-suite pytest runs and
+  `git push` (pre-push hook runs pytest).
