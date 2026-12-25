@@ -84,6 +84,7 @@ from attacksurf.services import (
 from attacksurf.services import assets as assets_service
 from attacksurf.services import findings as findings_service
 from attacksurf.services import github_app as github_app_service
+from attacksurf.services import risk_chains as risk_chains_service
 from attacksurf.services import scans as scans_service
 from attacksurf.services.asset_views import AssetFilter, AssetStatus
 from attacksurf.services.finding_views import (
@@ -98,7 +99,7 @@ from attacksurf.web import export as export_module
 from attacksurf.web import github as github_web
 from attacksurf.web import uploads
 from attacksurf.web.asset_params import parse_asset_filter
-from attacksurf.web.auth import get_settings, require_role
+from attacksurf.web.auth import get_settings, is_signup_open, require_role
 from attacksurf.web.db import get_session
 from attacksurf.web.finding_params import filter_args as finding_filter_args
 from attacksurf.web.finding_params import parse_finding_filter
@@ -184,6 +185,12 @@ def _filesize(value: int | None) -> str:
 
 
 @bp.get("/")
+def landing() -> Response:
+    can_signup = False if current_user.is_authenticated else is_signup_open()
+    return render_page("pages/landing.html", signup_open=can_signup)
+
+
+@bp.get("/dashboard")
 def dashboard() -> Response:
     session = get_session()
     org_id = _org_id()
@@ -191,7 +198,47 @@ def dashboard() -> Response:
         "pages/dashboard.html",
         data=finding_views.get_dashboard(session, org_id),
         summaries=summary_views.list_latest_root_summaries(session, org_id),
+        org_summary=summary_views.get_org_exposure_summary(session, org_id),
     )
+
+
+@bp.get("/dashboard/exposure-summary")
+def org_exposure_summary() -> Response:
+    """The org-level AI exposure summary card alone, polled while active (#111)."""
+    return render_page(
+        "pages/_org_exposure_summary.html",
+        org_summary=summary_views.get_org_exposure_summary(get_session(), _org_id()),
+    )
+
+
+@bp.post("/dashboard/exposure-summary")
+def refresh_org_exposure_summary() -> BaseResponse:
+    """Queue a fresh cross-module risk-chain analysis for the current org (#111)."""
+    session = get_session()
+    org_id = _org_id()
+    try:
+        risk_chains_service.queue_org_risk_chains(session, get_task_queue(), org_id, force=True)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log.warning("org risk chains refresh failed", error=type(exc).__name__)
+        if is_htmx_request():
+            view = summary_views.get_org_exposure_summary(session, org_id)
+            return render_page(
+                "pages/_org_exposure_summary.html",
+                org_summary=view,
+                refresh_error="Could not queue risk-chain analysis. Try again in a moment.",
+                status=503,
+            )
+        flash("Could not queue risk-chain analysis. Try again in a moment.", "error")
+        return redirect(url_for("ui.dashboard"))
+    if is_htmx_request():
+        return render_page(
+            "pages/_org_exposure_summary.html",
+            org_summary=summary_views.get_org_exposure_summary(session, org_id),
+        )
+    flash("Cross-module risk-chain analysis queued.", "success")
+    return redirect(url_for("ui.dashboard"))
 
 
 @bp.get("/assets")
@@ -501,15 +548,20 @@ def binaries_list() -> Response:
 
 @bp.get("/binaries/<uuid:binary_id>")
 def binary_detail(binary_id: UUID) -> Response:
-    """One binary: hashes, signing, hardening matrix, mobile panels, components, and findings."""
+    """One binary: hashes, AI summary, signing, hardening, mobile panels, and findings."""
+    session = get_session()
+    org_id = _org_id()
     try:
-        detail = binary_views.get_binary(get_session(), _org_id(), binary_id)
+        detail = binary_views.get_binary(session, org_id, binary_id)
     except AssetNotFound:
         abort(404)
+    summary_scan_id, summary = summary_views.get_latest_binary_summary(session, org_id, binary_id)
     return render_page(
         "pages/binary_detail.html",
         detail=detail,
         binary=detail.binary,
+        summary=summary,
+        summary_scan_id=summary_scan_id,
         version_upload_error=None,
         **uploads.upload_context(),
     )
@@ -572,11 +624,16 @@ def upload_binary_version(binary_id: UUID) -> BaseResponse:
         if is_htmx_request():
             return uploads.upload_form(str(exc), status)
         detail = binary_views.get_binary(session, org_id, binary_id)
+        summary_scan_id, summary = summary_views.get_latest_binary_summary(
+            session, org_id, binary_id
+        )
         return render_page(
             "pages/binary_detail.html",
             status=status,
             detail=detail,
             binary=detail.binary,
+            summary=summary,
+            summary_scan_id=summary_scan_id,
             version_upload_error=str(exc),
             **uploads.upload_context(),
         )

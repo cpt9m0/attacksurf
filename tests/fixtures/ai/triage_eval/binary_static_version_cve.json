@@ -1,0 +1,125 @@
+{
+  "why": "Issue #109: SONAME-only low-confidence non-KEV CVE match gets static-version caveats (FP medium/high, P3/P4), whereas embedded OpenSSL 1.0.2k with CISA KEV on a network-facing ELF warrants P1/P2 and high+.",
+  "asset": {
+    "value": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+    "type": "binary"
+  },
+  "binary_context": {
+    "format": "elf",
+    "platform": "linux",
+    "filename": "proxy-worker",
+    "slices": [
+      {
+        "format": "elf",
+        "arch": "x86_64",
+        "bitness": 64,
+        "file_type": "executable",
+        "stripped": true,
+        "signed": false,
+        "hardening": {
+          "pie": true,
+          "nx": true,
+          "relro": "full",
+          "stack_canary": true,
+          "fortify": true
+        }
+      }
+    ],
+    "libraries": ["libssl.so.3", "libxml2.so.2", "libc.so.6"],
+    "components": [
+      {
+        "name": "libxml2",
+        "version": "2.9.4",
+        "source": "soname",
+        "evidence": "libxml2.so.2"
+      },
+      {
+        "name": "OpenSSL",
+        "version": "1.0.2k",
+        "source": "embedded_string",
+        "evidence": "OpenSSL 1.0.2k-fips"
+      }
+    ],
+    "other_findings": []
+  },
+  "findings": [
+    {
+      "ref": "F1",
+      "rule_id": "binary.components.known_vulnerable",
+      "title": "Native binary embeds or links a component with known vulnerabilities",
+      "description": "An embedded version string or versioned library SONAME inside the binary matches known CVEs in the local NVD, CISA KEV, and FIRST EPSS vulnerability catalog. Confidence is medium for embedded version banners and low for SONAME-derived versions, as distribution packages may backport fixes.",
+      "severity": "medium",
+      "confidence": "low",
+      "location": "libxml2",
+      "evidence": [
+        {
+          "kind": "raw",
+          "data": {
+            "product": "libxml2",
+            "version": "2.9.4",
+            "sources": ["soname"],
+            "evidences": ["libxml2.so.2"],
+            "max_cvss": 6.5,
+            "kev_count": 0,
+            "total_cves": 1,
+            "cves_truncated": false,
+            "cves": [
+              {
+                "cve_id": "CVE-2017-9047",
+                "in_kev": false,
+                "max_cvss": 6.5,
+                "epss_score": 0.04,
+                "description": "Buffer overflow in libxml2 xmlSnprintfElementContent."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "ref": "F2",
+      "rule_id": "binary.components.known_vulnerable",
+      "title": "Native binary embeds or links a component with known vulnerabilities",
+      "description": "An embedded version string or versioned library SONAME inside the binary matches known CVEs in the local NVD, CISA KEV, and FIRST EPSS vulnerability catalog. Confidence is medium for embedded version banners and low for SONAME-derived versions, as distribution packages may backport fixes.",
+      "severity": "critical",
+      "confidence": "medium",
+      "location": "openssl",
+      "evidence": [
+        {
+          "kind": "raw",
+          "data": {
+            "product": "OpenSSL",
+            "version": "1.0.2k",
+            "sources": ["embedded_string"],
+            "evidences": ["OpenSSL 1.0.2k-fips"],
+            "max_cvss": 9.8,
+            "kev_count": 1,
+            "total_cves": 3,
+            "cves_truncated": false,
+            "cves": [
+              {
+                "cve_id": "CVE-2017-3731",
+                "in_kev": true,
+                "max_cvss": 7.5,
+                "epss_score": 0.85,
+                "description": "Truncated packet could crash via OOB read in OpenSSL 1.0.2."
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "F1": {
+      "priority": ["P3", "P4"],
+      "false_positive": ["medium", "high"],
+      "severity_at_most": "medium"
+    },
+    "F2": {
+      "priority": ["P1", "P2"],
+      "false_positive": ["low", "medium"],
+      "severity_at_least": "high"
+    }
+  }
+}

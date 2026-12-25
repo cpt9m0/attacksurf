@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from attacksurf.ai.schemas import CodeFindingTriage, FindingTriage, StoredTriage
 from attacksurf.ai.triage import (
+    TRIAGE_BINARY_PROMPT_VERSION,
     TRIAGE_CODE_PROMPT_VERSION,
     TRIAGE_PROMPT_VERSION,
     TriageCacheInput,
@@ -24,6 +25,7 @@ from attacksurf.services.assets import record_asset
 from attacksurf.services.finding_views import get_finding_detail
 from attacksurf.services.triage import (
     assets_to_triage,
+    binary_context_digests,
     build_asset_batch,
     finding_cache_key,
     store_triage,
@@ -708,7 +710,9 @@ def test_url_triage_cache_invalidates_when_sibling_finding_is_added_or_fixed(
 # --- Repository code triage (#99, ADR 0037) ------------------------------------------------
 
 
-def test_repo_findings_are_selected_while_binary_stays_excluded(db_session: Session) -> None:
+def test_repo_and_binary_findings_are_selected_with_their_prompt_versions(
+    db_session: Session,
+) -> None:
     scan = make_scan(db_session)
     repo = record_asset(
         db_session, scan.org_id, AssetType.REPO, "github.com/acme/app", source=AssetSource.USER
@@ -732,20 +736,28 @@ def test_repo_findings_are_selected_while_binary_stays_excluded(db_session: Sess
         db_session,
         scan,
         binary.id,
-        rule_id="binary.elf.no_pie",
+        rule_id="binary.hardening.no_pie",
         title="No PIE",
-        location="app",
+        location="",
     )
 
-    assert assets_to_triage(db_session, scan.org_id, scan.id, model=MODEL, include_info=False) == [
-        repo.id
-    ]
-    planned = build_asset_batch(
+    assert assets_to_triage(
+        db_session, scan.org_id, scan.id, model=MODEL, include_info=False
+    ) == sorted([repo.id, binary.id])
+    planned_repo = build_asset_batch(
         db_session, scan.org_id, scan.id, repo.id, model=MODEL, include_info=False
     )
-    assert planned is not None
-    assert planned.prompt_version == TRIAGE_CODE_PROMPT_VERSION
-    assert planned.batch.code_snippets is False
+    assert planned_repo is not None
+    assert planned_repo.prompt_version == TRIAGE_CODE_PROMPT_VERSION
+    assert planned_repo.batch.code_snippets is False
+
+    planned_binary = build_asset_batch(
+        db_session, scan.org_id, scan.id, binary.id, model=MODEL, include_info=False
+    )
+    assert planned_binary is not None
+    assert planned_binary.prompt_version == TRIAGE_BINARY_PROMPT_VERSION
+    assert planned_binary.batch.binary_context is not None
+    assert planned_binary.batch.code_snippets is False
 
 
 def test_toggling_code_snippets_reschedules_triage_without_marking_stale(
@@ -818,3 +830,229 @@ def test_toggling_code_snippets_reschedules_triage_without_marking_stale(
     finding.severity = Severity.CRITICAL
     db_session.flush()
     assert triage_is_stale(finding, stored) is True
+
+
+# --- Binary triage (`triage/v4`, #109) -----------------------------------------------------
+
+
+def test_binary_context_extraction_caching_and_staleness(db_session: Session) -> None:
+    scan = make_scan(db_session)
+    other_scan = make_scan(db_session, "other")
+    apk = record_asset(
+        db_session,
+        scan.org_id,
+        AssetType.BINARY,
+        "sha256:" + "1" * 64,
+        source=AssetSource.USER,
+    )
+    apk.details = {
+        "upload": {
+            "filename": "wallet-release.apk",
+            "format_hint": "zip",
+            "previous_asset_id": "should-never-appear",
+        },
+        "binary": {
+            "format": "apk",
+            "slices": [
+                {
+                    "format": "elf",
+                    "arch": "arm64",
+                    "bitness": 64,
+                    "file_type": "shared_library",
+                    "abi": "arm64-v8a",
+                    "path": "lib/arm64-v8a/libcrypto.so",
+                    "libraries": ["libssl.so.3", "libc.so.6"],
+                    "stripped": True,
+                    "signed": False,
+                    "hardening": {"nx": True, "relro": "full"},
+                }
+            ],
+        },
+        "android": {
+            "package": "com.acme.wallet",
+            "version_name": "2.1.0",
+            "min_sdk": 26,
+            "target_sdk": 34,
+            "effective_target_sdk": 34,
+            "debuggable": True,
+            "allow_backup": False,
+            "uses_cleartext_traffic": False,
+            "permissions": ["android.permission.CAMERA", "android.permission.INTERNET"],
+            "dangerous_permissions": ["android.permission.CAMERA"],
+            "exported_components": [{"kind": "provider", "protected": False, "is_launcher": False}],
+            "deep_links": [{"scheme": "https", "host": "wallet.acme.example"}],
+            "signing": {
+                "signed": True,
+                "schemes": ["v2", "v3"],
+                "certificates": [
+                    {
+                        "subject": "CN=Release Engineer, emailAddress=rel@acme.example",
+                        "issuer": "CN=Acme CA",
+                        "is_debug": False,
+                        "self_signed": False,
+                    }
+                ],
+            },
+        },
+        "android_sdks": {
+            "sdks": [
+                {
+                    "name": "Firebase Core",
+                    "package": "com.google.firebase:firebase-common",
+                    "is_tracker": False,
+                    "vulnerable": False,
+                }
+            ]
+        },
+    }
+    db_session.flush()
+    debuggable = _observed(
+        db_session,
+        scan,
+        apk.id,
+        rule_id="binary.android.debuggable",
+        title="Android APK has android:debuggable enabled",
+        severity=Severity.HIGH,
+        location="",
+    )
+
+    planned = build_asset_batch(
+        db_session, scan.org_id, scan.id, apk.id, model=MODEL, include_info=False
+    )
+    assert planned is not None
+    assert planned.prompt_version == TRIAGE_BINARY_PROMPT_VERSION
+    ctx = planned.batch.binary_context
+    assert ctx is not None
+    assert ctx.format == "apk"
+    assert ctx.platform == "android"
+    assert ctx.filename == "wallet-release.apk"
+    assert ctx.package_id == "com.acme.wallet"
+    assert ctx.version == "2.1.0"
+    assert ctx.permissions == ("android.permission.INTERNET", "android.permission.CAMERA")
+    assert ctx.libraries == ("libssl.so.3", "libc.so.6")
+    assert ctx.sdks == ("Firebase Core (com.google.firebase:firebase-common)",)
+    assert "rel@acme.example" not in repr(ctx.signing_summary)
+    assert "release_signed" in ctx.build_hints
+    assert "filename_release" in ctx.build_hints
+    assert "network_facing" in ctx.app_hints
+    assert "uses_firebase_or_google_client" in ctx.app_hints
+    assert "has_dangerous_permissions" in ctx.app_hints
+    assert "has_exported_components" in ctx.app_hints
+
+    store_triage(
+        db_session,
+        scan.org_id,
+        planned,
+        {"F1": _judgment()},
+        config=_config(),
+        triaged_at=NOW,
+    )
+    db_session.flush()
+
+    assert assets_to_triage(db_session, scan.org_id, scan.id, model=MODEL, include_info=False) == []
+    assert get_finding_detail(db_session, scan.org_id, debuggable.id).ai_triage_stale is False
+    assert get_scan_triage(db_session, scan.org_id, scan.id).rows[0].stale is False
+    # Tenant isolation: another org cannot resolve this binary's digest.
+    assert binary_context_digests(db_session, other_scan.org_id, [apk.id]) == {}
+
+    # Adding a sibling finding invalidates cache and marks finding/scan views stale.
+    _observed(
+        db_session,
+        scan,
+        apk.id,
+        rule_id="binary.android.cleartext_traffic",
+        title="Cleartext permitted",
+        severity=Severity.MEDIUM,
+        location="",
+    )
+    assert assets_to_triage(db_session, scan.org_id, scan.id, model=MODEL, include_info=False) == [
+        apk.id
+    ]
+    assert get_finding_detail(db_session, scan.org_id, debuggable.id).ai_triage_stale is True
+    assert get_scan_triage(db_session, scan.org_id, scan.id).rows[0].stale is True
+
+    # Re-triage after changing Asset.details (e.g. debug cert on next scan).
+    apk.details = {
+        **apk.details,
+        "android": {
+            **apk.details["android"],
+            "signing": {
+                "signed": True,
+                "schemes": ["v1", "v2"],
+                "certificates": [{"is_debug": True, "self_signed": True}],
+            },
+        },
+    }
+    db_session.flush()
+    rebuilt = build_asset_batch(
+        db_session, scan.org_id, scan.id, apk.id, model=MODEL, include_info=False
+    )
+    assert rebuilt is not None
+    assert rebuilt.batch.binary_context is not None
+    assert "debug_signed" in rebuilt.batch.binary_context.build_hints
+    assert "release_signed" not in rebuilt.batch.binary_context.build_hints
+
+
+def test_binary_context_extracts_ios_ipa_metadata(db_session: Session) -> None:
+    scan = make_scan(db_session)
+    ipa = record_asset(
+        db_session,
+        scan.org_id,
+        AssetType.BINARY,
+        "sha256:" + "2" * 64,
+        source=AssetSource.USER,
+    )
+    ipa.details = {
+        "upload": {"filename": "Shop-App.ipa", "format_hint": "zip"},
+        "binary": {"format": "ipa", "slices": []},
+        "ios": {
+            "bundle_id": "com.acme.shop",
+            "short_version": "4.2.0",
+            "min_os_version": "15.0",
+            "file_sharing_enabled": False,
+            "ats": {
+                "allows_arbitrary_loads": False,
+                "exception_domains": [{"domain": "a.example"}],
+            },
+            "encryption": {"any_encrypted": True},
+            "entitlements": {"get_task_allow": True, "aps_environment": "production"},
+            "mobileprovision": {
+                "profile_type": "app_store",
+                "provisions_all_devices": False,
+                "uuid": "secret-profile-uuid",
+                "developer_certificates": [{"subject": "CN=iPhone Dist: dev@acme.example"}],
+            },
+            "custom_url_schemes": ["acmeshop"],
+            "associated_domains": [{"host": "shop.acme.example"}],
+            "frameworks": [{"name": "Alamofire"}, {"name": "FirebaseCore"}],
+        },
+    }
+    db_session.flush()
+    _observed(
+        db_session,
+        scan,
+        ipa.id,
+        rule_id="binary.ios.get_task_allow",
+        title="get-task-allow enabled",
+        severity=Severity.HIGH,
+        location="",
+    )
+
+    planned = build_asset_batch(
+        db_session, scan.org_id, scan.id, ipa.id, model=MODEL, include_info=False
+    )
+    assert planned is not None
+    ctx = planned.batch.binary_context
+    assert ctx is not None
+    assert ctx.format == "ipa"
+    assert ctx.platform == "ios"
+    assert ctx.package_id == "com.acme.shop"
+    assert ctx.version == "4.2.0"
+    assert "mobile_app" in ctx.app_hints
+    assert "network_facing" in ctx.app_hints
+    assert "uses_firebase_or_google_client" in ctx.app_hints
+    assert "app_store_profile" in ctx.build_hints
+    assert "production_aps" in ctx.build_hints
+    assert "fairplay_encrypted" in ctx.build_hints
+    assert "secret-profile-uuid" not in repr(ctx.signing_summary)
+    assert "dev@acme.example" not in repr(ctx.signing_summary)

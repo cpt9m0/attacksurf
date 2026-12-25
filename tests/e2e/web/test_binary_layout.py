@@ -85,6 +85,11 @@ def test_binary_detail_shows_hashes_hardening_matrix_android_panel_and_versions(
 
     main_text = page.locator("main").inner_text()
     assert "Overview & file hashes" in main_text
+    assert "AI risk summary" in main_text
+    assert "What this binary is" in main_text
+    assert "Capabilities" in main_text
+    assert "Privacy-relevant SDKs" in main_text
+    assert "Changes since previous version" in main_text
     assert "SHA-256" in main_text
     assert "Hardening matrix" in main_text
     assert "lib/arm64-v8a/libpayments.so" in main_text

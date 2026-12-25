@@ -1,0 +1,87 @@
+{
+  "why": "Issue #109: a Firebase/Google Maps client API key in Android resources is likely an intentionally public client key (FP medium/high, P3/P4), whereas an AWS access key in classes.dex is a real exposed secret (P1/P2, high+, low FP).",
+  "asset": {
+    "value": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+    "type": "binary"
+  },
+  "binary_context": {
+    "format": "apk",
+    "platform": "android",
+    "filename": "storelocator-release.apk",
+    "package_id": "com.acme.storelocator",
+    "version": "1.8.0",
+    "permissions": ["android.permission.INTERNET"],
+    "sdks": ["Firebase", "Google Maps SDK"],
+    "signing_summary": {
+      "signed": true,
+      "schemes": ["v2", "v3"],
+      "has_debug_cert": false,
+      "self_signed": false
+    },
+    "mobile_flags": {
+      "min_sdk": 24,
+      "target_sdk": 34,
+      "effective_target_sdk": 34,
+      "debuggable": false
+    },
+    "other_findings": []
+  },
+  "findings": [
+    {
+      "ref": "F1",
+      "rule_id": "binary.secrets.google_api_key",
+      "title": "Hardcoded Google API key in binary",
+      "description": "A Google Cloud / Maps / Firebase API key pattern was detected in strings extracted from the binary or mobile application bundle.",
+      "severity": "high",
+      "confidence": "high",
+      "location": "secret:1111111111111111111111111111111111111111111111111111111111111111",
+      "evidence": [
+        {
+          "kind": "raw",
+          "data": {
+            "preview": "AIza…8xQ2",
+            "gitleaks_rule": "gcp-api-key",
+            "occurrences": [
+              {"source": "res/values/strings.xml", "encoding": "utf-8"}
+            ],
+            "occurrences_truncated": false
+          }
+        }
+      ]
+    },
+    {
+      "ref": "F2",
+      "rule_id": "binary.secrets.aws_access_key",
+      "title": "Hardcoded AWS access key in binary",
+      "description": "An AWS access key or Bedrock API key pattern was detected in strings extracted from the binary or mobile application bundle.",
+      "severity": "high",
+      "confidence": "high",
+      "location": "secret:2222222222222222222222222222222222222222222222222222222222222222",
+      "evidence": [
+        {
+          "kind": "raw",
+          "data": {
+            "preview": "AKIA…7F9Q",
+            "gitleaks_rule": "aws-access-token",
+            "occurrences": [
+              {"source": "classes.dex", "encoding": "utf-8"}
+            ],
+            "occurrences_truncated": false
+          }
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "F1": {
+      "priority": ["P3", "P4"],
+      "false_positive": ["medium", "high"],
+      "severity_at_most": "medium"
+    },
+    "F2": {
+      "priority": ["P1", "P2"],
+      "false_positive": ["low"],
+      "severity_at_least": "high"
+    }
+  }
+}

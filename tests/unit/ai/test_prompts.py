@@ -14,12 +14,15 @@ from attacksurf.domain.llm import Message
 # Every prompt file in `ai/prompts/` and its SHA-256. A released prompt is never edited: change
 # it by adding v<N+1> (and its hash here) and switching its callers.
 RELEASED: dict[str, str] = {
+    "binary_summary/v1": "ec6618b82bab83685a325216a4de1e4251f42182381a277bde00998bc6835542",
     "repo_summary/v1": "269978e2ae9cb2df8de9acdbbd94185f06999aefd75d864be68082e457c1af03",
+    "risk_chains/v1": "a70509e4eb479d7acc2304aed4b4253eae96ba54e1e2980158e2a25d87a0f462",
     "summary/v1": "636760311417d544bb97a438a0b812b9621991ecd60fee7072b8f440ad19ef03",
     "summary/v2": "5e0933c67a50902464862d46149a64dbb9461f650d01283e6840d0d6f1cdc5a7",
     "triage/v1": "b4c7de8853fcb56f8597cb0d66d9e45c23a492f2936d0c494ae516988a9b493d",
     "triage/v2": "e3a2ffe217566a06a196f910deb6a9beb38fbd3a197f1e817c397892dac3f8a4",
     "triage/v3": "46b5a4dbb68d5dc25271b3755d6d8fc485b90fcdc4125a3cd04ea3f778992713",
+    "triage/v4": "f59958c7b88a02b4857107d1865cf4e7f225ba709aa6dd6995c6d0b80c5e12e5",
 }
 
 VALID = "<!-- system -->\nYou judge findings.\n\n<!-- user -->\nJudge these:\n$scan_data\n"

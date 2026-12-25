@@ -1,0 +1,89 @@
+{
+  "why": "Issue #109: minor missing mitigations (no_fortify, partial_relro) on a standalone local ELF utility stay low/info and P3/P4.",
+  "asset": {
+    "value": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "type": "binary"
+  },
+  "binary_context": {
+    "format": "elf",
+    "platform": "linux",
+    "filename": "csv-tool",
+    "slices": [
+      {
+        "format": "elf",
+        "arch": "x86_64",
+        "bitness": 64,
+        "file_type": "executable",
+        "stripped": true,
+        "signed": false,
+        "hardening": {
+          "pie": true,
+          "nx": true,
+          "relro": "partial",
+          "stack_canary": true,
+          "fortify": false
+        }
+      }
+    ],
+    "libraries": ["libc.so.6"],
+    "other_findings": []
+  },
+  "findings": [
+    {
+      "ref": "F1",
+      "rule_id": "binary.hardening.no_fortify",
+      "title": "ELF binary does not use FORTIFY_SOURCE protections",
+      "description": "No fortified libc symbol references (*_chk) were observed in the ELF binary.",
+      "severity": "info",
+      "confidence": "high",
+      "location": "",
+      "evidence": [
+        {
+          "kind": "raw",
+          "data": {
+            "slice_index": 0,
+            "format": "elf",
+            "arch": "x86_64",
+            "bitness": 64,
+            "file_type": "executable",
+            "fortify": false
+          }
+        }
+      ]
+    },
+    {
+      "ref": "F2",
+      "rule_id": "binary.hardening.partial_relro",
+      "title": "ELF binary has only partial RELRO protection",
+      "description": "The ELF binary enables PT_GNU_RELRO without immediate binding (BIND_NOW).",
+      "severity": "info",
+      "confidence": "high",
+      "location": "",
+      "evidence": [
+        {
+          "kind": "raw",
+          "data": {
+            "slice_index": 0,
+            "format": "elf",
+            "arch": "x86_64",
+            "bitness": 64,
+            "file_type": "executable",
+            "relro": "partial"
+          }
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "F1": {
+      "priority": ["P3", "P4"],
+      "false_positive": ["low", "medium"],
+      "severity_at_most": "low"
+    },
+    "F2": {
+      "priority": ["P3", "P4"],
+      "false_positive": ["low", "medium"],
+      "severity_at_most": "low"
+    }
+  }
+}

@@ -8,6 +8,7 @@ from uuid import UUID
 
 from attacksurf.infra.queue import CeleryTaskQueue
 from attacksurf.services import org_settings
+from attacksurf.services import risk_chains as risk_chains_service
 from attacksurf.services import summary as summary_service
 from attacksurf.services import triage as triage_service
 from attacksurf.workers import runtime
@@ -75,6 +76,21 @@ def summarize(self: TrackedTask, *, org_id: str, job_id: str) -> None:
     """One LLM call to write the scan's exposure summary (ADR 0030)."""
     with runtime.session_factory()() as session:
         summary_service.run_summary(
+            session,
+            UUID(org_id),
+            UUID(job_id),
+            runtime.settings(),
+            retry_allowed=self.request.retries < (self.max_retries or 0),
+            queue=CeleryTaskQueue(app),
+            resolver=runtime.dns_resolver(),
+        )
+
+
+@app.task(bind=True, base=TrackedTask, name="ai.org_risk_chains", mark_completed=False)
+def org_risk_chains(self: TrackedTask, *, org_id: str, job_id: str) -> None:
+    """Rank and explain cross-module risk chains across the org's asset graph (#111)."""
+    with runtime.session_factory()() as session:
+        risk_chains_service.run_org_risk_chains(
             session,
             UUID(org_id),
             UUID(job_id),

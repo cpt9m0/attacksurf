@@ -13,6 +13,43 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   the scheduler the container was OOM-killed in a loop (`#257`).
 
 ### Added
+- Cross-module AI risk chains and org-level exposure summary (`#111`, ADR 0048): added pure
+  deterministic asset-graph grouping in `domain/risk_chains.py` (traversing `references`,
+  `serves`, and `resolves_to` with shared-IP hub guard, leaf pruning, and module-balanced caps),
+  `CrossModuleRiskChain` / `OrgExposureSummary` / `StoredOrgExposureSummary` schemas in
+  `ai/schemas.py`, versioned prompt `risk_chains/v1`, redacted contract builder and strict
+  candidate-group ID validator in `ai/risk_chains.py`, `org_exposure_summaries` table (migration
+  `0024`), coalesced & cached `ai.org_risk_chains` worker task and `services/risk_chains.py`
+  orchestration (auto-triggered after domain/repo/binary summaries), dashboard card
+  (`pages/_org_exposure_summary.html`, HTMX polling & CSRF Refresh) and
+  `GET /api/v1/exposure-summary` / `POST /api/v1/exposure-summary/refresh`, eval fixtures in
+  `tests/fixtures/ai/risk_chains_eval/`, and unit/integration tests.
+- AI risk summary per binary or mobile app scan (`#110`, ADR 0047): added `BinaryCapabilities`,
+  `BinarySummary`, and `StoredBinarySummary` (`kind: "binary"`) in `ai/schemas.py`, versioned
+  prompt `binary_summary/v1`, redacted contract builder & finding-ID validator in
+  `ai/binary_summary.py`, read-only context builder and deterministic previous-version diffing
+  (permissions, endpoints, components/SDKs, exported components, privacy SDKs, and finding deltas)
+  in `services/binary_summary.py`, `run_summary` / `summary_views` / `notifications` integration,
+  "AI risk summary" rendering on `/binaries/<id>` and `/scans/<scan_id>`, `ai_summary` on
+  `GET /api/v1/binaries/<id>`, and unit/integration/E2E tests.
+- Public landing page at `/` (`#263`): added `ui.landing` (`PUBLIC_ENDPOINTS`), `layouts/public.html`,
+  and `pages/landing.html` implementing the dark-first **Surface Map Atlas** design
+  (`data-default-theme="dark"` with full light-theme parity, strict CSP, and zero external CDNs),
+  auth- and signup-aware CTAs (`Start free`/`Log in`, `Log in`/`Self-host` when signups are closed,
+  and `Dashboard`/CSRF `Log out` when signed in), Asset Surface Graph + AI Priority Queue showcase,
+  3-column value strip, DNS/TLS, sandbox hardening, and BYO LLM budget previews, Docker Compose
+  quickstart terminal, and AGPL-3.0 §13 footer. Moved the authenticated dashboard from `/` to
+  `/dashboard` and linked auth card branding back to `/`.
+- AI triage for binary and mobile findings (`#109`, ADR 0036, ADR 0037): added prompt `triage/v4`
+  with binary context guidance (network-facing vs. local exploit mitigations, `debuggable` /
+  `get-task-allow` in release vs. debug builds, intentionally public Firebase/Google Maps client
+  keys vs. privileged secrets, and static-version CVE backport/SONAME caveats), `BinaryContext`
+  and deterministic `extract_binary_hints()` / `binary_context_digest()` in `ai/triage.py`,
+  mandatory raw-byte/secret-hash/certificate-identity stripping and `ai/redaction.py` sanitization, `asset_context_digests`
+  staleness tracking across `services/triage.py`, `services/triage_views.py`, and
+  `services/finding_views.py`, `redaction_count` usage accounting, six binary eval fixtures
+  (`tests/fixtures/ai/triage_eval/binary_*.json`), and end-to-end leak tests. Binary summaries
+  remain skipped until `#110`.
 - Binaries UI (`#108`): added `GET /binaries`, `GET /binaries/<id>`,
   `POST /binaries/<id>/versions`, `POST /binaries/<id>/rescan`, and read/rescan JSON API routes
   (`/api/v1/binaries`, `/api/v1/binaries/<id>`, `/api/v1/binaries/<id>/rescan`); added

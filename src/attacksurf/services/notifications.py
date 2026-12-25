@@ -14,7 +14,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from attacksurf.ai.schemas import StoredRepoSummary, StoredSummary
+from attacksurf.ai.schemas import StoredBinarySummary, StoredRepoSummary, StoredSummary
 from attacksurf.domain.findings import ACTIVE_STATUSES, SEVERITY_RANK, Severity
 from attacksurf.domain.jobs import JobNotFound, TaskQueue
 from attacksurf.domain.notifications import (
@@ -394,12 +394,15 @@ def _load_pending_recipients(
 def _summary_headline(scan: Scan) -> str | None:
     if scan.ai_summary is None:
         return None
-    if isinstance(scan.ai_summary, dict) and scan.ai_summary.get("kind") == "repo":
-        try:
-            return StoredRepoSummary.model_validate(scan.ai_summary).headline
-        except ValidationError:
-            return None
+    kind = scan.ai_summary.get("kind") if isinstance(scan.ai_summary, dict) else None
+    model_cls: type[StoredBinarySummary | StoredRepoSummary | StoredSummary]
+    if kind == "binary":
+        model_cls = StoredBinarySummary
+    elif kind == "repo":
+        model_cls = StoredRepoSummary
+    else:
+        model_cls = StoredSummary
     try:
-        return StoredSummary.model_validate(scan.ai_summary).headline
+        return model_cls.model_validate(scan.ai_summary).headline
     except ValidationError:
         return None

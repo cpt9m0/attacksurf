@@ -2,13 +2,21 @@
 // External file, not inline: the CSP forbids inline scripts.
 (function () {
   "use strict";
+  var root = document.documentElement;
   var saved = null;
   try {
     saved = window.localStorage.getItem("theme");
   } catch (e) {
-    // Storage blocked (private mode, policy): fall back to the OS preference.
+    // Storage blocked (private mode, policy): fall back to page default or OS preference.
   }
+  var pageDefault = root.getAttribute("data-default-theme");
   var prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-  var theme = saved === "light" || saved === "dark" ? saved : prefersDark ? "dark" : "light";
-  document.documentElement.setAttribute("data-theme", theme);
+  var fallback =
+    pageDefault === "light" || pageDefault === "dark"
+      ? pageDefault
+      : prefersDark
+        ? "dark"
+        : "light";
+  var theme = saved === "light" || saved === "dark" ? saved : fallback;
+  root.setAttribute("data-theme", theme);
 })();

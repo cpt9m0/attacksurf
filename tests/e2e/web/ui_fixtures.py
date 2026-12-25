@@ -13,7 +13,9 @@ from unittest.mock import patch
 from uuid import UUID
 
 from attacksurf.ai.schemas import (
+    BinaryCapabilities,
     FalsePositiveLikelihood,
+    StoredBinarySummary,
     StoredKeyRisk,
     StoredNotableAsset,
     StoredRepoSummary,
@@ -164,7 +166,26 @@ def patch_empty_ui() -> Iterator[None]:
             patch.object(summary_views, "list_latest_root_summaries", lambda *_a, **_kw: ())
         )
         stack.enter_context(
+            patch.object(
+                summary_views,
+                "get_org_exposure_summary",
+                lambda *_a, **_kw: summary_views.OrgExposureSummaryView(
+                    state=summary_views.SummaryState.NOT_STARTED,
+                    notice=None,
+                    summary=None,
+                    risk_chains=(),
+                    candidate_count=0,
+                    is_stale=False,
+                ),
+            )
+        )
+        stack.enter_context(
             patch.object(summary_views, "get_latest_repo_summary", lambda *_a, **_kw: (None, None))
+        )
+        stack.enter_context(
+            patch.object(
+                summary_views, "get_latest_binary_summary", lambda *_a, **_kw: (None, None)
+            )
         )
         stack.enter_context(
             patch.object(org_settings, "get_org_settings", lambda *_a, **_kw: default_settings)
@@ -2057,5 +2078,52 @@ def patch_populated_ui(  # noqa: PLR0915
         )
         stack.enter_context(
             patch.object(binary_views, "get_binary", lambda *_a, **_kw: binary_detail_view)
+        )
+        binary_summary_model = StoredBinarySummary(
+            headline="Debug-signed Android APK with cleartext traffic enabled.",
+            overview="Android APK (com.acme.payments 2.4.0) targeting arm64-v8a and armeabi-v7a.",
+            capabilities=BinaryCapabilities(
+                network="Uses OkHttp and permits cleartext HTTP traffic.",
+                crypto="Bundles OpenSSL native library.",
+                ipc="Exports one unprotected activity and custom deep links.",
+                permissions="Requests CAMERA and INTERNET permissions.",
+            ),
+            privacy_sdks="Embeds Firebase Analytics (analytics).",
+            top_risks=[
+                StoredKeyRisk(
+                    finding_id=FINDING_1_ID,
+                    why="Debug signing key allows attackers to tamper with updates.",
+                )
+            ],
+            changes="Added CAMERA permission and updated OkHttp compared to 2.3.0 (203).",
+            next_actions=["Sign release builds with a production key."],
+            prompt_version="binary_summary/v1",
+            provider=ProviderKind.ANTHROPIC,
+            model="claude-sonnet-4-5",
+            generated_at=two_hours_ago,
+        )
+        binary_summary_view = summary_views.ScanSummaryView(
+            state=summary_views.SummaryState.DONE,
+            notice=None,
+            summary=None,
+            binary_summary=binary_summary_model,
+            key_risks=(
+                summary_views.SummaryRiskView(
+                    finding_id=FINDING_1_ID,
+                    title="APK signed with debug certificate",
+                    severity=Severity.HIGH,
+                    asset_value=binary_row.value,
+                    why=binary_summary_model.top_risks[0].why,
+                ),
+            ),
+            notable_assets=(),
+            is_binary=True,
+        )
+        stack.enter_context(
+            patch.object(
+                summary_views,
+                "get_latest_binary_summary",
+                lambda *_a, **_kw: (SCAN_DONE_ID, binary_summary_view),
+            )
         )
         yield

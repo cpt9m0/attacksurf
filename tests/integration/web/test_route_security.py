@@ -55,6 +55,7 @@ class RouteSpec:
 
 ROUTE_MATRIX: tuple[RouteSpec, ...] = (
     # Public routes
+    RouteSpec("ui.landing", "GET", "public"),
     RouteSpec("auth.login", "GET", "public"),
     RouteSpec("auth.login", "POST", "public"),
     RouteSpec("auth.signup", "GET", "public"),
@@ -66,6 +67,7 @@ ROUTE_MATRIX: tuple[RouteSpec, ...] = (
     RouteSpec("auth.logout", "POST", "member"),
     # UI GETs
     RouteSpec("ui.dashboard", "GET", "member", "collection"),
+    RouteSpec("ui.org_exposure_summary", "GET", "member", "collection"),
     RouteSpec("ui.assets", "GET", "member", "collection"),
     RouteSpec("ui.asset_detail", "GET", "member", "asset"),
     RouteSpec("ui.ownership_card", "GET", "member", "asset"),
@@ -100,6 +102,7 @@ ROUTE_MATRIX: tuple[RouteSpec, ...] = (
     RouteSpec("ui.change_finding_status", "POST", "member", "finding"),
     RouteSpec("ui.bulk_change_finding_status", "POST", "member", "finding_bulk"),
     RouteSpec("ui.save_notification_settings", "POST", "member"),
+    RouteSpec("ui.refresh_org_exposure_summary", "POST", "member"),
     # UI POSTs (admin-only)
     RouteSpec("ui.archive_asset", "POST", "admin", "asset"),
     RouteSpec("ui.update_schedule", "POST", "admin", "asset"),
@@ -123,6 +126,7 @@ ROUTE_MATRIX: tuple[RouteSpec, ...] = (
     RouteSpec("api_v1.get_finding", "GET", "member", "finding"),
     RouteSpec("api_v1.list_scans", "GET", "member", "collection"),
     RouteSpec("api_v1.get_scan", "GET", "member", "scan"),
+    RouteSpec("api_v1.get_exposure_summary", "GET", "member", "collection"),
     RouteSpec("api_v1.list_github_installations", "GET", "member", "collection"),
     RouteSpec("api_v1.list_github_installation_repositories", "GET", "admin", "installation"),
     # API v1 POSTs
@@ -132,6 +136,7 @@ ROUTE_MATRIX: tuple[RouteSpec, ...] = (
     RouteSpec("api_v1.rescan_binary", "POST", "member", "binary"),
     RouteSpec("api_v1.change_finding_status", "POST", "member", "finding"),
     RouteSpec("api_v1.bulk_change_finding_status", "POST", "member", "finding_bulk"),
+    RouteSpec("api_v1.refresh_exposure_summary", "POST", "member"),
     RouteSpec("api_v1.archive_asset", "POST", "admin", "asset"),
     RouteSpec("api_v1.import_github_installation_repositories", "POST", "admin", "installation"),
     RouteSpec("api_v1.disconnect_github_installation", "POST", "admin", "installation"),
@@ -259,7 +264,10 @@ def _url_for_spec(spec: RouteSpec, ids: SeededOrg) -> str:
         "health.healthz": "/healthz",
         "static": "/static/css/app.css",
         "webhooks.github": "/webhooks/github",
-        "ui.dashboard": "/",
+        "ui.landing": "/",
+        "ui.dashboard": "/dashboard",
+        "ui.org_exposure_summary": "/dashboard/exposure-summary",
+        "ui.refresh_org_exposure_summary": "/dashboard/exposure-summary",
         "ui.assets": "/assets",
         "ui.add_domain": "/assets",
         "ui.add_url": "/assets/url",
@@ -323,6 +331,8 @@ def _url_for_spec(spec: RouteSpec, ids: SeededOrg) -> str:
         "api_v1.list_scans": "/api/v1/scans",
         "api_v1.create_scan": "/api/v1/scans",
         "api_v1.get_scan": f"/api/v1/scans/{ids.scan_id}",
+        "api_v1.get_exposure_summary": "/api/v1/exposure-summary",
+        "api_v1.refresh_exposure_summary": "/api/v1/exposure-summary/refresh",
         "api_v1.list_github_installations": "/api/v1/github/installations",
         "api_v1.list_github_installation_repositories": (
             f"/api/v1/github/installations/{ids.installation_id}/repositories"

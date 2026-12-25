@@ -1,0 +1,387 @@
+{% extends "layouts/public.html" %}
+{% from "components/ai_panel.html" import priority_pill %}
+{% from "components/badges.html" import check_pill, severity_badge %}
+{% from "components/icon.html" import icon %}
+{% block title %}attacksurf · Open-source, AI-powered attack surface management{% endblock %}
+{% block content %}
+<section class="landing-hero">
+  <div class="landing-container">
+    <div class="landing-hero-copy">
+      <p class="landing-eyebrow">
+        <span class="mono">attacksurf.dev</span>
+        <span>Open-source · AGPL-3.0 · Self-hosted or cloud</span>
+      </p>
+      <h1 class="landing-h1">Map what the internet can see. Fix what matters first.</h1>
+      <p class="landing-lead">
+        Continuous external DNS, web, source code, and mobile binary scanning paired with
+        transparent AI triage — built for small teams, startups, and defenders who want clear
+        answers without enterprise noise.
+      </p>
+      <div class="landing-cta-row">
+        {%- if current_user.is_authenticated %}
+        <a class="btn btn-primary" href="{{ url_for('ui.dashboard') }}">Open dashboard {{ icon("arrow-right") }}</a>
+        <a class="btn btn-secondary" href="#self-host">Self-host</a>
+        {%- elif signup_open %}
+        <a class="btn btn-primary" href="{{ url_for('auth.signup') }}">Start free {{ icon("arrow-right") }}</a>
+        <a class="btn btn-secondary" href="{{ url_for('auth.login') }}">Log in</a>
+        {%- else %}
+        <a class="btn btn-primary" href="{{ url_for('auth.login') }}">Log in {{ icon("arrow-right") }}</a>
+        <a class="btn btn-secondary" href="#self-host">Self-host</a>
+        {%- endif %}
+      </div>
+    </div>
+
+    <div class="atlas-showcase" role="region" aria-label="Surface Map Atlas preview">
+      <section class="atlas-panel" aria-labelledby="atlas-graph-title">
+        <div class="atlas-panel-head">
+          <h2 id="atlas-graph-title" class="atlas-panel-title">{{ icon("radar") }} Asset Surface Graph</h2>
+          <span class="atlas-panel-meta mono">5 assets · 1 root</span>
+        </div>
+
+        <div class="atlas-root-node">
+          <div class="atlas-node-identity">
+            {{ icon("globe") }}
+            <div>
+              <span class="atlas-node-value">acme-payments.example</span>
+              <span class="atlas-node-kind">Root domain · Verified TXT</span>
+            </div>
+          </div>
+          <span class="pill pill-good">{{ icon("shield-check") }}Verified</span>
+        </div>
+
+        <ul class="atlas-branches" aria-label="Linked assets">
+          <li class="atlas-branch">
+            <div class="atlas-node-identity">
+              {{ icon("globe") }}
+              <div>
+                <span class="atlas-node-value">staging-pay.acme-payments.example</span>
+                <span class="atlas-node-kind">Subdomain · CT discovery</span>
+              </div>
+            </div>
+            {{ severity_badge("critical") }}
+          </li>
+          <li class="atlas-branch">
+            <div class="atlas-node-identity">
+              {{ icon("lock") }}
+              <div>
+                <span class="atlas-node-value">https://checkout.acme-payments.example</span>
+                <span class="atlas-node-kind">Web URL · TLS &amp; headers</span>
+              </div>
+            </div>
+            {{ severity_badge("medium") }}
+          </li>
+          <li class="atlas-branch">
+            <div class="atlas-node-identity">
+              {{ icon("folder-git-2") }}
+              <div>
+                <span class="atlas-node-value">acme/payments-api</span>
+                <span class="atlas-node-kind">Repository · gVisor sandbox</span>
+              </div>
+            </div>
+            {{ severity_badge("high") }}
+          </li>
+          <li class="atlas-branch">
+            <div class="atlas-node-identity">
+              {{ icon("smartphone") }}
+              <div>
+                <span class="atlas-node-value">AcmePay-4.2.ipa</span>
+                <span class="atlas-node-kind">iOS IPA · Zero-execution</span>
+              </div>
+            </div>
+            {{ severity_badge("high") }}
+          </li>
+        </ul>
+      </section>
+
+      <section class="atlas-panel" aria-labelledby="atlas-queue-title">
+        <div class="atlas-panel-head">
+          <h2 id="atlas-queue-title" class="atlas-panel-title">{{ icon("cpu") }} AI Priority Queue</h2>
+          <span class="atlas-panel-meta">Example output</span>
+        </div>
+
+        <p class="atlas-ai-notice" role="note">
+          {{ icon("info") }}
+          <span>AI-generated — a person always decides</span>
+        </p>
+
+        <div class="atlas-queue-list">
+          <article class="atlas-triage-card">
+            <div class="atlas-triage-badges">
+              {{ priority_pill("P1") }}
+              {{ severity_badge("critical") }}
+            </div>
+            <h3 class="atlas-triage-title">Dangling CNAME on staging-pay subdomain</h3>
+            <p class="atlas-triage-rationale">
+              Points to an unclaimed cloud alias under a verified domain; anyone could register
+              it and serve content on your subdomain.
+            </p>
+            <p class="atlas-triage-fix">
+              <strong>Advisory fix:</strong> Remove the stale DNS record or reclaim the target
+              service before closing.
+            </p>
+          </article>
+
+          <article class="atlas-triage-card">
+            <div class="atlas-triage-badges">
+              {{ priority_pill("P2") }}
+              {{ severity_badge("high") }}
+            </div>
+            <h3 class="atlas-triage-title">App Transport Security disabled in IPA</h3>
+            <p class="atlas-triage-rationale">
+              <code class="mono">NSAllowsArbitraryLoads</code> is enabled globally in
+              <code class="mono">Info.plist</code>, weakening transport checks for bundled
+              API calls.
+            </p>
+            <p class="atlas-triage-fix">
+              <strong>Advisory fix:</strong> Remove the global override and scope exceptions to
+              specific legacy hosts if still needed.
+            </p>
+          </article>
+        </div>
+      </section>
+    </div>
+  </div>
+</section>
+
+<section class="landing-section" aria-label="Core principles">
+  <div class="landing-container">
+    <div class="value-strip">
+      <article class="card value-card">
+        <span class="value-card-icon">{{ icon("globe") }}</span>
+        <h2>No enterprise gatekeeping</h2>
+        <p>
+          Run it on a single VPS with Docker Compose or use the hosted instance. Full scanners,
+          history diffs, and exports without per-seat paywalls.
+        </p>
+      </article>
+      <article class="card value-card">
+        <span class="value-card-icon">{{ icon("radar") }}</span>
+        <h2>Zero alert fatigue</h2>
+        <p>
+          Diff-based scans separate new, fixed, and regressed issues. AI ranks what deserves
+          action first and deduplicates unchanged findings so you never read the same noise twice.
+        </p>
+      </article>
+      <article class="card value-card">
+        <span class="value-card-icon">{{ icon("shield-check") }}</span>
+        <h2>Defensive &amp; auditable</h2>
+        <p>
+          Active checks require verified domain ownership. Outbound scanner traffic stays behind
+          ScopeGuard, uploads never execute, and every AI judgment shows its model and prompt.
+        </p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="landing-section" id="capabilities">
+  <div class="landing-container">
+    <div class="deep-dives">
+      <div class="deep-dive">
+        <div class="deep-dive-copy">
+          <p class="landing-section-kicker">Continuous Monitoring</p>
+          <h2 class="landing-h2">Track DNS drift, TLS hygiene, and web exposure automatically</h2>
+          <p class="landing-copy">
+            Discover subdomains from Certificate Transparency logs, follow CNAME-to-IP chains,
+            spot dangling takeover records, and audit email authentication (SPF, DMARC, DKIM,
+            MTA-STS) plus verified website TLS and security headers on daily or weekly schedules.
+          </p>
+          <ul class="landing-checklist">
+            <li>{{ icon("shield-check") }}<span>Ownership-gated active web probes and AXFR checks</span></li>
+            <li>{{ icon("shield-check") }}<span>New, fixed, and regressed finding diffs on every scan</span></li>
+            <li>{{ icon("shield-check") }}<span>Plain-text and HTML email digests when risk changes</span></li>
+          </ul>
+        </div>
+
+        <div class="preview-card" role="region" aria-label="Security headers and TLS preview">
+          <div class="preview-card-head">
+            <h3 class="preview-card-title mono">https://checkout.acme-payments.example</h3>
+            <span class="pill pill-good">{{ icon("shield-check") }}200 OK</span>
+          </div>
+          <dl class="tls-meta">
+            <div><dt>Protocol</dt><dd>TLSv1.3</dd></div>
+            <div><dt>Issuer</dt><dd>Let's Encrypt</dd></div>
+            <div><dt>Certificate trust</dt><dd>{{ check_pill(true) }}</dd></div>
+            <div><dt>DMARC policy</dt><dd>p=reject</dd></div>
+          </dl>
+          <div class="header-grid">
+            <div class="header-tile">
+              <span class="header-tile-label">Strict-Transport-Security</span>
+              {{ check_pill(true) }}
+            </div>
+            <div class="header-tile">
+              <span class="header-tile-label">X-Content-Type-Options</span>
+              {{ check_pill(true) }}
+            </div>
+            <div class="header-tile">
+              <span class="header-tile-label">X-Frame-Options</span>
+              {{ check_pill(true) }}
+            </div>
+            <div class="header-tile">
+              <span class="header-tile-label">Content-Security-Policy</span>
+              {{ check_pill(false) }}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="deep-dive deep-dive-reverse" id="sandboxes">
+        <div class="deep-dive-copy">
+          <p class="landing-section-kicker">Isolated Analysis</p>
+          <h2 class="landing-h2">Zero-execution sandboxes for codebases and mobile binaries</h2>
+          <p class="landing-copy">
+            Upload source archives, connect GitHub repositories, or drop in ELF, PE, Mach-O,
+            Android APK, and iOS IPA builds. Artifacts are stored encrypted, never executed on the
+            app host, and inspected inside networkless gVisor (<code class="mono">runsc</code>)
+            containers for secrets, vulnerable SDKs, and binary hardening gaps.
+          </p>
+          <ul class="landing-checklist">
+            <li>{{ icon("lock") }}<span>No outbound network inside analyzer containers</span></li>
+            <li>{{ icon("lock") }}<span>Redacted secret evidence with <code class="mono">.gitleaksignore</code> awareness</span></li>
+            <li>{{ icon("lock") }}<span>Native, APK, and IPA hardening checks with linked domain refs</span></li>
+          </ul>
+        </div>
+
+        <div class="preview-card" role="region" aria-label="Binary hardening matrix preview">
+          <div class="preview-card-head">
+            <h3 class="preview-card-title mono">AcmePay-4.2.ipa · arm64</h3>
+            <span class="pill pill-active">Sandbox: runsc</span>
+          </div>
+          <div class="table-wrap">
+            <table class="hardening-table">
+              <thead>
+                <tr>
+                  <th scope="col">Control</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Detail</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>PIE / ASLR</td>
+                  <td>{{ check_pill(true) }}</td>
+                  <td class="mono">MH_PIE</td>
+                </tr>
+                <tr>
+                  <td>Stack Canary</td>
+                  <td>{{ check_pill(true) }}</td>
+                  <td class="mono">___stack_chk_fail</td>
+                </tr>
+                <tr>
+                  <td>ARC Enabled</td>
+                  <td>{{ check_pill(true) }}</td>
+                  <td class="mono">objc_release</td>
+                </tr>
+                <tr>
+                  <td>App Transport Security</td>
+                  <td>{{ check_pill(false) }}</td>
+                  <td class="mono">NSAllowsArbitraryLoads</td>
+                </tr>
+                <tr>
+                  <td>Debug Entitlement</td>
+                  <td>{{ check_pill(false) }}</td>
+                  <td class="mono">get-task-allow: true</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="deep-dive" id="ai-triage">
+        <div class="deep-dive-copy">
+          <p class="landing-section-kicker">BYO LLM Triage</p>
+          <h2 class="landing-h2">Scanners detect. Your model explains, capped to your budget.</h2>
+          <p class="landing-copy">
+            Bring Anthropic Claude or any OpenAI-compatible endpoint — including self-hosted Ollama
+            or vLLM. Scan-derived text is isolated inside escaped <code class="mono">&lt;scan_data&gt;</code>
+            blocks, every output is schema-validated and labeled AI-generated, and unchanged
+            findings hit the dedupe cache so token spend stays predictable.
+          </p>
+          <ul class="landing-checklist">
+            <li>{{ icon("cpu") }}<span>Per-org encrypted API keys and monthly token budgets</span></li>
+            <li>{{ icon("cpu") }}<span>Dedupe cache avoids re-triaging unchanged findings</span></li>
+            <li>{{ icon("cpu") }}<span>AI never invents, edits, or auto-closes findings</span></li>
+          </ul>
+        </div>
+
+        <div class="preview-card" role="region" aria-label="Monthly token budget and dedupe cache preview">
+          <div class="preview-card-head">
+            <h3 class="preview-card-title">Monthly LLM usage &amp; cache</h3>
+            <span class="pill pill-good">Within budget</span>
+          </div>
+          <div class="budget-summary">
+            <div class="budget-label-row">
+              <span>Instance / org token cap</span>
+              <span class="mono">142,800 / 500,000</span>
+            </div>
+            <progress class="budget-meter" max="500000" value="142800" aria-label="Monthly token budget used">29%</progress>
+          </div>
+          <div class="budget-stats">
+            <div class="budget-stat">
+              <span class="budget-stat-value">68%</span>
+              <span class="budget-stat-label">Findings served from dedupe cache</span>
+            </div>
+            <div class="budget-stat">
+              <span class="budget-stat-value">v3</span>
+              <span class="budget-stat-label">Pinned, auditable prompt version</span>
+            </div>
+          </div>
+          <p class="atlas-ai-notice" role="note">
+            {{ icon("info") }}
+            <span>AI-generated — a person always decides</span>
+          </p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="landing-section" id="self-host">
+  <div class="landing-container">
+    <div class="self-host-grid">
+      <div class="terminal-card" x-data="copyField">
+        <div class="terminal-head">
+          <span class="terminal-title">{{ icon("terminal") }} docker-compose quickstart</span>
+          <button type="button" class="btn btn-secondary terminal-copy" @click="copy"
+                  aria-pressed="false" :aria-pressed="pressed">
+            {{ icon("copy") }}<span x-text="evidenceLabel">Copy</span>
+          </button>
+        </div>
+        <pre class="terminal-body" x-ref="value"><span class="terminal-comment"># Single-VPS or local evaluation</span>
+<span class="terminal-prompt" aria-hidden="true"></span>git clone https://github.com/cpt9m0/attacksurf.git
+<span class="terminal-prompt" aria-hidden="true"></span>cd attacksurf
+<span class="terminal-prompt" aria-hidden="true"></span>cp .env.example .env
+<span class="terminal-prompt" aria-hidden="true"></span>make up  <span class="terminal-comment"># build, migrate, start web + workers + Postgres + Redis</span></pre>
+        <div class="terminal-foot">
+          Production deployment behind Caddy &amp; Cloudflare Tunnel:
+          <a href="https://github.com/cpt9m0/attacksurf/blob/main/docs/self-hosting.md" rel="noreferrer noopener">self-hosting guide</a>.
+        </div>
+      </div>
+
+      <article class="card oss-card">
+        <div>
+          <p class="landing-section-kicker">Open Source · AGPL-3.0</p>
+          <h2 class="landing-h2">Your infrastructure, your findings, your model keys.</h2>
+          <p class="landing-copy">
+            AttackSurf is licensed under GNU AGPL v3.0 — free to inspect, modify, and self-host.
+            Every scanner rule, prompt template, and container boundary lives in the public
+            repository.
+          </p>
+        </div>
+        <div class="landing-cta-row">
+          {%- if current_user.is_authenticated %}
+          <a class="btn btn-primary" href="{{ url_for('ui.dashboard') }}">Open dashboard {{ icon("arrow-right") }}</a>
+          {%- elif signup_open %}
+          <a class="btn btn-primary" href="{{ url_for('auth.signup') }}">Start free {{ icon("arrow-right") }}</a>
+          <a class="btn btn-secondary" href="{{ url_for('auth.login') }}">Log in</a>
+          {%- else %}
+          <a class="btn btn-primary" href="{{ url_for('auth.login') }}">Log in {{ icon("arrow-right") }}</a>
+          <a class="btn btn-secondary" href="https://github.com/cpt9m0/attacksurf" rel="noreferrer noopener">View on GitHub</a>
+          {%- endif %}
+        </div>
+      </article>
+    </div>
+  </div>
+</section>
+{% endblock %}

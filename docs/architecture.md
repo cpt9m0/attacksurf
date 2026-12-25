@@ -235,6 +235,7 @@ flowchart LR
 | `Artifact` | an uploaded or fetched repo/binary of an asset, stored encrypted (#85, ADR 0028): `kind` (`repo`/`binary`), plaintext `sha256` + `size_bytes`, `storage_key` (`{org_id}/{artifact_id}`), `key_envelope` (the per-artifact AES key wrapped by `APP_ENCRYPTION_KEY`; NULL exactly when `deleted_at` is set, enforced by a CHECK), `delete_after`. `services.artifacts`: `store_artifact` (streams through the `domain.artifacts.ArtifactStore` port, per-artifact limit and per-org quota, audited), `open_artifact`, `stage_artifact`, `delete_artifact` (file removed, key erased, row kept), `purge_expired` (beat, every 10 min; a failed deletion keeps the key and is retried behind everything still waiting). `infra.storage.LocalArtifactStore` writes ciphertext to `ARTIFACT_STORE_ROOT/{org}/{artifact}` (0700/0600, temp file + `os.replace`; staging and deletion of one artifact are serialised by a `flock` on `{artifact}.lock` there) and stages plaintext for one sandbox run at `SANDBOX_ARTIFACT_ROOT/{artifact}/artifact`; the two roots may not overlap. Deleting the asset or org cascades the row, which erases the key. Nothing stages yet: the caller is #84's decision |
 | `LLMUsage` | one row per finished LLM call, successful or not: provider, model, `purpose`, `key_source` (`org`/`instance`), input/output tokens, `usage_reported`, `estimated_cost_usd` (snapshotted from `ai/pricing.py` list prices; NULL for an unpriced model or unreported usage), latency (NULL on failure), `success` + `error_type` (class name only). Append-only; indexed by `(org_id, created_at)` for #24's monthly instance-key cap. Written by `services.llm_usage.record_llm_usage` |
 | `OrgSettings` | one row per org (`UniqueConstraint("org_id")`): `ai_enabled`, `provider`, `model`, `base_url`, AES-256-GCM encrypted API key (`SecretCipher`, AAD `org_id`) + `api_key_last4`, optional `monthly_token_budget`. Written by `services.org_settings` |
+| `OrgExposureSummary` | one row per org (`UniqueConstraint("org_id")`, migration `0024`): `graph_digest` and validated JSONB `StoredOrgExposureSummary` holding org-level summary prose and cross-module risk chains linked to real finding/asset UUIDs (#111, ADR 0048). Written by `services.risk_chains` |
 | `ScanSchedule` | one recurring-scan preference per root (`UniqueConstraint("org_id", "root_asset_id")`, same-org FK): `profile` (only `dns_scheduled`), `frequency` (`daily`/`weekly`), `enabled` + `next_run_at` (a CHECK keeps them consistent), indexed for the minute tick. `services.scan_schedules.seed_schedule` inserts the registration default (`SCAN_DEFAULT_FREQUENCY`, weekly unless configured otherwise) without overwriting a restored root's saved preference; `save_schedule`/`get_schedule` are the tenant-scoped read/write use cases. Not a history table: scans keep the trigger (`schedule`) and outcome |
 | `NotificationPreference`, `NotificationDelivery` | per-user email digest settings in an org (`email_enabled`, `min_severity`; defaults `true`/`high` when absent) and at-most-once delivery records per `(org_id, scan_id, user_id)` (#28, ADR 0032) |
 | `GitHubInstallation` | tenant-scoped GitHub App installation (`org_id`, globally unique positive `installation_id`, `account`, `account_type`, `status`: `active`/`suspended`/`uninstalled`, `uninstalled_at` CHECK-matched to `uninstalled`). Never stores access tokens: tokens are minted on demand per job via `services.github_app.mint_repo_fetch_token` (#90) |
@@ -533,26 +534,33 @@ flowchart LR
   its snippet), stored SAST `snippet` entries are stripped unless `OrgSettings.ai_code_snippets`
   is on (default off, admin-only, audited via `ai.code_snippets_enabled`/`disabled`) and capped
   (≤10 lines / 2,000 chars each, ≤5 per finding, ≤40,000 chars per call), and `secret_hash` /
-  `commit_sha` / `sha256` keys are dropped. Binary findings (#109) remain excluded and never
-  carry bytes or disassembly. Each code batch records `redaction_count` (and `code_snippet_count`,
+  `commit_sha` / `sha256` keys are dropped. Binary findings (#109, `triage/v4`) carry normalized
+  scanner metadata, `BinaryContext`, and bounded banner strings only — never raw bytes, base64,
+  disassembly, decompiled output, full `strings` dumps, keyed `secret_hash` values, or
+  certificate `subject`/`issuer` identities; `secret:<hex>`
+  locations are masked to `secret:<redacted>`, NUL-byte strings and raw `bytes` values are omitted,
+  and all remaining text passes through `ai/redaction.py`. Binary summaries remain excluded until
+  #110. Each code batch records `redaction_count` (and `code_snippet_count`,
   `code_snippet_chars` plus an `ai.code_snippets_sent` audit row with finding IDs and a SHA-256 of
   the `<scan_data>` block when snippets are sent) on `llm_usage`, on failure as well as success.
 - AI output is advisory: adjusted severity is shown next to the scanner's severity and never
   auto-closes findings.
-- Triage (#25, #81, #99, ADR 0029, ADR 0041): its reply models live in `ai/schemas.py`
-  (`TriageReply` of `FindingTriage` for `triage/v2`, and `CodeTriageReply` of `CodeFindingTriage`
-  adding `likely_test_or_example`, `reachability`, `dev_dependency_only`, and advisory
-  `fix_suggestion` for `triage/v3`; both stored in `Finding.ai_triage` as `StoredTriage`) and its
-  calls in `ai/triage.py`: `TriageBatch` (one asset's findings under batch-local refs `F1` to
-  `F99`, never database IDs, optional `WebContext` for `url` assets, and `code_snippets` opt-in
-  for `repo` assets), `prepare_triage` / `send_prepared` / `triage_batch` (choosing `triage/v2` or
-  `triage/v3` via `prompt_version_for`), `match_results`, and `triage_cache_key`.
-  Reply models' docstrings and field descriptions are sent to the model with the schema, so they
-  are written for it. `services/triage.py` picks what a scan sends: `assets_to_triage` and
-  `build_asset_batch` (active non-binary findings this scan observed, from `finding_observations`;
-  `info` only with `LLM_TRIAGE_INCLUDE_INFO`; current cache keys skipped; at most 20 per asset per
-  scan, most severe first, 5 latest evidence items each). `store_triage` writes judgments to
-  `Finding.ai_triage` and nothing else.
+- Triage (#25, #81, #99, #109, ADR 0029, ADR 0041): its reply models live in `ai/schemas.py`
+  (`TriageReply` of `FindingTriage` for `triage/v2` and `triage/v4`, and `CodeTriageReply` of
+  `CodeFindingTriage` adding `likely_test_or_example`, `reachability`, `dev_dependency_only`, and
+  advisory `fix_suggestion` for `triage/v3`; all stored in `Finding.ai_triage` as `StoredTriage`)
+  and its calls in `ai/triage.py`: `TriageBatch` (one asset's findings under batch-local refs `F1`
+  to `F99`, never database IDs, optional `WebContext` for `url` assets, optional `BinaryContext`
+  for `binary` assets, and `code_snippets` opt-in for `repo` assets), `prepare_triage` /
+  `send_prepared` / `triage_batch` (choosing `triage/v2`, `triage/v3`, or `triage/v4` via
+  `prompt_version_for`), `match_results`, `triage_cache_key`, `web_context_digest`, and
+  `binary_context_digest`. Reply models' docstrings and field descriptions are sent to the model
+  with the schema, so they are written for it. `services/triage.py` picks what a scan sends:
+  `assets_to_triage` and `build_asset_batch` (active findings this scan observed, from
+  `finding_observations`; `info` only with `LLM_TRIAGE_INCLUDE_INFO`; current cache keys skipped;
+  at most 20 per asset per scan, most severe first, 5 latest evidence items each;
+  `asset_context_digests` computes URL and binary context digests in one query for both selection
+  and staleness views). `store_triage` writes judgments to `Finding.ai_triage` and nothing else.
 - A triage run (`workers/tasks/ai.py`, use cases in `services/triage.py`): `ai.triage`
   (`run_triage`) gates on settings and budget, then publishes one `ai.triage_batch` job per
   asset with work (`Job.asset_id`) plus an `ai.triage_done` tail and an `ai.triage_failed` error
@@ -598,6 +606,19 @@ flowchart LR
 - Prompts are versioned files `ai/prompts/<purpose>/v<N>.md` (system part, then user part with
   `$placeholders`), loaded by `ai.prompts.load_prompt`; a test pins each file's SHA-256. Scan data
   enters a prompt only through `ai/untrusted.scan_data_block`.
+- **Cross-module risk chains & org-level exposure summary (#111, ADR 0048):**
+  `domain/risk_chains.py` deterministically groups active, non-suppressed findings across active
+  assets connected by `{references, serves, resolves_to}` (CDN/proxy IP supernode guard at >20
+  `resolves_to` edges with 0 findings, leaf pruning keeping bridge nodes, module-balanced finding
+  selection, global caps of 10 candidates / 60 assets / 40 findings). `ai/risk_chains.py` builds
+  redacted, UUID-free `risk_chains/v1` prompts (`OrgExposureSummary`), computes `graph_digest`, and
+  validates returned chains strictly within their candidate group (dropping unknown, duplicate,
+  and cross-component refs). `services/risk_chains.py` (`ai.org_risk_chains`, `TrackedTask`)
+  coalesces per-org jobs, clears stale summaries and skips with zero tokens when no candidates
+  exist or when `(graph_digest, prompt_version, model)` matches, triggers best-effort after scan
+  summaries complete, and upserts `org_exposure_summaries` without mutating findings or scans.
+  `summary_views.get_org_exposure_summary` filters out fixed/suppressed findings at read time for
+  `/dashboard` (`pages/_org_exposure_summary.html`) and `/api/v1/exposure-summary`.
 
 ## Queues
 
@@ -710,7 +731,7 @@ Server-rendered Jinja templates + HTMX for partial updates (polling for job prog
   `binary.hardening.*`, and `binary.components.known_vulnerable` (#104, via `ctx.runtime.vuln_intel`)
   findings atomically, unstages in `finally`, and deletes the artifact when
   `ARTIFACT_RETENTION_HOURS=0` (#102, ADR 0036).
-  Binary findings and scans are excluded from AI triage/summaries until #98/#109/#110.
+  Binary scans remain excluded from AI exposure summaries until #110.
 - Scans UI (#21): `GET /scans` lists scans with `root`/`status` filters and a start form over
   the org's active roots; `POST /scans` queues `dns_passive` for any org member (PRG with
   flashes; a duplicate start redirects to the running scan); `GET /scans/<id>` shows the scan

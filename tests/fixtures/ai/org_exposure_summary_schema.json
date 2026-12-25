@@ -1,0 +1,141 @@
+{
+  "$defs": {
+    "CrossModuleRiskChain": {
+      "additionalProperties": false,
+      "description": "Two to five existing findings across connected assets that compound into higher risk.",
+      "properties": {
+        "title": {
+          "description": "Short title naming the compounding risk chain.",
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity",
+          "description": "Overall severity for the combined risk chain."
+        },
+        "priority": {
+          "$ref": "#/$defs/TriagePriority",
+          "description": "How soon to act: P1 now, P2 within days, P3 plan it, P4 when convenient."
+        },
+        "finding_refs": {
+          "description": "Two to five existing finding refs from the same candidate_chains entry (for example F1, F2).",
+          "items": {
+            "description": "The finding's reference exactly as given in the input, for example F1.",
+            "pattern": "^F[1-9][0-9]?$",
+            "type": "string"
+          },
+          "maxItems": 5,
+          "minItems": 2,
+          "title": "Finding Refs",
+          "type": "array"
+        },
+        "asset_refs": {
+          "description": "Two to eight existing asset refs from the same candidate_chains entry, ordered along the connected path when possible.",
+          "items": {
+            "description": "The asset's reference exactly as given in the input, for example A1.",
+            "pattern": "^A[1-9][0-9]{0,2}$",
+            "type": "string"
+          },
+          "maxItems": 8,
+          "minItems": 2,
+          "title": "Asset Refs",
+          "type": "array"
+        },
+        "why": {
+          "description": "One or two sentences explaining how these findings compound into greater risk together.",
+          "maxLength": 400,
+          "minLength": 1,
+          "title": "Why",
+          "type": "string"
+        },
+        "remediation": {
+          "description": "One concrete action that breaks this risk chain fastest.",
+          "maxLength": 300,
+          "minLength": 1,
+          "title": "Remediation",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "severity",
+        "priority",
+        "finding_refs",
+        "asset_refs",
+        "why",
+        "remediation"
+      ],
+      "title": "CrossModuleRiskChain",
+      "type": "object"
+    },
+    "Severity": {
+      "enum": [
+        "info",
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ],
+      "title": "Severity",
+      "type": "string"
+    },
+    "TriagePriority": {
+      "enum": [
+        "P1",
+        "P2",
+        "P3",
+        "P4"
+      ],
+      "title": "TriagePriority",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Organization-level exposure summary and ranked cross-module risk chains.",
+  "properties": {
+    "headline": {
+      "description": "One short sentence capturing the organization's most important cross-module exposure.",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Headline",
+      "type": "string"
+    },
+    "summary": {
+      "description": "Concise paragraph explaining how connected findings relate across modules and where the highest combined risk concentrates.",
+      "maxLength": 600,
+      "minLength": 1,
+      "title": "Summary",
+      "type": "string"
+    },
+    "risk_chains": {
+      "description": "Up to five compounding risk chains ranked highest impact first, or an empty list when connected findings do not meaningfully compound.",
+      "items": {
+        "$ref": "#/$defs/CrossModuleRiskChain"
+      },
+      "maxItems": 5,
+      "title": "Risk Chains",
+      "type": "array"
+    },
+    "next_actions": {
+      "description": "Concrete next steps for the security team, most urgent first.",
+      "items": {
+        "maxLength": 200,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 5,
+      "title": "Next Actions",
+      "type": "array"
+    }
+  },
+  "required": [
+    "headline",
+    "summary",
+    "risk_chains",
+    "next_actions"
+  ],
+  "title": "OrgExposureSummary",
+  "type": "object"
+}
