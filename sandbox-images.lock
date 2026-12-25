@@ -1,9 +1,9 @@
 {
-  "binary-android": "ghcr.io/cpt9m0/attacksurf-sandbox-binary-android@sha256:4a7a5698d8df813791f7bb8677ffd0d961fedcce61515e56ed873bb9964283fd",
-  "binary-native": "ghcr.io/cpt9m0/attacksurf-sandbox-binary-native@sha256:38a4b3819d089598d743e0efdb6264200591d059f38e025f3347990af3396d15",
-  "gitleaks": "ghcr.io/cpt9m0/attacksurf-sandbox-gitleaks@sha256:0944cc81cfdc9f82c47e8c0a6a86bdd1247bea8ffd4f500221b9b017bfbea780",
-  "opengrep": "ghcr.io/cpt9m0/attacksurf-sandbox-opengrep@sha256:b8c11a4dd60c0d95ffb75456b124c523a24cc9af466ee4fc5b944bbf53587515",
-  "osv-scanner": "ghcr.io/cpt9m0/attacksurf-sandbox-osv-scanner@sha256:c112631c9424aba808a140b3f7e4dd6fe0325a607a0521ff6ace49ded63ce7aa",
-  "repo-verify": "ghcr.io/cpt9m0/attacksurf-sandbox-repo-verify@sha256:3c8f2821d6596b809cb4d7949ee5f08702acd178cddee08fd0e09eae2e3a8452",
-  "trivy": "ghcr.io/cpt9m0/attacksurf-sandbox-trivy@sha256:3fc03799e7cd203be1a20b4724cf1e8c1e8fc5c5fc797bb1ed356fc3666dfd1d"
+  "binary-android": "ghcr.io/cpt9m0/attacksurf-sandbox-binary-android@sha256:84ce05c1446a243fee4fc73962f7fc720a343569a90d735ca454636adaa9aa10",
+  "binary-native": "ghcr.io/cpt9m0/attacksurf-sandbox-binary-native@sha256:634870bd26c3d030eb76f9b68ddfba9f1bfdb3bec312dcf45065cf6e75c17ede",
+  "gitleaks": "ghcr.io/cpt9m0/attacksurf-sandbox-gitleaks@sha256:275aa8b5ff06edb4cc6e0a3fab727d83ad900641bd9230537c421dbc596ac7f3",
+  "opengrep": "ghcr.io/cpt9m0/attacksurf-sandbox-opengrep@sha256:a88ef7c8a7a1d8a2e553999d703755b77e23319819b498a697fc99969f85e9bb",
+  "osv-scanner": "ghcr.io/cpt9m0/attacksurf-sandbox-osv-scanner@sha256:6f3ab8511e27a52df454afd9412408686b1343cbbd9dc2ccd950e0ba5537d032",
+  "repo-verify": "ghcr.io/cpt9m0/attacksurf-sandbox-repo-verify@sha256:4d79c289d26494d676caee27c88df0da363563e51749844f83c600c4e3f8789b",
+  "trivy": "ghcr.io/cpt9m0/attacksurf-sandbox-trivy@sha256:036f1fdcdfe6d81bb034ce3aa73ef5cc5caef6f71562cac280e6a4a8c6741b80"
 }

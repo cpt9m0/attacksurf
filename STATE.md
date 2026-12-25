@@ -2,31 +2,24 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-25 · **Branch:** `111-ai-risk-chains` · **Issue:** #111 (AI risk chains across DNS, website, code and binary findings)
+**Updated:** 2026-12-25 · **Branch:** `main` · **Issue:** Dependabot PRs #266–#269
 
 ## Status
 
-PR #271 (`111-ai-risk-chains`) addresses both round-1 and round-2 Codex P2 review findings on #111
-and is being re-reviewed by Codex before squash-merge.
+All 4 open Dependabot PRs (#266, #267, #268, #269) merged to `main` (following #111 / PR #271).
 
 ## Last task
 
-Addressed Codex round-2 P2 review findings on PR #271 (`111-ai-risk-chains`):
-- `src/attacksurf/services/risk_chains.py`: serialized `queue_org_risk_chains` check-and-create
-  under an `Org` row lock with strict `Org` -> `Job` lock order in `_finish_job_and_read_refresh`
-  (called before FK-bearing writes in `run_org_risk_chains`).
-- `src/attacksurf/services/risk_chains.py` + `src/attacksurf/services/summary.py`: honored
-  `model` in the enqueue cache check (deferring to the worker when omitted) and passed
-  `model=config.model` from all three scan-summary triggers; added `_effective_model` for
-  follow-up runs.
-- Added model-change and real two-thread Postgres serialization tests in
-  `tests/integration/services/test_risk_chains.py`; updated ADR 0048.
+- Squash-merged compose image bumps: PR #266 (`postgres:18` digest), PR #267
+  (`cloudflare/cloudflared` 2026.12.0 → 2026.12.2), and PR #268 (`axllent/mailpit` v1.34 → v1.35).
+- Merged `origin/main` into PR #269 (`python:3.15-slim` digest `b70a7fb` → `614f360` across all 9
+  Dockerfiles) and refreshed `sandbox-images.lock` with the 7 multi-arch OCI digests verified by
+  CI's `analyzer-lock` job.
 
 ## Next step
 
-Confirm CI checks and Codex re-review pass on PR #271 (`111-ai-risk-chains`), and run the opt-in
-live eval (`RUN_LLM_TESTS=1 uv run pytest tests/eval/test_risk_chains_eval.py -m llm_live --no-cov -v -s`)
-before merging.
+Pick the next open issue (#117 overlapping root domains, #115 asset tag editing, or #32 sponsorship
+links) or address one of the open production/deploy threads below.
 
 ## Open threads
 
