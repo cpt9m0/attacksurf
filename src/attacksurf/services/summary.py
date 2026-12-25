@@ -78,6 +78,7 @@ from attacksurf.services import (
     notifications,
     org_settings,
     repo_views,
+    risk_chains,
     scan_views,
 )
 from attacksurf.services.llm_usage import record_llm_usage
@@ -199,6 +200,7 @@ def run_summary(
     session.commit()
     if queue is not None:
         notifications.queue_scan_notification(session, queue, org_id, scan_id)
+        risk_chains.queue_org_risk_chains(session, queue, org_id, model=config.model)
 
 
 def _run_repo_summary(
@@ -246,6 +248,7 @@ def _run_repo_summary(
     session.commit()
     if queue is not None:
         notifications.queue_scan_notification(session, queue, org_id, scan_id)
+        risk_chains.queue_org_risk_chains(session, queue, org_id, model=config.model)
 
 
 def _run_binary_summary(
@@ -298,6 +301,7 @@ def _run_binary_summary(
     session.commit()
     if queue is not None:
         notifications.queue_scan_notification(session, queue, org_id, scan_id)
+        risk_chains.queue_org_risk_chains(session, queue, org_id, model=config.model)
 
 
 def build_summary_input(session: Session, org_id: UUID, scan_id: UUID) -> SummaryInput:

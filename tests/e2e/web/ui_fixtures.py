@@ -166,6 +166,20 @@ def patch_empty_ui() -> Iterator[None]:
             patch.object(summary_views, "list_latest_root_summaries", lambda *_a, **_kw: ())
         )
         stack.enter_context(
+            patch.object(
+                summary_views,
+                "get_org_exposure_summary",
+                lambda *_a, **_kw: summary_views.OrgExposureSummaryView(
+                    state=summary_views.SummaryState.NOT_STARTED,
+                    notice=None,
+                    summary=None,
+                    risk_chains=(),
+                    candidate_count=0,
+                    is_stale=False,
+                ),
+            )
+        )
+        stack.enter_context(
             patch.object(summary_views, "get_latest_repo_summary", lambda *_a, **_kw: (None, None))
         )
         stack.enter_context(

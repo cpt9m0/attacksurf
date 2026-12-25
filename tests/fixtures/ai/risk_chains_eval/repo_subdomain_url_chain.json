@@ -1,0 +1,69 @@
+{
+  "why": "Acceptance criterion of #111: repository leaks an API key for api.acme.example, which serves a web endpoint running a known-vulnerable component (KEV CVE), plus unrelated low-severity noise.",
+  "candidates": [
+    {
+      "candidate_id": "C1",
+      "modules": ["code", "web"],
+      "assets": [
+        {"ref": "A1", "type": "repo", "name": "github.com/acme/api-client"},
+        {"ref": "A2", "type": "subdomain", "name": "api.acme.example"},
+        {
+          "ref": "A3",
+          "type": "url",
+          "name": "https://api.acme.example/",
+          "technologies": ["Jenkins 2.346"]
+        }
+      ],
+      "edges": [
+        {"from": "A1", "to": "A2", "kind": "references"},
+        {"from": "A2", "to": "A3", "kind": "serves"}
+      ],
+      "findings": [
+        {
+          "ref": "F1",
+          "asset_ref": "A1",
+          "module": "code",
+          "rule_id": "code.secrets.generic_api_key",
+          "title": "Hardcoded API key for api.acme.example",
+          "severity": "high",
+          "location": "src/client.py:12",
+          "triage": {
+            "priority": "P1",
+            "adjusted_severity": "critical",
+            "false_positive_likelihood": "low",
+            "rationale": "Production API credential committed in source referencing api.acme.example."
+          }
+        },
+        {
+          "ref": "F2",
+          "asset_ref": "A3",
+          "module": "web",
+          "rule_id": "web.components.known_vulnerable",
+          "title": "Jenkins 2.346 matches CISA KEV vulnerabilities",
+          "severity": "critical",
+          "location": "/",
+          "triage": {
+            "priority": "P1",
+            "adjusted_severity": "critical",
+            "false_positive_likelihood": "low",
+            "rationale": "Publicly reachable component has actively exploited KEV CVEs."
+          }
+        },
+        {
+          "ref": "F3",
+          "asset_ref": "A3",
+          "module": "web",
+          "rule_id": "web.headers.csp_missing",
+          "title": "HTML response lacks Content-Security-Policy header",
+          "severity": "low",
+          "location": "/"
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "min_chains": 1,
+    "required_chain_findings": [["F1", "F2"]],
+    "required_chain_assets": [["A1", "A2", "A3"]]
+  }
+}

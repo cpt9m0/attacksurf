@@ -60,6 +60,17 @@ def _no_scans(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(finding_views, "get_dashboard", lambda *_args, **_kw: empty_dashboard)
     monkeypatch.setattr(summary_views, "list_latest_root_summaries", lambda *_args, **_kw: ())
+    empty_org_summary = summary_views.OrgExposureSummaryView(
+        state=summary_views.SummaryState.NOT_STARTED,
+        notice=None,
+        summary=None,
+        risk_chains=(),
+        candidate_count=0,
+        is_stale=False,
+    )
+    monkeypatch.setattr(
+        summary_views, "get_org_exposure_summary", lambda *_args, **_kw: empty_org_summary
+    )
     monkeypatch.setattr(
         summary_views, "get_latest_binary_summary", lambda *_args, **_kw: (None, None)
     )

@@ -42,6 +42,10 @@
   </ul>
 </section>
 
+{% if org_summary and org_summary.visible %}
+{% include "pages/_org_exposure_summary.html" %}
+{% endif %}
+
 {% if summaries %}
 <section aria-labelledby="dashboard-summaries">
   <h2 id="dashboard-summaries">Latest AI summary</h2>

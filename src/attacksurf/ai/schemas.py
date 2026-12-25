@@ -48,6 +48,12 @@ MAX_SECRET_URGENCY_LENGTH = 200
 MAX_BINARY_OVERVIEW_LENGTH = 600
 MAX_BINARY_CAPABILITY_LENGTH = 400
 MAX_BINARY_PRIVACY_SDKS_LENGTH = 600
+MAX_ORG_RISK_CHAINS = 5
+MIN_CHAIN_ASSETS = 2
+MAX_CHAIN_ASSETS = 8
+MAX_ORG_SUMMARY_LENGTH = 600
+MAX_CROSS_CHAIN_WHY_LENGTH = 400
+MAX_CHAIN_REMEDIATION_LENGTH = 300
 _SHA256_HEX = r"^[0-9a-f]{64}$"
 
 
@@ -685,4 +691,132 @@ class StoredBinarySummary(BaseModel):
     prompt_version: str = Field(min_length=1, max_length=50)
     provider: ProviderKind
     model: str = Field(min_length=1, max_length=200)  # as long as `LLMUsage.model`
+    generated_at: AwareDatetime
+
+
+# --- Cross-module risk chains & org-level exposure summary (#111) ----------------------------
+
+OrgSummaryHeadline = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=MAX_HEADLINE_LENGTH,
+        description=(
+            "One short sentence capturing the organization's most important cross-module exposure."
+        ),
+    ),
+]
+OrgSummaryBody = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=MAX_ORG_SUMMARY_LENGTH,
+        description=(
+            "Concise paragraph explaining how connected findings relate across modules and where "
+            "the highest combined risk concentrates."
+        ),
+    ),
+]
+CrossChainWhy = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=MAX_CROSS_CHAIN_WHY_LENGTH,
+        description=(
+            "One or two sentences explaining how these findings compound into greater "
+            "risk together."
+        ),
+    ),
+]
+ChainRemediation = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=MAX_CHAIN_REMEDIATION_LENGTH,
+        description="One concrete action that breaks this risk chain fastest.",
+    ),
+]
+
+
+class CrossModuleRiskChain(BaseModel):
+    """Two to five existing findings across connected assets that compound into higher risk."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: ChainTitle
+    severity: Severity = Field(description="Overall severity for the combined risk chain.")
+    priority: Priority
+    finding_refs: list[FindingRef] = Field(
+        min_length=MIN_CHAIN_FINDINGS,
+        max_length=MAX_CHAIN_FINDINGS,
+        description=(
+            "Two to five existing finding refs from the same candidate_chains entry "
+            "(for example F1, F2)."
+        ),
+    )
+    asset_refs: list[AssetRef] = Field(
+        min_length=MIN_CHAIN_ASSETS,
+        max_length=MAX_CHAIN_ASSETS,
+        description=(
+            "Two to eight existing asset refs from the same candidate_chains entry, ordered "
+            "along the connected path when possible."
+        ),
+    )
+    why: CrossChainWhy
+    remediation: ChainRemediation
+
+
+class OrgExposureSummary(BaseModel):
+    """Organization-level exposure summary and ranked cross-module risk chains."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    headline: OrgSummaryHeadline
+    summary: OrgSummaryBody
+    risk_chains: list[CrossModuleRiskChain] = Field(
+        max_length=MAX_ORG_RISK_CHAINS,
+        description=(
+            "Up to five compounding risk chains ranked highest impact first, or an empty list "
+            "when connected findings do not meaningfully compound."
+        ),
+    )
+    next_actions: NextActions
+
+
+class StoredCrossModuleRiskChain(BaseModel):
+    """One validated cross-module risk chain linked to real finding and asset UUIDs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: ChainTitle
+    severity: Severity
+    priority: Priority
+    finding_ids: list[UUID] = Field(
+        min_length=MIN_CHAIN_FINDINGS,
+        max_length=MAX_CHAIN_FINDINGS,
+    )
+    asset_ids: list[UUID] = Field(
+        min_length=MIN_CHAIN_ASSETS,
+        max_length=MAX_CHAIN_ASSETS,
+    )
+    modules: list[str]
+    why: CrossChainWhy
+    remediation: ChainRemediation
+
+
+class StoredOrgExposureSummary(BaseModel):
+    """`org_exposure_summaries.summary`: validated org-level summary with real IDs and digest."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    headline: OrgSummaryHeadline
+    summary: OrgSummaryBody
+    risk_chains: list[StoredCrossModuleRiskChain] = Field(
+        default_factory=list, max_length=MAX_ORG_RISK_CHAINS
+    )
+    next_actions: NextActions
+    graph_digest: str = Field(pattern=_SHA256_HEX)
+    prompt_version: str = Field(min_length=1, max_length=50)
+    provider: ProviderKind
+    model: str = Field(min_length=1, max_length=200)
     generated_at: AwareDatetime

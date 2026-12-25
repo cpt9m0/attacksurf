@@ -2,28 +2,31 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-25 · **Branch:** `110-binary-ai-summary` · **Issue:** #110 (AI risk summary per binary or app scan)
+**Updated:** 2026-12-25 · **Branch:** `111-ai-risk-chains` · **Issue:** #111 (AI risk chains across DNS, website, code and binary findings)
 
 ## Status
 
-PR #270 is open on `110-binary-ai-summary`. Round 5 of Codex P2 review feedback has been
-addressed locally with a regression test; awaiting verification, push, Codex re-review, and merge.
+PR #271 (`111-ai-risk-chains`) addresses both round-1 and round-2 Codex P2 review findings on #111
+and is being re-reviewed by Codex before squash-merge.
 
 ## Last task
 
-- Round 1 (`5ddce3d`): IPA hardening exclusions, full endpoint diffs, iOS permission diffs.
-- Round 2 (`84bcc67`): relocatable ELF & 32-bit PE exclusions, full privacy SDK diffs, Android SDK
-  network/crypto capabilities.
-- Round 3 (`774fbb9`): vulnerable component identity/evidence matching and multi-version diffs.
-- Round 4 (`9415e9c`): iOS `mobileprovision` fallback / `explicit_get_task_allow=False`, iOS 10+
-  ATS overrides, and Android `allow_backup=None` / `debug_overrides_user_cas` parity.
-- Round 5: classified detected native networking and crypto components in capability facts via
-  `_append_native_component_capability_libs`.
+Addressed Codex round-2 P2 review findings on PR #271 (`111-ai-risk-chains`):
+- `src/attacksurf/services/risk_chains.py`: serialized `queue_org_risk_chains` check-and-create
+  under an `Org` row lock with strict `Org` -> `Job` lock order in `_finish_job_and_read_refresh`
+  (called before FK-bearing writes in `run_org_risk_chains`).
+- `src/attacksurf/services/risk_chains.py` + `src/attacksurf/services/summary.py`: honored
+  `model` in the enqueue cache check (deferring to the worker when omitted) and passed
+  `model=config.model` from all three scan-summary triggers; added `_effective_model` for
+  follow-up runs.
+- Added model-change and real two-thread Postgres serialization tests in
+  `tests/integration/services/test_risk_chains.py`; updated ADR 0048.
 
 ## Next step
 
-Verify CI and Codex green light on PR #270, squash-merge it, then start `#111` (AI risk chains
-across all modules).
+Confirm CI checks and Codex re-review pass on PR #271 (`111-ai-risk-chains`), and run the opt-in
+live eval (`RUN_LLM_TESTS=1 uv run pytest tests/eval/test_risk_chains_eval.py -m llm_live --no-cov -v -s`)
+before merging.
 
 ## Open threads
 

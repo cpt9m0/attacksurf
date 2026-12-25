@@ -235,6 +235,7 @@ flowchart LR
 | `Artifact` | an uploaded or fetched repo/binary of an asset, stored encrypted (#85, ADR 0028): `kind` (`repo`/`binary`), plaintext `sha256` + `size_bytes`, `storage_key` (`{org_id}/{artifact_id}`), `key_envelope` (the per-artifact AES key wrapped by `APP_ENCRYPTION_KEY`; NULL exactly when `deleted_at` is set, enforced by a CHECK), `delete_after`. `services.artifacts`: `store_artifact` (streams through the `domain.artifacts.ArtifactStore` port, per-artifact limit and per-org quota, audited), `open_artifact`, `stage_artifact`, `delete_artifact` (file removed, key erased, row kept), `purge_expired` (beat, every 10 min; a failed deletion keeps the key and is retried behind everything still waiting). `infra.storage.LocalArtifactStore` writes ciphertext to `ARTIFACT_STORE_ROOT/{org}/{artifact}` (0700/0600, temp file + `os.replace`; staging and deletion of one artifact are serialised by a `flock` on `{artifact}.lock` there) and stages plaintext for one sandbox run at `SANDBOX_ARTIFACT_ROOT/{artifact}/artifact`; the two roots may not overlap. Deleting the asset or org cascades the row, which erases the key. Nothing stages yet: the caller is #84's decision |
 | `LLMUsage` | one row per finished LLM call, successful or not: provider, model, `purpose`, `key_source` (`org`/`instance`), input/output tokens, `usage_reported`, `estimated_cost_usd` (snapshotted from `ai/pricing.py` list prices; NULL for an unpriced model or unreported usage), latency (NULL on failure), `success` + `error_type` (class name only). Append-only; indexed by `(org_id, created_at)` for #24's monthly instance-key cap. Written by `services.llm_usage.record_llm_usage` |
 | `OrgSettings` | one row per org (`UniqueConstraint("org_id")`): `ai_enabled`, `provider`, `model`, `base_url`, AES-256-GCM encrypted API key (`SecretCipher`, AAD `org_id`) + `api_key_last4`, optional `monthly_token_budget`. Written by `services.org_settings` |
+| `OrgExposureSummary` | one row per org (`UniqueConstraint("org_id")`, migration `0024`): `graph_digest` and validated JSONB `StoredOrgExposureSummary` holding org-level summary prose and cross-module risk chains linked to real finding/asset UUIDs (#111, ADR 0048). Written by `services.risk_chains` |
 | `ScanSchedule` | one recurring-scan preference per root (`UniqueConstraint("org_id", "root_asset_id")`, same-org FK): `profile` (only `dns_scheduled`), `frequency` (`daily`/`weekly`), `enabled` + `next_run_at` (a CHECK keeps them consistent), indexed for the minute tick. `services.scan_schedules.seed_schedule` inserts the registration default (`SCAN_DEFAULT_FREQUENCY`, weekly unless configured otherwise) without overwriting a restored root's saved preference; `save_schedule`/`get_schedule` are the tenant-scoped read/write use cases. Not a history table: scans keep the trigger (`schedule`) and outcome |
 | `NotificationPreference`, `NotificationDelivery` | per-user email digest settings in an org (`email_enabled`, `min_severity`; defaults `true`/`high` when absent) and at-most-once delivery records per `(org_id, scan_id, user_id)` (#28, ADR 0032) |
 | `GitHubInstallation` | tenant-scoped GitHub App installation (`org_id`, globally unique positive `installation_id`, `account`, `account_type`, `status`: `active`/`suspended`/`uninstalled`, `uninstalled_at` CHECK-matched to `uninstalled`). Never stores access tokens: tokens are minted on demand per job via `services.github_app.mint_repo_fetch_token` (#90) |
@@ -605,6 +606,19 @@ flowchart LR
 - Prompts are versioned files `ai/prompts/<purpose>/v<N>.md` (system part, then user part with
   `$placeholders`), loaded by `ai.prompts.load_prompt`; a test pins each file's SHA-256. Scan data
   enters a prompt only through `ai/untrusted.scan_data_block`.
+- **Cross-module risk chains & org-level exposure summary (#111, ADR 0048):**
+  `domain/risk_chains.py` deterministically groups active, non-suppressed findings across active
+  assets connected by `{references, serves, resolves_to}` (CDN/proxy IP supernode guard at >20
+  `resolves_to` edges with 0 findings, leaf pruning keeping bridge nodes, module-balanced finding
+  selection, global caps of 10 candidates / 60 assets / 40 findings). `ai/risk_chains.py` builds
+  redacted, UUID-free `risk_chains/v1` prompts (`OrgExposureSummary`), computes `graph_digest`, and
+  validates returned chains strictly within their candidate group (dropping unknown, duplicate,
+  and cross-component refs). `services/risk_chains.py` (`ai.org_risk_chains`, `TrackedTask`)
+  coalesces per-org jobs, clears stale summaries and skips with zero tokens when no candidates
+  exist or when `(graph_digest, prompt_version, model)` matches, triggers best-effort after scan
+  summaries complete, and upserts `org_exposure_summaries` without mutating findings or scans.
+  `summary_views.get_org_exposure_summary` filters out fixed/suppressed findings at read time for
+  `/dashboard` (`pages/_org_exposure_summary.html`) and `/api/v1/exposure-summary`.
 
 ## Queues
 

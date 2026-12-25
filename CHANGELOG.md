@@ -13,6 +13,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   the scheduler the container was OOM-killed in a loop (`#257`).
 
 ### Added
+- Cross-module AI risk chains and org-level exposure summary (`#111`, ADR 0048): added pure
+  deterministic asset-graph grouping in `domain/risk_chains.py` (traversing `references`,
+  `serves`, and `resolves_to` with shared-IP hub guard, leaf pruning, and module-balanced caps),
+  `CrossModuleRiskChain` / `OrgExposureSummary` / `StoredOrgExposureSummary` schemas in
+  `ai/schemas.py`, versioned prompt `risk_chains/v1`, redacted contract builder and strict
+  candidate-group ID validator in `ai/risk_chains.py`, `org_exposure_summaries` table (migration
+  `0024`), coalesced & cached `ai.org_risk_chains` worker task and `services/risk_chains.py`
+  orchestration (auto-triggered after domain/repo/binary summaries), dashboard card
+  (`pages/_org_exposure_summary.html`, HTMX polling & CSRF Refresh) and
+  `GET /api/v1/exposure-summary` / `POST /api/v1/exposure-summary/refresh`, eval fixtures in
+  `tests/fixtures/ai/risk_chains_eval/`, and unit/integration tests.
 - AI risk summary per binary or mobile app scan (`#110`, ADR 0047): added `BinaryCapabilities`,
   `BinarySummary`, and `StoredBinarySummary` (`kind: "binary"`) in `ai/schemas.py`, versioned
   prompt `binary_summary/v1`, redacted contract builder & finding-ID validator in

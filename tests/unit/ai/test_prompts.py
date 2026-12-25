@@ -16,6 +16,7 @@ from attacksurf.domain.llm import Message
 RELEASED: dict[str, str] = {
     "binary_summary/v1": "ec6618b82bab83685a325216a4de1e4251f42182381a277bde00998bc6835542",
     "repo_summary/v1": "269978e2ae9cb2df8de9acdbbd94185f06999aefd75d864be68082e457c1af03",
+    "risk_chains/v1": "a70509e4eb479d7acc2304aed4b4253eae96ba54e1e2980158e2a25d87a0f462",
     "summary/v1": "636760311417d544bb97a438a0b812b9621991ecd60fee7072b8f440ad19ef03",
     "summary/v2": "5e0933c67a50902464862d46149a64dbb9461f650d01283e6840d0d6f1cdc5a7",
     "triage/v1": "b4c7de8853fcb56f8597cb0d66d9e45c23a492f2936d0c494ae516988a9b493d",
