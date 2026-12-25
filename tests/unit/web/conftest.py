@@ -60,6 +60,9 @@ def _no_scans(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(finding_views, "get_dashboard", lambda *_args, **_kw: empty_dashboard)
     monkeypatch.setattr(summary_views, "list_latest_root_summaries", lambda *_args, **_kw: ())
+    monkeypatch.setattr(
+        summary_views, "get_latest_binary_summary", lambda *_args, **_kw: (None, None)
+    )
     default_settings = org_settings.OrgSettingsView(
         ai_enabled=True,
         provider=ProviderKind.ANTHROPIC,

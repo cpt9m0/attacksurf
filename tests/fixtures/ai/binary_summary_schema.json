@@ -1,0 +1,130 @@
+{
+  "$defs": {
+    "BinaryCapabilities": {
+      "additionalProperties": false,
+      "description": "Capabilities observed from binary/app scanner facts (empty string if not observed).",
+      "properties": {
+        "network": {
+          "default": "",
+          "description": "Concise summary of this capability from scanner facts, or an empty string if not observed.",
+          "maxLength": 400,
+          "title": "Network",
+          "type": "string"
+        },
+        "crypto": {
+          "default": "",
+          "description": "Concise summary of this capability from scanner facts, or an empty string if not observed.",
+          "maxLength": 400,
+          "title": "Crypto",
+          "type": "string"
+        },
+        "ipc": {
+          "default": "",
+          "description": "Concise summary of this capability from scanner facts, or an empty string if not observed.",
+          "maxLength": 400,
+          "title": "Ipc",
+          "type": "string"
+        },
+        "permissions": {
+          "default": "",
+          "description": "Concise summary of this capability from scanner facts, or an empty string if not observed.",
+          "maxLength": 400,
+          "title": "Permissions",
+          "type": "string"
+        }
+      },
+      "title": "BinaryCapabilities",
+      "type": "object"
+    },
+    "KeyRisk": {
+      "additionalProperties": false,
+      "description": "One top risk citing a finding from the input.",
+      "properties": {
+        "finding_ref": {
+          "description": "The finding's reference exactly as given in the input, for example F1.",
+          "pattern": "^F[1-9][0-9]?$",
+          "title": "Finding Ref",
+          "type": "string"
+        },
+        "why": {
+          "description": "Why this finding matters to the security team, in one or two sentences.",
+          "maxLength": 300,
+          "minLength": 1,
+          "title": "Why",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding_ref",
+        "why"
+      ],
+      "title": "KeyRisk",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A short risk summary for one scanned native binary or mobile app.",
+  "properties": {
+    "headline": {
+      "description": "One short sentence summarizing the binary or app's current security posture.",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Headline",
+      "type": "string"
+    },
+    "overview": {
+      "description": "Short factual description of what the binary or app is based solely on scanner facts (platform, format, architectures/ABIs, build and signing posture, frameworks, libraries, and SDKs).",
+      "maxLength": 600,
+      "minLength": 1,
+      "title": "Overview",
+      "type": "string"
+    },
+    "capabilities": {
+      "$ref": "#/$defs/BinaryCapabilities"
+    },
+    "privacy_sdks": {
+      "description": "Short summary of detected tracker, analytics, advertising, attribution, or crash-reporting SDKs, or an empty string when none were observed.",
+      "maxLength": 600,
+      "title": "Privacy Sdks",
+      "type": "string"
+    },
+    "top_risks": {
+      "description": "Up to five top risks, ranked most urgent first, each citing a finding from the input.",
+      "items": {
+        "$ref": "#/$defs/KeyRisk"
+      },
+      "maxItems": 5,
+      "title": "Top Risks",
+      "type": "array"
+    },
+    "changes": {
+      "description": "What changed since the previous version of the app (new or removed permissions, endpoints, components/SDKs, exported components, privacy SDKs, and findings), or rescan changes when no previous version exists, or that this is the initial build.",
+      "maxLength": 600,
+      "minLength": 1,
+      "title": "Changes",
+      "type": "string"
+    },
+    "next_actions": {
+      "description": "Concrete next steps for the security team, most urgent first.",
+      "items": {
+        "maxLength": 200,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 5,
+      "title": "Next Actions",
+      "type": "array"
+    }
+  },
+  "required": [
+    "headline",
+    "overview",
+    "capabilities",
+    "privacy_sdks",
+    "top_risks",
+    "changes",
+    "next_actions"
+  ],
+  "title": "BinarySummary",
+  "type": "object"
+}

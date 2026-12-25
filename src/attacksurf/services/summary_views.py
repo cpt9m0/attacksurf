@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from attacksurf.ai.schemas import (
     MIN_CHAIN_FINDINGS,
+    StoredBinarySummary,
     StoredKeyRisk,
     StoredRepoSummary,
     StoredSecretRotation,
@@ -21,7 +22,11 @@ from attacksurf.domain.findings import Severity
 from attacksurf.domain.scans import JobStatus, ScanNotFound, ScanStatus
 from attacksurf.infra.db.models import Asset, Finding, Job, Scan
 from attacksurf.infra.db.tenancy import get_scoped, scoped
-from attacksurf.services.summary import stored_repo_summary, stored_summary
+from attacksurf.services.summary import (
+    stored_binary_summary,
+    stored_repo_summary,
+    stored_summary,
+)
 from attacksurf.services.triage import (
     BATCH_STAGE,
     COORDINATOR_STAGE,
@@ -105,6 +110,8 @@ class ScanSummaryView:
     repo_summary: StoredRepoSummary | None = None
     secrets_to_rotate: tuple[RepoSummarySecretView, ...] = ()
     is_repo: bool = False
+    binary_summary: StoredBinarySummary | None = None
+    is_binary: bool = False
 
     @property
     def active(self) -> bool:
@@ -133,6 +140,18 @@ def get_scan_summary(
     scan = get_scoped(session, Scan, scan_id, org_id)
     if scan is None:
         raise ScanNotFound(str(scan_id))
+    binary_stored = stored_binary_summary(scan)
+    if binary_stored is not None:
+        risks = _resolve_risks_from(session, org_id, binary_stored.top_risks)
+        return ScanSummaryView(
+            state=SummaryState.DONE,
+            notice=None,
+            summary=None,
+            binary_summary=binary_stored,
+            key_risks=risks,
+            notable_assets=(),
+            is_binary=True,
+        )
     repo_stored = stored_repo_summary(scan)
     if repo_stored is not None:
         risks = _resolve_risks_from(session, org_id, repo_stored.top_risks)
@@ -164,6 +183,7 @@ def get_scan_summary(
         scoped(Asset, org_id).with_only_columns(Asset.type).where(Asset.id == scan.root_asset_id)
     )
     is_repo = root_type is AssetType.REPO
+    is_binary = root_type is AssetType.BINARY
     run = session.scalars(
         scoped(Job, org_id)
         .where(Job.scan_id == scan_id, Job.stage.in_(TRIAGE_STAGES))
@@ -177,7 +197,24 @@ def get_scan_summary(
         key_risks=(),
         notable_assets=(),
         is_repo=is_repo,
+        is_binary=is_binary,
     )
+
+
+def get_latest_binary_summary(
+    session: Session, org_id: UUID, binary_id: UUID
+) -> tuple[UUID | None, ScanSummaryView | None]:
+    """The newest scan's ID and `ScanSummaryView` for one binary, or `(None, None)`."""
+    latest_scan_id = session.scalar(
+        scoped(Scan, org_id)
+        .with_only_columns(Scan.id)
+        .where(Scan.root_asset_id == binary_id)
+        .order_by(Scan.created_at.desc(), Scan.id.desc())
+        .limit(1)
+    )
+    if latest_scan_id is None:
+        return None, None
+    return latest_scan_id, get_scan_summary(session, org_id, latest_scan_id)
 
 
 def get_latest_repo_summary(

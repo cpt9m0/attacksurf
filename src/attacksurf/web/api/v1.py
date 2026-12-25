@@ -372,12 +372,22 @@ def list_binaries() -> Response:
 
 @bp.get("/binaries/<uuid:binary_id>")
 def get_binary(binary_id: UUID) -> Response:
-    """One binary with hashes, hardening matrix, mobile panels, components, and findings (#108)."""
+    """One binary with hashes, AI summary, hardening, mobile panels, and findings (#108, #110)."""
+    session = get_session()
+    org_id = _org_id()
     try:
-        detail = binary_views.get_binary(get_session(), _org_id(), binary_id)
+        detail = binary_views.get_binary(session, org_id, binary_id)
     except AssetNotFound as exc:
         return _asset_error(exc)
-    return jsonify(_json(detail))
+    _, summary = summary_views.get_latest_binary_summary(session, org_id, binary_id)
+    payload = _json(detail)
+    if isinstance(payload, dict):
+        payload["ai_summary"] = (
+            summary.binary_summary.model_dump(mode="json")
+            if summary is not None and summary.binary_summary is not None
+            else None
+        )
+    return jsonify(payload)
 
 
 @bp.post("/binaries/<uuid:binary_id>/rescan")

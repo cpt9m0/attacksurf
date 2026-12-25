@@ -13,6 +13,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   the scheduler the container was OOM-killed in a loop (`#257`).
 
 ### Added
+- AI risk summary per binary or mobile app scan (`#110`, ADR 0047): added `BinaryCapabilities`,
+  `BinarySummary`, and `StoredBinarySummary` (`kind: "binary"`) in `ai/schemas.py`, versioned
+  prompt `binary_summary/v1`, redacted contract builder & finding-ID validator in
+  `ai/binary_summary.py`, read-only context builder and deterministic previous-version diffing
+  (permissions, endpoints, components/SDKs, exported components, privacy SDKs, and finding deltas)
+  in `services/binary_summary.py`, `run_summary` / `summary_views` / `notifications` integration,
+  "AI risk summary" rendering on `/binaries/<id>` and `/scans/<scan_id>`, `ai_summary` on
+  `GET /api/v1/binaries/<id>`, and unit/integration/E2E tests.
 - Public landing page at `/` (`#263`): added `ui.landing` (`PUBLIC_ENDPOINTS`), `layouts/public.html`,
   and `pages/landing.html` implementing the dark-first **Surface Map Atlas** design
   (`data-default-theme="dark"` with full light-theme parity, strict CSP, and zero external CDNs),
