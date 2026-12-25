@@ -6,8 +6,8 @@
 
 ## Status
 
-PR #270 is open on `110-binary-ai-summary`. Round 4 of Codex P2 review feedback has been
-addressed locally with regression tests; awaiting verification, push, Codex re-review, and merge.
+PR #270 is open on `110-binary-ai-summary`. Round 5 of Codex P2 review feedback has been
+addressed locally with a regression test; awaiting verification, push, Codex re-review, and merge.
 
 ## Last task
 
@@ -15,10 +15,10 @@ addressed locally with regression tests; awaiting verification, push, Codex re-r
 - Round 2 (`84bcc67`): relocatable ELF & 32-bit PE exclusions, full privacy SDK diffs, Android SDK
   network/crypto capabilities.
 - Round 3 (`774fbb9`): vulnerable component identity/evidence matching and multi-version diffs.
-- Round 4: iOS `mobileprovision` fallback + `explicit_get_task_allow=False` precedence, iOS 10+
-  ATS fine-grained override handling, and Android `allow_backup=None` / `debug_overrides_user_cas`
-  parity with scanners.
-- Added regression tests for all rounds in `tests/integration/services/test_binary_summary.py`.
+- Round 4 (`9415e9c`): iOS `mobileprovision` fallback / `explicit_get_task_allow=False`, iOS 10+
+  ATS overrides, and Android `allow_backup=None` / `debug_overrides_user_cas` parity.
+- Round 5: classified detected native networking and crypto components in capability facts via
+  `_append_native_component_capability_libs`.
 
 ## Next step
 

@@ -1395,3 +1395,41 @@ def test_ios_posture_ats_fine_grained_override_and_min_os_precedence(
     ).facts.capabilities.mobile_posture
     assert ios14_g["ats_allows_arbitrary_loads"] is True
     assert "ats_has_ios10_override" not in ios14_g
+
+
+def test_static_binary_populates_native_network_and_crypto_component_capabilities(
+    db_session: Session,
+) -> None:
+    org = make_org(db_session, "bin-static-net-org")
+    _, scan = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="f",
+        details={
+            "upload": {"filename": "static-svc", "format_hint": "elf"},
+            "binary": {
+                "format": "elf",
+                "slices": [
+                    {
+                        "format": "elf",
+                        "arch": "x86_64",
+                        "bitness": 64,
+                        "file_type": "executable",
+                        "stripped": True,
+                        "signed": False,
+                        "libraries": [],
+                    }
+                ],
+            },
+            "components": [
+                {"name": "libcurl", "version": "8.6.0", "source": "embedded_string"},
+                {"name": "nghttp2", "version": "1.59.0", "source": "embedded_string"},
+                {"name": "Mbed TLS", "version": "3.5.2", "source": "embedded_string"},
+                {"name": "zlib", "version": "1.3.1", "source": "embedded_string"},
+            ],
+        },
+    )
+
+    inp = binary_summary.build_binary_summary_input(db_session, org.id, scan.id)
+    assert inp.facts.capabilities.network_libraries == ("libcurl", "nghttp2", "Mbed TLS")
+    assert inp.facts.capabilities.crypto_libraries == ("Mbed TLS",)

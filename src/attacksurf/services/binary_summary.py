@@ -115,6 +115,29 @@ _CRYPTO_MARKERS = (
     "tink",
     "cryptokit",
 )
+_NATIVE_NETWORK_COMPONENT_SLUGS = frozenset(
+    {
+        "curl",
+        "nghttp2",
+        "libssh",
+        "libssh2",
+        "c_ares",
+        "dropbear",
+        "openssh",
+        "openssl",
+        "mbedtls",
+        "wolfssl",
+        "gnutls",
+    }
+)
+_NATIVE_CRYPTO_COMPONENT_SLUGS = frozenset(
+    {
+        "openssl",
+        "mbedtls",
+        "wolfssl",
+        "gnutls",
+    }
+)
 _IPC_LIB_MARKERS = (
     "libdbus",
     "libxpc",
@@ -851,10 +874,7 @@ def _build_capabilities(
         lib for lib in all_libs if any(marker in lib.lower() for marker in _IPC_LIB_MARKERS)
     ]
 
-    for comp in components_facts:
-        lowered = comp.name.lower()
-        if any(marker in lowered for marker in _CRYPTO_MARKERS) and comp.name not in crypto_libs:
-            crypto_libs.append(comp.name)
+    _append_native_component_capability_libs(components_facts, net_libs, crypto_libs)
 
     dangerous_perms: tuple[str, ...] = ()
     other_perms: tuple[str, ...] = ()
@@ -901,6 +921,25 @@ def _build_capabilities(
         external_references=external_refs,
         mobile_posture=MappingProxyType(mobile_posture),
     )
+
+
+def _append_native_component_capability_libs(
+    components_facts: Sequence[BinaryComponentFact],
+    net_libs: list[str],
+    crypto_libs: list[str],
+) -> None:
+    for comp in components_facts:
+        lowered = comp.name.lower()
+        slug = _component_slug(comp.name)
+        if (
+            slug in _NATIVE_NETWORK_COMPONENT_SLUGS or is_binary_network_library(comp.name)
+        ) and comp.name not in net_libs:
+            net_libs.append(comp.name)
+        if (
+            slug in _NATIVE_CRYPTO_COMPONENT_SLUGS
+            or any(marker in lowered for marker in _CRYPTO_MARKERS)
+        ) and comp.name not in crypto_libs:
+            crypto_libs.append(comp.name)
 
 
 def _append_android_capability_libs(
