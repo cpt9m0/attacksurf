@@ -131,6 +131,15 @@ _IOS_NET_FRAMEWORK_MARKERS = (
     "grpc",
     "cfnetwork",
 )
+_ANDROID_NET_SDK_MARKERS = (
+    "okhttp",
+    "okio",
+    "retrofit",
+    "volley",
+    "ktor",
+    "cronet",
+    "grpc",
+)
 _IOS_PRIVACY_SDK_CATEGORIES: tuple[tuple[str, str], ...] = (
     ("firebaseanalytics", "analytics"),
     ("crashlytics", "crash_reporting"),
@@ -345,13 +354,15 @@ def _extract_binary_facts(
     signing_summary = _build_signing_summary(fmt, binary_map, android_map, ios_map)
     build_metadata = _extract_build_metadata(android_sdks_map)
     frameworks = _extract_frameworks(android_sdks_map, ios_map)
-    privacy_sdks, tracker_categories = _extract_privacy_sdks(android_sdks_map, ios_map)
+    all_privacy_sdks, tracker_categories = _extract_privacy_sdks(android_sdks_map, ios_map)
+    privacy_sdks = all_privacy_sdks[:MAX_BINARY_SUMMARY_PRIVACY_SDKS]
 
     capabilities = _build_capabilities(
         details=details,
         all_libs=all_libs,
         components_facts=components_facts,
         android_map=android_map,
+        android_sdks_map=android_sdks_map,
         ios_map=ios_map,
         linked_rows=linked_rows,
     )
@@ -488,24 +499,33 @@ def _missing_mitigations(sl: Mapping[str, Any], *, top_format: str = "") -> list
     if sl_format == "elf":
         return _missing_elf_mitigations(ftype, h)
     if sl_format == "pe":
-        return [
-            key
-            for key in ("dynamic_base", "high_entropy_va", "nx_compat", "cfg", "signed")
-            if h.get(key) is False
-        ]
+        return _missing_pe_mitigations(_opt_int(sl.get("bitness")) or 0, h)
     return _missing_macho_mitigations(ftype, h, is_ipa=top_format == "ipa")
 
 
 def _missing_elf_mitigations(ftype: str, h: Mapping[str, Any]) -> list[str]:
     missing: list[str] = []
+    is_relocatable = ftype == "relocatable"
     if ftype == "executable" and h.get("pie") is False:
         missing.append("pie")
-    missing.extend(key for key in ("nx", "stack_canary", "fortify") if h.get(key) is False)
-    if h.get("relro") in {"none", "partial"}:
-        missing.append(f"relro:{h['relro']}")
+    if ftype in {"executable", "shared_library"} and h.get("nx") is False:
+        missing.append("nx")
+    if not is_relocatable:
+        missing.extend(key for key in ("stack_canary", "fortify") if h.get(key) is False)
+        if h.get("relro") in {"none", "partial"}:
+            missing.append(f"relro:{h['relro']}")
     if isinstance(h.get("unsafe_rpath"), list) and h["unsafe_rpath"]:
         missing.append("unsafe_rpath")
     return missing
+
+
+def _missing_pe_mitigations(bitness: int, h: Mapping[str, Any]) -> list[str]:
+    keys = (
+        ("dynamic_base", "high_entropy_va", "nx_compat", "cfg", "signed")
+        if bitness == 64  # noqa: PLR2004
+        else ("dynamic_base", "nx_compat", "cfg", "signed")
+    )
+    return [key for key in keys if h.get(key) is False]
 
 
 def _missing_macho_mitigations(
@@ -639,7 +659,7 @@ def _extract_privacy_sdks(
     if ios_map is not None:
         _append_ios_privacy_sdks(ios_map, sdks, categories, seen_names)
 
-    return tuple(sdks[:MAX_BINARY_SUMMARY_PRIVACY_SDKS]), tuple(categories)
+    return tuple(sdks), tuple(categories)
 
 
 def _append_android_privacy_sdks(
@@ -724,6 +744,7 @@ def _build_capabilities(
     all_libs: tuple[str, ...],
     components_facts: tuple[BinaryComponentFact, ...],
     android_map: Mapping[str, Any] | None,
+    android_sdks_map: Mapping[str, Any],
     ios_map: Mapping[str, Any] | None,
     linked_rows: Sequence[tuple[AssetType, str]],
 ) -> BinaryCapabilityFacts:
@@ -749,6 +770,7 @@ def _build_capabilities(
         dangerous_perms, other_perms, total_perms = _android_permissions(android_map)
         ipc_signals.extend(_android_ipc_signals(android_map))
         mobile_posture = _android_posture(android_map)
+        _append_android_capability_libs(android_sdks_map, net_libs, crypto_libs)
     elif ios_map is not None:
         dangerous_perms, other_perms, total_perms = _ios_permissions(ios_map)
         ipc_signals.extend(_ios_ipc_signals(ios_map))
@@ -784,6 +806,35 @@ def _build_capabilities(
         external_references=external_refs,
         mobile_posture=MappingProxyType(mobile_posture),
     )
+
+
+def _append_android_capability_libs(
+    android_sdks_map: Mapping[str, Any],
+    net_libs: list[str],
+    crypto_libs: list[str],
+) -> None:
+    raw_sdks = android_sdks_map.get("sdks")
+    if not isinstance(raw_sdks, list):
+        return
+    for sdk in raw_sdks:
+        if not isinstance(sdk, Mapping):
+            continue
+        name = _opt_str(sdk.get("name"))
+        if not name:
+            continue
+        category = (_opt_str(sdk.get("category")) or "").lower()
+        lowered = name.lower()
+        pkg_lower = (_opt_str(sdk.get("package")) or "").lower()
+        is_net = category == "networking" or any(
+            m in lowered or m in pkg_lower for m in _ANDROID_NET_SDK_MARKERS
+        )
+        if is_net and name not in net_libs:
+            net_libs.append(name)
+        is_crypto = category == "crypto" or any(
+            m in lowered or m in pkg_lower for m in _CRYPTO_MARKERS
+        )
+        if is_crypto and name not in crypto_libs:
+            crypto_libs.append(name)
 
 
 def _android_permissions(

@@ -2,29 +2,26 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-24 · **Branch:** `110-binary-ai-summary` · **Issue:** #110 (AI risk summary per binary or app scan)
+**Updated:** 2026-12-25 · **Branch:** `110-binary-ai-summary` · **Issue:** #110 (AI risk summary per binary or app scan)
 
 ## Status
 
-PR #270 is open on `110-binary-ai-summary`. Codex P2 review feedback has been addressed locally
-with regression tests; awaiting CI/re-review and squash-merge.
+PR #270 is open on `110-binary-ai-summary`. Both rounds of Codex P2 review feedback have been
+addressed locally with regression tests; awaiting verification, push, Codex re-review, and merge.
 
 ## Last task
 
-- Excluded macOS-only mitigations (`hardened_runtime`, `get_task_allow`) from iOS IPA
-  `hardening_summary.missing_mitigations` in `src/attacksurf/services/binary_summary.py` to match
-  `scanners/binary/native.py` and `services/binary_views.py`.
-- Removed the SQL `.limit(MAX_BINARY_SUMMARY_ENDPOINTS)` from `_load_linked_assets` so version
-  diffs compare complete endpoint sets before capping output; kept the prompt cap in
-  `_build_capabilities`.
-- Reused `_ios_permissions` in `_version_permissions` so iOS `background:<mode>` and notable
-  `entitlement:<key>` changes appear in binary version diffs.
-- Added regression tests covering all three fixes in
-  `tests/integration/services/test_binary_summary.py`.
+- Round 1 (`5ddce3d`): excluded macOS-only mitigations from IPA hardening summaries, compared
+  complete linked endpoint sets before capping version diffs, and reused `_ios_permissions` in
+  `_version_permissions`.
+- Round 2: preserved relocatable ELF and 32-bit PE applicability exclusions in hardening summaries,
+  returned complete privacy SDK inventories for version diffs before capping `BinaryFacts`, and
+  populated Android SDK network/crypto capability libraries in `_build_capabilities`.
+- Added regression tests for both rounds in `tests/integration/services/test_binary_summary.py`.
 
 ## Next step
 
-Verify CI and Codex re-review on PR #270, squash-merge it, then start `#111` (AI risk chains
+Verify CI and Codex green light on PR #270, squash-merge it, then start `#111` (AI risk chains
 across all modules).
 
 ## Open threads

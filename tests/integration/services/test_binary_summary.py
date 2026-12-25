@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from attacksurf.ai.binary_summary import (
     BINARY_SUMMARY_PROMPT_VERSION,
     MAX_BINARY_SUMMARY_ENDPOINTS,
+    MAX_BINARY_SUMMARY_PRIVACY_SDKS,
 )
 from attacksurf.ai.schemas import (
     BinaryCapabilities,
@@ -906,3 +907,230 @@ def test_version_diff_includes_ios_background_modes_and_notable_entitlements(
         "background:audio",
         "entitlement:keychain-access-groups",
     )
+
+
+def test_hardening_summary_preserves_elf_relocatable_and_pe32_exclusions(
+    db_session: Session,
+) -> None:
+    org = make_org(db_session, "bin-reloc-pe32-org")
+    _, reloc_rpath_scan = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="a",
+        details={
+            "upload": {"filename": "mod.o", "format_hint": "elf"},
+            "binary": {
+                "format": "elf",
+                "slices": [
+                    {
+                        "format": "elf",
+                        "arch": "x86_64",
+                        "bitness": 64,
+                        "file_type": "relocatable",
+                        "stripped": False,
+                        "signed": False,
+                        "hardening": {
+                            "pie": False,
+                            "nx": False,
+                            "stack_canary": False,
+                            "fortify": False,
+                            "relro": "none",
+                            "unsafe_rpath": ["$ORIGIN/../lib"],
+                        },
+                    }
+                ],
+            },
+        },
+    )
+    _, reloc_clean_scan = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="b",
+        details={
+            "upload": {"filename": "clean.o", "format_hint": "elf"},
+            "binary": {
+                "format": "elf",
+                "slices": [
+                    {
+                        "format": "elf",
+                        "arch": "x86_64",
+                        "bitness": 64,
+                        "file_type": "relocatable",
+                        "stripped": False,
+                        "signed": False,
+                        "hardening": {
+                            "pie": False,
+                            "nx": False,
+                            "stack_canary": False,
+                            "fortify": False,
+                            "relro": "none",
+                        },
+                    }
+                ],
+            },
+        },
+    )
+    _, pe32_scan = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="c",
+        details={
+            "upload": {"filename": "app32.exe", "format_hint": "pe"},
+            "binary": {
+                "format": "pe",
+                "slices": [
+                    {
+                        "format": "pe",
+                        "arch": "x86",
+                        "bitness": 32,
+                        "file_type": "executable",
+                        "stripped": False,
+                        "signed": True,
+                        "hardening": {
+                            "dynamic_base": True,
+                            "high_entropy_va": False,
+                            "nx_compat": True,
+                            "cfg": True,
+                            "signed": True,
+                        },
+                    }
+                ],
+            },
+        },
+    )
+    _, pe64_scan = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="d",
+        details={
+            "upload": {"filename": "app64.exe", "format_hint": "pe"},
+            "binary": {
+                "format": "pe",
+                "slices": [
+                    {
+                        "format": "pe",
+                        "arch": "x86_64",
+                        "bitness": 64,
+                        "file_type": "executable",
+                        "stripped": False,
+                        "signed": True,
+                        "hardening": {
+                            "dynamic_base": True,
+                            "high_entropy_va": False,
+                            "nx_compat": True,
+                            "cfg": True,
+                            "signed": True,
+                        },
+                    }
+                ],
+            },
+        },
+    )
+
+    reloc_rpath_inp = binary_summary.build_binary_summary_input(
+        db_session, org.id, reloc_rpath_scan.id
+    )
+    assert reloc_rpath_inp.facts.hardening_summary["missing_mitigations"] == ["unsafe_rpath"]
+
+    reloc_clean_inp = binary_summary.build_binary_summary_input(
+        db_session, org.id, reloc_clean_scan.id
+    )
+    assert reloc_clean_inp.facts.hardening_summary["missing_mitigations"] == []
+
+    pe32_inp = binary_summary.build_binary_summary_input(db_session, org.id, pe32_scan.id)
+    assert pe32_inp.facts.hardening_summary["missing_mitigations"] == []
+
+    pe64_inp = binary_summary.build_binary_summary_input(db_session, org.id, pe64_scan.id)
+    assert pe64_inp.facts.hardening_summary["missing_mitigations"] == ["high_entropy_va"]
+
+
+def test_version_diff_compares_complete_privacy_sdk_inventories_beyond_prompt_cap(
+    db_session: Session,
+) -> None:
+    org = make_org(db_session, "bin-sdk-cap-org")
+
+    def _tracker(index: int) -> dict[str, Any]:
+        return {
+            "name": f"Tracker-{index:02d}",
+            "package": f"com.tracker:t{index:02d}",
+            "versions": ["1.0.0"],
+            "category": "analytics",
+            "is_tracker": True,
+            "vulnerable": False,
+        }
+
+    base_trackers = [_tracker(i) for i in range(1, MAX_BINARY_SUMMARY_PRIVACY_SDKS + 1)]
+    v1_asset, _ = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="e",
+        created_at=NOW - timedelta(days=1),
+        details=_apk_details(version_name="1.0.0", version_code="100", sdks=base_trackers),
+    )
+    _, v2_scan = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="f",
+        created_at=NOW,
+        details=_apk_details(
+            version_name="2.0.0",
+            version_code="200",
+            previous_asset_id=str(v1_asset.id),
+            sdks=[_tracker(0), *base_trackers, _tracker(31)],
+        ),
+    )
+
+    inp = binary_summary.build_binary_summary_input(db_session, org.id, v2_scan.id)
+    assert inp.version_diff is not None
+    assert inp.version_diff.added_privacy_sdks == ("Tracker-00", "Tracker-31")
+    assert inp.version_diff.removed_privacy_sdks == ()
+    assert len(inp.facts.privacy_sdks) == MAX_BINARY_SUMMARY_PRIVACY_SDKS
+
+
+def test_dex_only_apk_populates_android_sdk_network_and_crypto_capabilities(
+    db_session: Session,
+) -> None:
+    org = make_org(db_session, "bin-dex-caps-org")
+    _, scan = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="1",
+        details={
+            "upload": {"filename": "dex-only.apk", "format_hint": "zip"},
+            "binary": {"format": "apk", "slices": []},
+            "components": [],
+            "android": {"package": "com.acme.dexonly", "version_name": "1.0.0"},
+            "android_sdks": {
+                "sdks": [
+                    {
+                        "name": "OkHttp",
+                        "package": "com.squareup.okhttp3:okhttp",
+                        "category": "networking",
+                        "is_tracker": False,
+                    },
+                    {
+                        "name": "BouncyCastle",
+                        "package": "org.bouncycastle:bcprov-jdk15on",
+                        "category": "crypto",
+                        "is_tracker": False,
+                    },
+                    {
+                        "name": "Conscrypt",
+                        "package": "org.conscrypt:conscrypt-android",
+                        "category": "crypto",
+                        "is_tracker": False,
+                    },
+                    {
+                        "name": "Firebase Analytics",
+                        "package": "com.google.firebase:firebase-analytics",
+                        "category": "analytics",
+                        "is_tracker": True,
+                    },
+                ]
+            },
+        },
+    )
+
+    inp = binary_summary.build_binary_summary_input(db_session, org.id, scan.id)
+    assert inp.facts.capabilities.network_libraries == ("OkHttp",)
+    assert inp.facts.capabilities.crypto_libraries == ("BouncyCastle", "Conscrypt")
