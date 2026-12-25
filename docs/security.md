@@ -386,6 +386,21 @@ Each AI feature documents its payload here as it is added:
   `ai/redaction.py` (recording `llm_usage.redaction_count` when non-zero); and wraps everything in
   one escaped `<scan_data>` block. Never sent: stored binary bytes, disassembly, decompiled
   output, certificate identities, database IDs, or other organizations' data.
+- **Cross-module risk chains & org-level exposure summary** (#111,
+  [ADR 0048](adr/0048-ai-cross-module-risk-chains.md), prompt `risk_chains/v1`), one coalesced
+  `ai.org_risk_chains` call per organization after domain/repo/binary summaries (or on manual
+  refresh; `OrgExposureSummary` schema, zero tokens when 0 candidates or unchanged `graph_digest`):
+  sends up to 10 deterministically grouped connected components over `{references, serves,
+  resolves_to}` (CDN/proxy IP hubs with >20 `resolves_to` edges and 0 findings excluded; global
+  caps of 60 assets and 40 active non-suppressed findings across `A1..A60` and `F1..F40`), with
+  safe asset display names (no certificate subject/issuer/team/profile UUIDs), up to 10 detected
+  web technologies per URL, edge lists, and per-finding module, rule ID, title, severity, masked
+  location (`secret:<hex>` → `secret:<redacted>`), and current non-stale triage context (priority,
+  adjusted severity, FP likelihood, rationale capped at 300 chars). Every untrusted string passes
+  through `ai/redaction.py` (recording `llm_usage.redaction_count` when non-zero) and enters one
+  escaped `<scan_data>` block. Unknown, duplicate, and cross-component refs are dropped before
+  storage in `org_exposure_summaries`. Never sent: raw evidence, code snippets, binary bytes,
+  disassembly, certificate identities, database UUIDs, or other organizations' data.
 Orgs can disable AI or bring their own
 provider key; monthly UTC token budgets (`LLM_MONTHLY_INSTANCE_TOKEN_BUDGET` for the instance key
 and optional per-org caps) skip AI triage and summaries gracefully once reached.

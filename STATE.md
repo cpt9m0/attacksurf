@@ -2,28 +2,35 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-25 · **Branch:** `110-binary-ai-summary` · **Issue:** #110 (AI risk summary per binary or app scan)
+**Updated:** 2026-12-25 · **Branch:** `111-ai-risk-chains` · **Issue:** #111 (AI risk chains across DNS, website, code and binary findings)
 
 ## Status
 
-PR #270 is open on `110-binary-ai-summary`. Round 5 of Codex P2 review feedback has been
-addressed locally with a regression test; awaiting verification, push, Codex re-review, and merge.
+Implementation of #111 is complete on branch `111-ai-risk-chains`: deterministic graph grouping,
+`risk_chains/v1` prompt/contract/validator, `org_exposure_summaries` migration `0024`,
+`services/risk_chains.py` + `ai.org_risk_chains` task, dashboard card & API v1 endpoints, eval
+fixtures, unit/integration tests, ADR 0048, and docs sync.
 
 ## Last task
 
-- Round 1 (`5ddce3d`): IPA hardening exclusions, full endpoint diffs, iOS permission diffs.
-- Round 2 (`84bcc67`): relocatable ELF & 32-bit PE exclusions, full privacy SDK diffs, Android SDK
-  network/crypto capabilities.
-- Round 3 (`774fbb9`): vulnerable component identity/evidence matching and multi-version diffs.
-- Round 4 (`9415e9c`): iOS `mobileprovision` fallback / `explicit_get_task_allow=False`, iOS 10+
-  ATS overrides, and Android `allow_backup=None` / `debug_overrides_user_cas` parity.
-- Round 5: classified detected native networking and crypto components in capability facts via
-  `_append_native_component_capability_libs`.
+Implemented #111 (ADR 0048) on `111-ai-risk-chains`:
+- `domain/risk_chains.py`: pure deterministic grouping over `{references, serves, resolves_to}`
+  with CDN IP hub guard, leaf pruning, module balancing, and global caps.
+- `ai/risk_chains.py`, `ai/schemas.py`, `ai/prompts/risk_chains/v1.md`: redacted UUID-free prompt,
+  `graph_digest` caching, strict Anthropic/OpenAI schema compatibility, and candidate-group ID
+  validation.
+- `infra/db/models.py` + migration `0024_add_org_exposure_summaries.py`.
+- `services/risk_chains.py`, `services/summary.py`, `services/summary_views.py`, `workers/tasks/ai.py`.
+- Dashboard card (`_org_exposure_summary.html`, `dashboard.html`, `app.css`), `web/ui.py`, and
+  `web/api/v1.py`.
+- Eval fixtures (`tests/fixtures/ai/risk_chains_eval/`), unit and integration tests, ADR 0048,
+  `docs/security.md`, `docs/architecture.md`, `DESIGN.md`, and `CHANGELOG.md`.
 
 ## Next step
 
-Verify CI and Codex green light on PR #270, squash-merge it, then start `#111` (AI risk chains
-across all modules).
+Open PR for `111-ai-risk-chains` against `main` (closes #111), confirm CI checks pass, and run the
+opt-in live eval (`RUN_LLM_TESTS=1 uv run pytest tests/eval/test_risk_chains_eval.py -m llm_live --no-cov -v -s`)
+before merging.
 
 ## Open threads
 

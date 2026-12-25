@@ -58,6 +58,7 @@ from attacksurf.services import binaries as binaries_service
 from attacksurf.services import findings as findings_service
 from attacksurf.services import github_app as github_app_service
 from attacksurf.services import repos as repos_service
+from attacksurf.services import risk_chains as risk_chains_service
 from attacksurf.services import scans as scans_service
 from attacksurf.web import github as github_web
 from attacksurf.web.asset_params import parse_asset_filter
@@ -290,6 +291,39 @@ def get_scan(scan_id: UUID) -> Response:
     except ScanNotFound:
         return _error(404, "Scan not found.")
     return jsonify(_json(detail))
+
+
+@bp.get("/exposure-summary")
+def get_exposure_summary() -> Response:
+    """Latest org-level AI exposure summary and validated cross-module risk chains (#111)."""
+    view = summary_views.get_org_exposure_summary(get_session(), _org_id())
+    return jsonify(
+        state=view.state.value,
+        notice=view.notice,
+        candidate_count=view.candidate_count,
+        is_stale=view.is_stale,
+        summary=view.summary.model_dump(mode="json") if view.summary is not None else None,
+        risk_chains=[_json(chain) for chain in view.risk_chains],
+    )
+
+
+@bp.post("/exposure-summary/refresh")
+def refresh_exposure_summary() -> Response:
+    """Queue a fresh cross-module risk-chain analysis (needs `X-CSRFToken`), `202` with job."""
+    try:
+        job = risk_chains_service.queue_org_risk_chains(
+            get_session(), get_task_queue(), _org_id(), force=True
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log.warning("org risk chains refresh failed", error=type(exc).__name__)
+        return _error(503, "Risk-chain analysis could not be queued. Try again in a moment.")
+    if job is None:
+        return _error(503, "Risk-chain analysis could not be queued. Try again in a moment.")
+    response = jsonify(job_id=str(job.id), status=job.status.value)
+    response.status_code = 202
+    return response
 
 
 @bp.get("/repositories")

@@ -1,0 +1,39 @@
+{
+  "why": "Connected assets with only low/info hygiene findings should produce no compounding risk chains.",
+  "candidates": [
+    {
+      "candidate_id": "C1",
+      "modules": ["dns", "web"],
+      "assets": [
+        {"ref": "A1", "type": "subdomain", "name": "www.acme.example"},
+        {"ref": "A2", "type": "url", "name": "https://www.acme.example/"}
+      ],
+      "edges": [
+        {"from": "A1", "to": "A2", "kind": "serves"}
+      ],
+      "findings": [
+        {
+          "ref": "F1",
+          "asset_ref": "A1",
+          "module": "dns",
+          "rule_id": "dns.caa.missing",
+          "title": "No CAA record published",
+          "severity": "info",
+          "location": "www.acme.example"
+        },
+        {
+          "ref": "F2",
+          "asset_ref": "A2",
+          "module": "web",
+          "rule_id": "web.headers.referrer_policy_missing",
+          "title": "HTML response lacks Referrer-Policy header",
+          "severity": "info",
+          "location": "/"
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "max_chains": 0
+  }
+}

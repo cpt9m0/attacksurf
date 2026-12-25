@@ -512,6 +512,16 @@ class OrgSettings(TenantScoped, Timestamps, Base):
     ai_code_snippets: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
 
 
+class OrgExposureSummary(TenantScoped, Timestamps, Base):
+    """Latest validated org-level AI exposure summary and cross-module risk chains (#111)."""
+
+    __tablename__ = "org_exposure_summaries"
+    __table_args__ = (UniqueConstraint("org_id"),)
+
+    graph_digest: Mapped[str] = mapped_column(String(64))
+    summary: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
 class NotificationPreference(TenantScoped, Timestamps, Base):
     """Per-user email notification preferences within an org (#28)."""
 

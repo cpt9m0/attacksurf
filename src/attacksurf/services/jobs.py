@@ -5,6 +5,7 @@ Timestamps come from the database clock, so
 `finished_at >= started_at` holds even when a retry runs on a worker with a skewed clock.
 """
 
+from typing import Any
 from uuid import UUID
 
 import structlog
@@ -34,6 +35,7 @@ def create_job(
     task_name: str,
     scanner: str | None = None,
     asset_id: UUID | None = None,
+    parameters: dict[str, Any] | None = None,
 ) -> Job:
     """Add a queued job and send its task. Commits first: a worker must find the row.
 
@@ -45,6 +47,7 @@ def create_job(
         stage=stage,
         scanner=scanner,
         asset_id=asset_id,
+        parameters=parameters,
         status=JobStatus.QUEUED,
     )
     session.add(job)

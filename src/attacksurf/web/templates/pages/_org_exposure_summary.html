@@ -1,0 +1,108 @@
+{#- Org-level AI exposure summary and cross-module risk chains (#111). Polls itself while
+    `ai.org_risk_chains` is queued or running; stops once terminal. Every value stays autoescaped:
+    AI text can echo scan-derived data. -#}
+{%- from "components/ai_panel.html" import ai_label, priority_pill, stale_marker -%}
+{%- from "components/badges.html" import severity_badge -%}
+{%- from "components/form.html" import csrf_field -%}
+{%- set _module_labels = {"code": "Code", "binary": "Binary", "dns": "DNS", "web": "Web"} -%}
+<section class="card" id="org-exposure-summary" aria-labelledby="org-exposure-summary-title"
+         {%- if org_summary.active %} hx-get="{{ url_for('ui.org_exposure_summary') }}"
+         hx-trigger="every 2s" hx-target="this" hx-swap="outerHTML" hx-sync="this:replace"{% endif %}
+         aria-busy="{{ 'true' if org_summary.active else 'false' }}">
+  <div class="card-header">
+    <div class="ai-summary-card-title-row">
+      <h2 class="card-title" id="org-exposure-summary-title">Organization AI exposure summary</h2>
+      {%- if org_summary.state == "pending" %} <span class="pill pill-active" role="status">Queued…</span>
+      {%- elif org_summary.state == "running" %} <span class="pill pill-active" role="status">Analyzing…</span>
+      {%- elif org_summary.is_stale %} {{ stale_marker() }}
+      {%- endif %}
+    </div>
+    <form class="ai-summary-actions" method="post"
+          action="{{ url_for('ui.refresh_org_exposure_summary') }}"
+          hx-post="{{ url_for('ui.refresh_org_exposure_summary') }}"
+          hx-target="#org-exposure-summary" hx-swap="outerHTML"
+          hx-disabled-elt="find button">
+      {{ csrf_field() }}
+      <button type="submit" class="btn btn-secondary"
+              {% if org_summary.active %}disabled{% endif %}>Refresh</button>
+    </form>
+  </div>
+  <div class="card-body">
+    {%- if refresh_error %}
+    <p class="form-error" role="alert">{{ refresh_error }}</p>
+    {%- endif %}
+    {%- if org_summary.summary %}
+    <div class="ai-summary">
+      {{ ai_label(org_summary.summary, org_summary.summary.generated_at) }}
+      {%- if org_summary.is_stale %}
+      <p class="ai-stale" role="note">Connected findings or asset-graph links changed since this
+        summary was generated. Refresh to update cross-module risk chains.</p>
+      {%- endif %}
+      {%- if org_summary.notice %}
+      <p class="muted" role="status">{{ org_summary.notice }}</p>
+      {%- endif %}
+      <p class="ai-summary-headline">{{ org_summary.summary.headline }}</p>
+      <p class="prose">{{ org_summary.summary.summary }}</p>
+
+      {%- if org_summary.risk_chains %}
+      <h3>Cross-module risk chains</h3>
+      <ul class="ai-summary-list" role="list">
+        {%- for chain in org_summary.risk_chains %}
+        <li>
+          <div class="ai-summary-item-head">
+            {{ severity_badge(chain.severity) }}
+            {{ priority_pill(chain.priority.value) }}
+            <strong>{{ chain.title }}</strong>
+            {%- for mod in chain.modules %}
+            <span class="pill pill-neutral">{{ _module_labels.get(mod, mod) }}</span>
+            {%- endfor %}
+          </div>
+          <ol class="ai-chain-path" aria-label="Connected asset path">
+            {%- for asset in chain.assets %}
+            <li>
+              {%- if asset.asset_type.value == "repo" -%}
+              <a class="mono" href="{{ url_for('ui.repository_detail', repo_id=asset.asset_id) }}">{{ asset.display_name }}</a>
+              {%- elif asset.asset_type.value == "binary" -%}
+              <a class="mono" href="{{ url_for('ui.binary_detail', binary_id=asset.asset_id) }}">{{ asset.display_name }}</a>
+              {%- else -%}
+              <a class="mono" href="{{ url_for('ui.asset_detail', asset_id=asset.asset_id) }}">{{ asset.display_name }}</a>
+              {%- endif -%}
+              {%- if not loop.last %}<span class="ai-chain-sep" aria-hidden="true">→</span>{% endif %}
+            </li>
+            {%- endfor %}
+          </ol>
+          <ul class="ai-chain-findings" role="list">
+            {%- for item in chain.findings %}
+            <li>
+              {{ severity_badge(item.severity) }}
+              <a href="{{ url_for('ui.finding_detail', finding_id=item.finding_id) }}">{{ item.title }}</a>
+            </li>
+            {%- endfor %}
+          </ul>
+          <p class="prose">{{ chain.why }}</p>
+          <p class="ai-chain-remediation"><strong>Break the chain:</strong> {{ chain.remediation }}</p>
+        </li>
+        {%- endfor %}
+      </ul>
+      {%- else %}
+      <p class="muted">No compounding cross-module risk chains were identified.</p>
+      {%- endif %}
+
+      {%- if org_summary.summary.next_actions %}
+      <h3>Next actions</h3>
+      <ol class="ai-steps">
+        {%- for action in org_summary.summary.next_actions %}
+        <li>{{ action }}</li>
+        {%- endfor %}
+      </ol>
+      {%- endif %}
+    </div>
+    {%- elif org_summary.active %}
+    <p class="muted" role="status">Analyzing connected findings across DNS, website, code, and binary assets…</p>
+    {%- elif org_summary.notice %}
+    <p class="muted" role="status">{{ org_summary.notice }}</p>
+    {%- elif org_summary.candidate_count > 0 %}
+    <p class="muted">{{ org_summary.candidate_count }} connected candidate group{{ "" if org_summary.candidate_count == 1 else "s" }} detected across your asset graph. Select Refresh to run AI cross-module risk-chain analysis.</p>
+    {%- endif %}
+  </div>
+</section>

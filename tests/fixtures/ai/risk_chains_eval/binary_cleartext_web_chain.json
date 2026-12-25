@@ -1,0 +1,62 @@
+{
+  "why": "Mobile binary embeds a secret and cleartext endpoint pointing at an owned API host serving weak TLS.",
+  "candidates": [
+    {
+      "candidate_id": "C1",
+      "modules": ["binary", "web"],
+      "assets": [
+        {"ref": "A1", "type": "binary", "name": "com.acme.mobile (abcdef123456)"},
+        {"ref": "A2", "type": "url", "name": "https://mobile-api.acme.example/"}
+      ],
+      "edges": [
+        {"from": "A1", "to": "A2", "kind": "references"}
+      ],
+      "findings": [
+        {
+          "ref": "F1",
+          "asset_ref": "A1",
+          "module": "binary",
+          "rule_id": "binary.secrets.generic_api_key",
+          "title": "Embedded API key in mobile application",
+          "severity": "high",
+          "location": "secret:<redacted>",
+          "triage": {
+            "priority": "P1",
+            "adjusted_severity": "high",
+            "false_positive_likelihood": "low",
+            "rationale": "Credential is extractable from shipped APK."
+          }
+        },
+        {
+          "ref": "F2",
+          "asset_ref": "A1",
+          "module": "binary",
+          "rule_id": "binary.network.cleartext_endpoint",
+          "title": "Binary references cleartext HTTP endpoint",
+          "severity": "medium",
+          "location": "classes.dex"
+        },
+        {
+          "ref": "F3",
+          "asset_ref": "A2",
+          "module": "web",
+          "rule_id": "web.tls.weak_protocol",
+          "title": "Endpoint negotiates deprecated TLS protocol",
+          "severity": "high",
+          "location": "/",
+          "triage": {
+            "priority": "P2",
+            "adjusted_severity": "high",
+            "false_positive_likelihood": "low",
+            "rationale": "TLS 1.0/1.1 weakens transport security for mobile API traffic."
+          }
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "min_chains": 1,
+    "required_chain_findings": [["F1", "F3"]],
+    "required_chain_assets": [["A1", "A2"]]
+  }
+}

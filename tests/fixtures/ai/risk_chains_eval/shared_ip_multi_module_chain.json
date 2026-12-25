@@ -1,0 +1,70 @@
+{
+  "why": "Repository references api.acme.example sharing a dedicated host IP with ci.acme.example serving an exposed vulnerable Jenkins console.",
+  "candidates": [
+    {
+      "candidate_id": "C1",
+      "modules": ["code", "dns", "web"],
+      "assets": [
+        {"ref": "A1", "type": "repo", "name": "github.com/acme/infra-scripts"},
+        {"ref": "A2", "type": "subdomain", "name": "api.acme.example"},
+        {"ref": "A3", "type": "ip", "name": "203.0.113.10"},
+        {"ref": "A4", "type": "subdomain", "name": "ci.acme.example"},
+        {
+          "ref": "A5",
+          "type": "url",
+          "name": "https://ci.acme.example/",
+          "technologies": ["Jenkins 2.346"]
+        }
+      ],
+      "edges": [
+        {"from": "A1", "to": "A2", "kind": "references"},
+        {"from": "A2", "to": "A3", "kind": "resolves_to"},
+        {"from": "A4", "to": "A3", "kind": "resolves_to"},
+        {"from": "A4", "to": "A5", "kind": "serves"}
+      ],
+      "findings": [
+        {
+          "ref": "F1",
+          "asset_ref": "A1",
+          "module": "code",
+          "rule_id": "code.secrets.private_key",
+          "title": "SSH private key committed in repository",
+          "severity": "critical",
+          "location": "deploy/id_rsa"
+        },
+        {
+          "ref": "F2",
+          "asset_ref": "A3",
+          "module": "dns",
+          "rule_id": "dns.records.private_ip_exposed",
+          "title": "Internal address metadata observed on host",
+          "severity": "info",
+          "location": "203.0.113.10"
+        },
+        {
+          "ref": "F3",
+          "asset_ref": "A5",
+          "module": "web",
+          "rule_id": "web.components.known_vulnerable",
+          "title": "Jenkins 2.346 matches known KEV vulnerabilities",
+          "severity": "critical",
+          "location": "/"
+        },
+        {
+          "ref": "F4",
+          "asset_ref": "A5",
+          "module": "web",
+          "rule_id": "web.exposure.admin_panel",
+          "title": "Publicly reachable administrative or login interface",
+          "severity": "medium",
+          "location": "/login"
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "min_chains": 1,
+    "required_chain_findings": [["F1", "F3"]],
+    "required_chain_assets": [["A1", "A3", "A5"]]
+  }
+}
