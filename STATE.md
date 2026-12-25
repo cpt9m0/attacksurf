@@ -6,27 +6,21 @@
 
 ## Status
 
-PR #271 (`111-ai-risk-chains`) addresses all 4 Codex P2 review findings on #111: local ref-to-ID
-identity in `graph_digest`, connected bounded subgraph retention (discarding disconnected
-candidates), preserving refresh requests during active runs, and read-time filtering of nested
-summary chains (excluded from API `summary` metadata).
+PR #271 (`111-ai-risk-chains`) addresses both round-1 and round-2 Codex P2 review findings on #111
+and is being re-reviewed by Codex before squash-merge.
 
 ## Last task
 
-Addressed all 4 Codex P2 review comments on PR #271 (`111-ai-risk-chains`):
-- `src/attacksurf/ai/risk_chains.py`: hashed local ref-to-ID mapping into `graph_digest` without
-  adding UUIDs to the LLM prompt.
-- `src/attacksurf/domain/risk_chains.py`: replaced disconnected lexical fallback in
-  `_select_bounded_assets` with connected multi-root shortest-path selection and a single-component
-  check in `_build_candidate_group`.
-- `src/attacksurf/services/risk_chains.py` + `src/attacksurf/workers/tasks/ai.py`: preserved
-  refresh requests received while a job is `RUNNING` (and upgraded `QUEUED` jobs on `force=True`),
-  committed terminal job status atomically under a row lock (`mark_completed=False`), and queued
-  follow-up runs on completion.
-- `src/attacksurf/services/summary_views.py` + `src/attacksurf/web/api/v1.py`: applied read-time
-  filtering to `OrgExposureSummaryView.summary` and excluded raw stored `risk_chains` from
-  `GET /api/v1/exposure-summary`'s `summary` metadata.
-- Added regression tests across unit and integration suites and updated ADR 0048.
+Addressed Codex round-2 P2 review findings on PR #271 (`111-ai-risk-chains`):
+- `src/attacksurf/services/risk_chains.py`: serialized `queue_org_risk_chains` check-and-create
+  under an `Org` row lock with strict `Org` -> `Job` lock order in `_finish_job_and_read_refresh`
+  (called before FK-bearing writes in `run_org_risk_chains`).
+- `src/attacksurf/services/risk_chains.py` + `src/attacksurf/services/summary.py`: honored
+  `model` in the enqueue cache check (deferring to the worker when omitted) and passed
+  `model=config.model` from all three scan-summary triggers; added `_effective_model` for
+  follow-up runs.
+- Added model-change and real two-thread Postgres serialization tests in
+  `tests/integration/services/test_risk_chains.py`; updated ADR 0048.
 
 ## Next step
 

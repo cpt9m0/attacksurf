@@ -1,12 +1,16 @@
 """Integration tests for cross-module risk-chains orchestration (#111)."""
 
+import threading
+import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 import pytest
 from pydantic import BaseModel, SecretStr
-from sqlalchemy.orm import Session
+from sqlalchemy import Engine, delete, select
+from sqlalchemy.orm import Session, sessionmaker
 
 from attacksurf.ai.risk_chains import ORG_RISK_CHAINS_PROMPT_VERSION, ORG_RISK_CHAINS_PURPOSE
 from attacksurf.ai.schemas import CrossModuleRiskChain, OrgExposureSummary, TriagePriority
@@ -29,12 +33,12 @@ MODEL = "muse-spark-1.3"
 NOW = datetime(2026, 12, 25, 12, 0, tzinfo=UTC)
 
 
-def _settings(budget: int = 500_000) -> Settings:
+def _settings(budget: int = 500_000, *, model: str = MODEL) -> Settings:
     return make_settings(
         env="test",
         secret_key=SecretStr("test-secret-key"),
         llm_api_key=SecretStr("instance-key"),
-        llm_model=MODEL,
+        llm_model=model,
         llm_monthly_instance_token_budget=budget,
     )
 
@@ -201,7 +205,10 @@ def test_unchanged_graph_digest_hits_cache_and_force_reruns(
     assert len(provider.calls) == 1
 
     queue = RecordingPipelineQueue(db_session)
-    assert risk_chains.queue_org_risk_chains(db_session, queue, org.id, force=False) is None
+    assert (
+        risk_chains.queue_org_risk_chains(db_session, queue, org.id, force=False, model=MODEL)
+        is None
+    )
     assert queue.enqueued == []
 
     # Even if a non-force job runs directly, unchanged digest skips the LLM call.
@@ -369,7 +376,7 @@ def test_replacing_secret_finding_with_same_redacted_fields_invalidates_cache(
     db_session.commit()
 
     queue = RecordingPipelineQueue(db_session)
-    job2 = risk_chains.queue_org_risk_chains(db_session, queue, org.id, force=False)
+    job2 = risk_chains.queue_org_risk_chains(db_session, queue, org.id, force=False, model=MODEL)
     assert job2 is not None
     assert len(queue.enqueued) == 1
 
@@ -509,3 +516,164 @@ def test_refresh_requested_during_running_job_queues_followup_after_completion(
     )
     assert db_session.get_one(Job, forced_followup.id).status is JobStatus.COMPLETED
     assert len(queue.enqueued) == 3
+
+
+def test_model_change_invalidates_enqueue_cache_check(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = _make_org(db_session, "model-change-org")
+    repo, sub, url, f_code, f_web = _build_repo_subdomain_url_graph(db_session, org.id)
+    cand = risk_chains.build_org_risk_chains_input(db_session, org.id).candidates[0]
+    f_refs = [
+        next(f.ref for f in cand.findings if f.finding_id == fid) for fid in (f_code.id, f_web.id)
+    ]
+    a_refs = [
+        next(a.ref for a in cand.assets if a.asset_id == aid) for aid in (repo.id, sub.id, url.id)
+    ]
+    provider = FakeLLMProvider(_reply(f_refs, a_refs), _reply(f_refs, a_refs))
+    monkeypatch.setattr(risk_chains, "build_provider", lambda _cfg: provider)
+
+    job1 = jobs.record_job(
+        db_session, org_id=org.id, scan_id=None, stage=risk_chains.ORG_RISK_CHAINS_STAGE
+    )
+    db_session.commit()
+    risk_chains.run_org_risk_chains(
+        db_session, org.id, job1.id, _settings(model=MODEL), retry_allowed=False, now=NOW
+    )
+    assert len(provider.calls) == 1
+
+    queue = RecordingPipelineQueue(db_session)
+    assert (
+        risk_chains.queue_org_risk_chains(db_session, queue, org.id, force=False, model=MODEL)
+        is None
+    )
+    assert queue.enqueued == []
+
+    # Changing the configured model must invalidate the enqueue cache check.
+    new_model = "claude-opus-4-6"
+    job2 = risk_chains.queue_org_risk_chains(
+        db_session, queue, org.id, force=False, model=new_model
+    )
+    assert job2 is not None
+    assert len(queue.enqueued) == 1
+    risk_chains.run_org_risk_chains(
+        db_session, org.id, job2.id, _settings(model=new_model), retry_allowed=False, now=NOW
+    )
+    assert len(provider.calls) == 2
+    row = db_session.scalars(scoped(Row, org.id)).one()
+    stored = risk_chains.stored_org_exposure_summary(row)
+    assert stored is not None
+    assert stored.model == new_model
+
+    # Omitting `model` defers the cache decision to the worker instead of skipping.
+    deferred = risk_chains.queue_org_risk_chains(db_session, queue, org.id, force=False)
+    assert deferred is not None
+    assert len(queue.enqueued) == 2
+
+
+def _seed_concurrent_org(factory: sessionmaker[Session]) -> UUID:
+    with factory() as setup:
+        org = _make_org(setup, "concurrent-queue-org")
+        _build_repo_subdomain_url_graph(setup, org.id)
+        setup.commit()
+        return org.id
+
+
+def _delete_org(factory: sessionmaker[Session], org_id: UUID) -> None:
+    with factory() as cleanup:
+        cleanup.execute(delete(Org).where(Org.id == org_id))
+        cleanup.commit()
+
+
+def _threaded_queue_worker(
+    factory: sessionmaker[Session],
+    org_id: UUID,
+    *,
+    lock: threading.Lock,
+    returned_ids: list[UUID | None],
+    total_enqueued: list[tuple[str, UUID, UUID]],
+    errors: list[BaseException],
+) -> None:
+    try:
+        with factory() as session:
+            q = RecordingPipelineQueue(session)
+            job = risk_chains.queue_org_risk_chains(session, q, org_id, force=False, model=MODEL)
+            with lock:
+                returned_ids.append(job.id if job is not None else None)
+                total_enqueued.extend(q.enqueued)
+    except BaseException as exc:
+        with lock:
+            errors.append(exc)
+
+
+def _active_risk_chain_jobs(factory: sessionmaker[Session], org_id: UUID) -> list[Job]:
+    with factory() as check:
+        return list(
+            check.scalars(
+                select(Job).where(
+                    Job.org_id == org_id, Job.stage == risk_chains.ORG_RISK_CHAINS_STAGE
+                )
+            ).all()
+        )
+
+
+def test_queue_org_risk_chains_serializes_concurrent_creations(
+    db_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    factory = sessionmaker(bind=db_engine)
+    org_id = _seed_concurrent_org(factory)
+
+    entered = threading.Event()
+    release = threading.Event()
+    create_calls = 0
+    lock = threading.Lock()
+    real_create_job = jobs.create_job
+
+    def pausing_create_job(session: Session, queue: RecordingPipelineQueue, **kwargs: Any) -> Job:
+        nonlocal create_calls
+        with lock:
+            create_calls += 1
+            first = create_calls == 1
+        if first:
+            entered.set()
+            assert release.wait(15), "the test never released the first job creation"
+        return real_create_job(session, queue, **kwargs)
+
+    monkeypatch.setattr(jobs, "create_job", pausing_create_job)
+    errors: list[BaseException] = []
+    returned_ids: list[UUID | None] = []
+    total_enqueued: list[tuple[str, UUID, UUID]] = []
+    kwargs: dict[str, Any] = {
+        "lock": lock,
+        "returned_ids": returned_ids,
+        "total_enqueued": total_enqueued,
+        "errors": errors,
+    }
+    try:
+        t1 = threading.Thread(
+            target=_threaded_queue_worker, args=(factory, org_id), kwargs=kwargs, daemon=True
+        )
+        t2 = threading.Thread(
+            target=_threaded_queue_worker, args=(factory, org_id), kwargs=kwargs, daemon=True
+        )
+        t1.start()
+        assert entered.wait(15), f"T1 never reached create_job: {errors}"
+        t2.start()
+        time.sleep(0.3)
+        with lock:
+            assert create_calls == 1
+        release.set()
+        t1.join(15)
+        t2.join(15)
+        assert not t1.is_alive()
+        assert not t2.is_alive()
+        assert not errors, errors
+        assert len(returned_ids) == 2
+        assert returned_ids[0] is not None
+        assert returned_ids[0] == returned_ids[1]
+        assert len(total_enqueued) == 1
+        active_jobs = _active_risk_chain_jobs(factory, org_id)
+        assert len(active_jobs) == 1
+        assert not (active_jobs[0].parameters or {}).get("refresh_requested")
+    finally:
+        _delete_org(factory, org_id)

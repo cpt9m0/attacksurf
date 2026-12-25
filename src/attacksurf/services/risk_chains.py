@@ -11,7 +11,7 @@ from uuid import UUID
 
 import structlog
 from pydantic import ValidationError
-from sqlalchemy import delete, func
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, aliased
 
@@ -51,7 +51,15 @@ from attacksurf.domain.risk_chains import (
     group_candidate_chains,
 )
 from attacksurf.domain.scans import JobStatus
-from attacksurf.infra.db.models import Asset, AssetRelation, Finding, Job, OrgExposureSummary
+from attacksurf.infra.db.models import (
+    Asset,
+    AssetRelation,
+    Finding,
+    Job,
+    Org,
+    OrgExposureSummary,
+    OrgSettings,
+)
 from attacksurf.infra.db.tenancy import get_scoped, scoped
 from attacksurf.services import jobs, org_settings
 from attacksurf.services.llm_usage import record_llm_usage
@@ -307,6 +315,19 @@ def stored_org_exposure_summary(
         return None
 
 
+def _effective_model(session: Session, org_id: UUID, settings: Settings) -> str | None:
+    """Return the active LLM model name for `org_id` without key decryption or DNS."""
+    row = session.scalars(scoped(OrgSettings, org_id)).one_or_none()
+    if row is not None:
+        if not row.ai_enabled:
+            return None
+        if row.api_key_ciphertext is not None:
+            return row.model
+    if settings.llm_api_key is None:
+        return None
+    return settings.llm_model
+
+
 def _finish_job_and_read_refresh(
     session: Session,
     org_id: UUID,
@@ -315,7 +336,8 @@ def _finish_job_and_read_refresh(
     status: JobStatus,
     error: str | None = None,
 ) -> tuple[bool, bool]:
-    """Finish `job_id` under a row lock and return `(refresh_requested, refresh_force)`."""
+    """Finish `job_id` under `Org` -> `Job` locks; return `(refresh_requested, refresh_force)`."""
+    session.execute(select(Org.id).where(Org.id == org_id).with_for_update())
     locked = session.scalars(
         scoped(Job, org_id).where(Job.id == job_id).with_for_update(),
         execution_options={"populate_existing": True},
@@ -336,12 +358,16 @@ def _queue_followup_org_risk_chains(
     session: Session,
     queue: TaskQueue,
     org_id: UUID,
+    settings: Settings,
     *,
     force: bool,
 ) -> None:
     """Queue a follow-up analysis best-effort so a broker blip never fails a completed job."""
     try:
-        queue_org_risk_chains(session, queue, org_id, force=force)
+        model = _effective_model(session, org_id, settings)
+        if not force and model is None:
+            return
+        queue_org_risk_chains(session, queue, org_id, force=force, model=model)
     except Exception as exc:
         log.warning(
             "follow-up org risk chains not queued",
@@ -356,14 +382,21 @@ def queue_org_risk_chains(
     org_id: UUID,
     *,
     force: bool = False,
+    model: str | None = None,
 ) -> Job | None:
     """Queue `ai.org_risk_chains` for `org_id`, coalescing with any in-flight job.
 
-    When `force=False` (automatic post-scan trigger), skips queuing if there are no candidates
-    (and no stale stored summary) or if `graph_digest` matches the stored summary, and swallows
-    broker errors so scan summaries never fail. When `force=True` (manual refresh), broker errors
-    propagate so callers can report them cleanly.
+    Acquires an org-level row lock before checking for an active job so concurrent post-scan
+    triggers serialize instead of creating duplicate jobs. When `force=False` (automatic trigger),
+    skips queuing if there are no candidates (and no stale stored summary) or if `graph_digest`,
+    `prompt_version`, and `model` all match the stored summary; when `model` is omitted the cache
+    check is deferred to the worker. Broker errors are swallowed for automatic triggers and
+    propagate for manual refreshes (`force=True`).
     """
+    if session.scalar(select(Org.id).where(Org.id == org_id).with_for_update()) is None:
+        session.rollback()
+        return None
+
     existing_job = session.scalars(
         scoped(Job, org_id)
         .where(
@@ -392,15 +425,18 @@ def queue_org_risk_chains(
         chain_input = build_org_risk_chains_input(session, org_id)
         existing_row = session.scalars(scoped(OrgExposureSummary, org_id)).one_or_none()
         if not chain_input.candidates and existing_row is None:
+            session.rollback()
             return None
-        if chain_input.candidates and existing_row is not None:
+        if chain_input.candidates and existing_row is not None and model is not None:
             prepared = prepare_org_risk_chains(chain_input)
             stored = stored_org_exposure_summary(existing_row)
             if (
                 stored is not None
                 and existing_row.graph_digest == prepared.graph_digest
                 and stored.prompt_version == ORG_RISK_CHAINS_PROMPT_VERSION
+                and stored.model == model
             ):
+                session.rollback()
                 return None
 
     parameters = {"force": True} if force else None
@@ -415,6 +451,7 @@ def queue_org_risk_chains(
             parameters=parameters,
         )
     except Exception as exc:
+        session.rollback()
         if force:
             raise
         log.warning(
@@ -448,7 +485,6 @@ def run_org_risk_chains(
 
     chain_input = build_org_risk_chains_input(session, org_id)
     if not chain_input.candidates:
-        session.execute(delete(OrgExposureSummary).where(OrgExposureSummary.org_id == org_id))
         refresh_requested, _ = _finish_job_and_read_refresh(
             session,
             org_id,
@@ -456,9 +492,10 @@ def run_org_risk_chains(
             status=JobStatus.SKIPPED,
             error="No connected cross-module risk chain candidates found.",
         )
+        session.execute(delete(OrgExposureSummary).where(OrgExposureSummary.org_id == org_id))
         session.commit()
         if queue is not None and refresh_requested:
-            _queue_followup_org_risk_chains(session, queue, org_id, force=False)
+            _queue_followup_org_risk_chains(session, queue, org_id, settings, force=False)
         return
 
     config = org_settings.enforce_triage_budget(
@@ -483,7 +520,9 @@ def run_org_risk_chains(
             )
             session.commit()
             if queue is not None and (refresh_requested or refresh_force):
-                _queue_followup_org_risk_chains(session, queue, org_id, force=refresh_force)
+                _queue_followup_org_risk_chains(
+                    session, queue, org_id, settings, force=refresh_force
+                )
             return
 
     session.rollback()  # no transaction held during outbound LLM call
@@ -515,6 +554,9 @@ def run_org_risk_chains(
         config=config,
         generated_at=now or datetime.now(UTC),
     )
+    _, refresh_force = _finish_job_and_read_refresh(
+        session, org_id, job_id, status=JobStatus.COMPLETED
+    )
     usage = record_llm_usage(
         session, org_id, config, purpose=ORG_RISK_CHAINS_PURPOSE, outcome=result
     )
@@ -529,9 +571,6 @@ def run_org_risk_chains(
             set_={"graph_digest": prepared.graph_digest, "summary": payload},
         )
     )
-    _, refresh_force = _finish_job_and_read_refresh(
-        session, org_id, job_id, status=JobStatus.COMPLETED
-    )
     session.commit()
     if queue is not None:
-        _queue_followup_org_risk_chains(session, queue, org_id, force=refresh_force)
+        _queue_followup_org_risk_chains(session, queue, org_id, settings, force=refresh_force)

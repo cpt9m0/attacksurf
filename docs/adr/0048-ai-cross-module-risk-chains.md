@@ -57,10 +57,13 @@ Constraints carried forward from prior AI ADRs:
    - `ai.org_risk_chains` (`TrackedTask`, `mark_completed=False`, `services/risk_chains.py`) runs
      with zero-token skip when 0 candidates exist (clearing any stale summary) or when
      `(graph_digest, prompt_version, model)` matches unless `force=True`.
-   - Coalesced to at most one in-flight job per org; refresh requests received while a job is
-     `RUNNING` are preserved on the job and trigger a follow-up run after completion (and when the
-     graph changed mid-run); `force=True` upgrades a `QUEUED` job. Automatically queued best-effort
-     after domain, repo, and binary `ai.summarize` runs complete.
+   - Coalesced to at most one in-flight job per org under an `Org` row lock (strict `Org` → `Job`
+     lock order so concurrent triggers serialize cleanly); automatic enqueue cache checks honor
+     `(graph_digest, prompt_version, model)` (deferring to the worker when `model` is omitted);
+     refresh requests received while a job is `RUNNING` are preserved on the job and trigger a
+     follow-up run after completion (and when the graph changed mid-run); `force=True` upgrades a
+     `QUEUED` job. Automatically queued best-effort after domain, repo, and binary `ai.summarize`
+     runs complete.
 
 4. **UI, API, and read-time safety.**
    - Surfaced on `/dashboard` (`pages/_org_exposure_summary.html`, HTMX-polled while active,
