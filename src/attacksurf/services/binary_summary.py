@@ -68,6 +68,7 @@ from attacksurf.services.triage import binary_context_digests, stored_triage, tr
 _PRIORITY_ORDER = {priority: index for index, priority in enumerate(TriagePriority)}
 _SHORT_DIGEST = 12
 _CLEARTEXT_DEFAULT_MIN_TARGET_SDK = 28
+_IOS_ATS_OVERRIDE_MIN_MAJOR = 10
 _BINARY_PLATFORM_BY_FORMAT = {
     "elf": "linux",
     "pe": "windows",
@@ -993,6 +994,8 @@ def _android_posture(android_map: Mapping[str, Any]) -> dict[str, Any]:
         val = android_map.get(key)
         if isinstance(val, bool):
             posture[key] = val
+    if "allow_backup" in android_map and android_map["allow_backup"] is None:
+        posture["allow_backup"] = android_map.get("data_extraction_rules") is not True
     nsc = _submap(android_map, "network_security_config")
     effective_target_sdk = _opt_int(android_map.get("effective_target_sdk"))
     uses_cleartext = android_map.get("uses_cleartext_traffic")
@@ -1001,7 +1004,14 @@ def _android_posture(android_map: Mapping[str, Any]) -> dict[str, Any]:
         uses_cleartext if isinstance(uses_cleartext, bool) else None,
         effective_target_sdk,
     )
-    if nsc.get("base_trusts_user_cas") is True or bool(nsc.get("user_ca_domains")):
+    debug_overrides = (
+        android_map.get("debuggable") is True and nsc.get("debug_overrides_user_cas") is True
+    )
+    if (
+        nsc.get("base_trusts_user_cas") is True
+        or bool(nsc.get("user_ca_domains"))
+        or debug_overrides
+    ):
         posture["base_trusts_user_cas"] = True
     raw_exported = android_map.get("exported_components")
     if isinstance(raw_exported, list):
@@ -1091,18 +1101,56 @@ def _ios_ipc_signals(ios_map: Mapping[str, Any]) -> list[str]:
     return signals
 
 
-def _ios_posture(ios_map: Mapping[str, Any]) -> dict[str, Any]:
-    posture: dict[str, Any] = {}
-    if min_os := _opt_str(ios_map.get("min_os_version")):
-        posture["min_os_version"] = min_os
-    raw_ent = _submap(ios_map, "entitlements")
-    if isinstance(raw_ent.get("get_task_allow"), bool):
-        posture["get_task_allow"] = raw_ent["get_task_allow"]
-    raw_ats = _submap(ios_map, "ats")
-    if isinstance(raw_ats.get("allows_arbitrary_loads"), bool):
-        posture["ats_allows_arbitrary_loads"] = raw_ats["allows_arbitrary_loads"]
+def _supports_pre_ios10(min_os_version: str | None) -> bool:
+    if not min_os_version:
+        return False
+    major = min_os_version.strip().split(".", 1)[0]
+    return major.isdigit() and int(major) < _IOS_ATS_OVERRIDE_MIN_MAJOR
+
+
+def _apply_ios_ats_posture(
+    posture: dict[str, Any], raw_ats: Mapping[str, Any], min_os: str | None
+) -> None:
+    has_override = bool(
+        raw_ats.get("has_fine_grained_override") is True
+        or raw_ats.get("allows_local_networking") is True
+        or raw_ats.get("allows_arbitrary_loads_in_web_content") is True
+        or raw_ats.get("allows_arbitrary_loads_for_media") is True
+    )
+    pre_ios10 = _supports_pre_ios10(min_os)
+    raw_arbitrary = raw_ats.get("allows_arbitrary_loads")
+    if isinstance(raw_arbitrary, bool):
+        effective_arbitrary = raw_arbitrary and (not has_override or pre_ios10)
+        posture["ats_allows_arbitrary_loads"] = effective_arbitrary
+        if raw_arbitrary and has_override and pre_ios10:
+            posture["ats_arbitrary_loads_pre_ios10_only"] = True
+    if has_override:
+        posture["ats_has_ios10_override"] = True
+    for ats_key, posture_key in (
+        ("allows_local_networking", "ats_allows_local_networking"),
+        ("allows_arbitrary_loads_in_web_content", "ats_allows_arbitrary_loads_in_web_content"),
+        ("allows_arbitrary_loads_for_media", "ats_allows_arbitrary_loads_for_media"),
+    ):
+        if raw_ats.get(ats_key) is True:
+            posture[posture_key] = True
     if isinstance(raw_ats.get("exception_domains"), list):
         posture["ats_exception_domains_count"] = len(raw_ats["exception_domains"])
+
+
+def _ios_posture(ios_map: Mapping[str, Any]) -> dict[str, Any]:
+    posture: dict[str, Any] = {}
+    min_os = _opt_str(ios_map.get("min_os_version"))
+    if min_os:
+        posture["min_os_version"] = min_os
+    raw_ent = _submap(ios_map, "entitlements")
+    raw_mp = _submap(ios_map, "mobileprovision")
+    mp_gta = raw_mp.get("get_task_allow") is True
+    explicit_gta = raw_ent.get("explicit_get_task_allow")
+    if isinstance(raw_ent.get("get_task_allow"), bool) or mp_gta:
+        posture["get_task_allow"] = (raw_ent.get("get_task_allow") is True) or (
+            explicit_gta is not False and mp_gta
+        )
+    _apply_ios_ats_posture(posture, _submap(ios_map, "ats"), min_os)
     raw_enc = _submap(ios_map, "encryption")
     if isinstance(raw_enc.get("any_encrypted"), bool):
         posture["any_encrypted"] = raw_enc["any_encrypted"]

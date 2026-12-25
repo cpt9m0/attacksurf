@@ -1277,3 +1277,121 @@ def test_version_diff_preserves_multiple_native_component_versions(
     v3_inp = binary_summary.build_binary_summary_input(db_session, org.id, v3_scan.id)
     assert v3_inp.version_diff is not None
     assert v3_inp.version_diff.updated_components == ("OpenSSL: removed 1.0.2u",)
+
+
+def test_ios_posture_get_task_allow_mobileprovision_fallback_and_explicit_false(
+    db_session: Session,
+) -> None:
+    org = make_org(db_session, "bin-ios-gta-org")
+    _, fallback_scan = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="a",
+        details={
+            "upload": {"filename": "fb.ipa", "format_hint": "zip"},
+            "binary": {"format": "ipa", "slices": []},
+            "ios": {
+                "bundle_id": "com.acme.fb",
+                "entitlements": {"get_task_allow": False},
+                "mobileprovision": {"get_task_allow": True},
+            },
+        },
+    )
+    _, explicit_false_scan = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="b",
+        details={
+            "upload": {"filename": "ef.ipa", "format_hint": "zip"},
+            "binary": {"format": "ipa", "slices": []},
+            "ios": {
+                "bundle_id": "com.acme.ef",
+                "entitlements": {"get_task_allow": False, "explicit_get_task_allow": False},
+                "mobileprovision": {"get_task_allow": True},
+            },
+        },
+    )
+
+    fb_inp = binary_summary.build_binary_summary_input(db_session, org.id, fallback_scan.id)
+    assert fb_inp.facts.capabilities.mobile_posture["get_task_allow"] is True
+
+    ef_inp = binary_summary.build_binary_summary_input(db_session, org.id, explicit_false_scan.id)
+    assert ef_inp.facts.capabilities.mobile_posture["get_task_allow"] is False
+
+
+def test_ios_posture_ats_fine_grained_override_and_min_os_precedence(
+    db_session: Session,
+) -> None:
+    org = make_org(db_session, "bin-ios-ats-org")
+    _, ios14_override_scan = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="c",
+        details={
+            "upload": {"filename": "ios14-override.ipa", "format_hint": "zip"},
+            "binary": {"format": "ipa", "slices": []},
+            "ios": {
+                "bundle_id": "com.acme.ios14o",
+                "min_os_version": "14.0",
+                "ats": {
+                    "allows_arbitrary_loads": True,
+                    "has_fine_grained_override": True,
+                    "allows_local_networking": False,
+                },
+            },
+        },
+    )
+    _, ios9_override_scan = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="d",
+        details={
+            "upload": {"filename": "ios9-override.ipa", "format_hint": "zip"},
+            "binary": {"format": "ipa", "slices": []},
+            "ios": {
+                "bundle_id": "com.acme.ios9o",
+                "min_os_version": "9.3",
+                "ats": {
+                    "allows_arbitrary_loads": True,
+                    "has_fine_grained_override": True,
+                },
+            },
+        },
+    )
+    _, ios14_global_scan = _binary_scan(
+        db_session,
+        org.id,
+        digest_char="e",
+        details={
+            "upload": {"filename": "ios14-global.ipa", "format_hint": "zip"},
+            "binary": {"format": "ipa", "slices": []},
+            "ios": {
+                "bundle_id": "com.acme.ios14g",
+                "min_os_version": "14.0",
+                "ats": {
+                    "allows_arbitrary_loads": True,
+                    "has_fine_grained_override": False,
+                },
+            },
+        },
+    )
+
+    ios14_o = binary_summary.build_binary_summary_input(
+        db_session, org.id, ios14_override_scan.id
+    ).facts.capabilities.mobile_posture
+    assert ios14_o["ats_allows_arbitrary_loads"] is False
+    assert ios14_o["ats_has_ios10_override"] is True
+    assert "ats_arbitrary_loads_pre_ios10_only" not in ios14_o
+
+    ios9_o = binary_summary.build_binary_summary_input(
+        db_session, org.id, ios9_override_scan.id
+    ).facts.capabilities.mobile_posture
+    assert ios9_o["ats_allows_arbitrary_loads"] is True
+    assert ios9_o["ats_has_ios10_override"] is True
+    assert ios9_o["ats_arbitrary_loads_pre_ios10_only"] is True
+
+    ios14_g = binary_summary.build_binary_summary_input(
+        db_session, org.id, ios14_global_scan.id
+    ).facts.capabilities.mobile_posture
+    assert ios14_g["ats_allows_arbitrary_loads"] is True
+    assert "ats_has_ios10_override" not in ios14_g

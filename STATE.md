@@ -6,20 +6,18 @@
 
 ## Status
 
-PR #270 is open on `110-binary-ai-summary`. All three rounds of Codex P2 review feedback have been
-addressed locally with regression tests; awaiting push, Codex re-review, and squash-merge.
+PR #270 is open on `110-binary-ai-summary`. Round 4 of Codex P2 review feedback has been
+addressed locally with regression tests; awaiting verification, push, Codex re-review, and merge.
 
 ## Last task
 
-- Round 1 (`5ddce3d`): excluded macOS-only mitigations from IPA hardening summaries, compared
-  complete linked endpoint sets before capping version diffs, and reused `_ios_permissions` in
-  `_version_permissions`.
-- Round 2 (`84bcc67`): preserved relocatable ELF and 32-bit PE applicability exclusions in
-  hardening summaries, returned complete privacy SDK inventories for version diffs, and populated
-  Android SDK network/crypto capability libraries.
-- Round 3: matched vulnerable native components by scanner identity/evidence (canonical slug +
-  version set, vulnerable sorted first) and preserved complete version sets in `_version_components`
-  / `_diff_components`.
+- Round 1 (`5ddce3d`): IPA hardening exclusions, full endpoint diffs, iOS permission diffs.
+- Round 2 (`84bcc67`): relocatable ELF & 32-bit PE exclusions, full privacy SDK diffs, Android SDK
+  network/crypto capabilities.
+- Round 3 (`774fbb9`): vulnerable component identity/evidence matching and multi-version diffs.
+- Round 4: iOS `mobileprovision` fallback + `explicit_get_task_allow=False` precedence, iOS 10+
+  ATS fine-grained override handling, and Android `allow_backup=None` / `debug_overrides_user_cas`
+  parity with scanners.
 - Added regression tests for all rounds in `tests/integration/services/test_binary_summary.py`.
 
 ## Next step
