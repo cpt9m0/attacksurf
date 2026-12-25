@@ -14,6 +14,7 @@ from attacksurf.ai.schemas import (
     MIN_CHAIN_ASSETS,
     MIN_CHAIN_FINDINGS,
     StoredBinarySummary,
+    StoredCrossModuleRiskChain,
     StoredKeyRisk,
     StoredOrgExposureSummary,
     StoredRepoSummary,
@@ -386,13 +387,34 @@ def get_org_exposure_summary(session: Session, org_id: UUID) -> OrgExposureSumma
         prepare_org_risk_chains(chain_input).graph_digest if chain_input.candidates else None
     )
     resolved_chains = _resolve_org_risk_chains(session, org_id, stored) if stored else ()
+    filtered_summary = (
+        stored.model_copy(
+            update={
+                "risk_chains": [
+                    StoredCrossModuleRiskChain(
+                        title=chain.title,
+                        severity=chain.severity,
+                        priority=chain.priority,
+                        finding_ids=[item.finding_id for item in chain.findings],
+                        asset_ids=[asset.asset_id for asset in chain.assets],
+                        modules=list(chain.modules),
+                        why=chain.why,
+                        remediation=chain.remediation,
+                    )
+                    for chain in resolved_chains
+                ]
+            }
+        )
+        if stored is not None
+        else None
+    )
 
-    state, notice = _org_summary_state(latest_job, stored)
-    is_stale = stored is not None and current_digest != stored.graph_digest
+    state, notice = _org_summary_state(latest_job, filtered_summary)
+    is_stale = filtered_summary is not None and current_digest != filtered_summary.graph_digest
     return OrgExposureSummaryView(
         state=state,
         notice=notice,
-        summary=stored,
+        summary=filtered_summary,
         risk_chains=resolved_chains,
         candidate_count=candidate_count,
         is_stale=is_stale,

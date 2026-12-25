@@ -296,3 +296,59 @@ def test_risk_chains_input_rejects_duplicate_refs() -> None:
                 ),
             )
         )
+
+
+def test_graph_digest_changes_when_finding_id_changes_with_identical_redacted_payload() -> None:
+    a1, a2 = uuid4(), uuid4()
+    f1_old, f1_new, f2 = uuid4(), uuid4(), uuid4()
+
+    def _build(first_finding_id: UUID, secret_hex: str) -> OrgRiskChainsInput:
+        return OrgRiskChainsInput(
+            candidates=(
+                ChainCandidateInput(
+                    candidate_id="C1",
+                    modules=(RiskChainModule.CODE, RiskChainModule.WEB),
+                    assets=(
+                        ChainAssetInput("A1", a1, AssetType.REPO, "github.com/acme/api"),
+                        ChainAssetInput("A2", a2, AssetType.URL, "https://api.acme.example/"),
+                    ),
+                    edges=(ChainEdgeInput("A1", "A2", RelationKind.REFERENCES),),
+                    findings=(
+                        ChainFindingInput(
+                            "F1",
+                            first_finding_id,
+                            "A1",
+                            a1,
+                            RiskChainModule.CODE,
+                            "code.secrets.generic_api_key",
+                            "Hardcoded API key",
+                            Severity.HIGH,
+                            location=f"secret:{secret_hex}",
+                        ),
+                        ChainFindingInput(
+                            "F2",
+                            f2,
+                            "A2",
+                            a2,
+                            RiskChainModule.WEB,
+                            "web.components.known_vulnerable",
+                            "KEV CVE",
+                            Severity.CRITICAL,
+                            location="/",
+                        ),
+                    ),
+                ),
+            )
+        )
+
+    prepared_old = prepare_org_risk_chains(_build(f1_old, "a" * 64))
+    prepared_old_repeat = prepare_org_risk_chains(_build(f1_old, "a" * 64))
+    prepared_new = prepare_org_risk_chains(_build(f1_new, "b" * 64))
+
+    assert prepared_old.graph_digest == prepared_old_repeat.graph_digest
+    assert prepared_old.graph_digest != prepared_new.graph_digest
+    # Prompt payload itself stays identical and UUID-free.
+    assert prepared_old.messages == prepared_new.messages
+    joined = "\n".join(msg.content for msg in prepared_new.messages)
+    for uid in (a1, a2, f1_old, f1_new, f2):
+        assert str(uid) not in joined

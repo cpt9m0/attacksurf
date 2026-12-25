@@ -86,7 +86,7 @@ def summarize(self: TrackedTask, *, org_id: str, job_id: str) -> None:
         )
 
 
-@app.task(bind=True, base=TrackedTask, name="ai.org_risk_chains")
+@app.task(bind=True, base=TrackedTask, name="ai.org_risk_chains", mark_completed=False)
 def org_risk_chains(self: TrackedTask, *, org_id: str, job_id: str) -> None:
     """Rank and explain cross-module risk chains across the org's asset graph (#111)."""
     with runtime.session_factory()() as session:
@@ -96,5 +96,6 @@ def org_risk_chains(self: TrackedTask, *, org_id: str, job_id: str) -> None:
             UUID(job_id),
             runtime.settings(),
             retry_allowed=self.request.retries < (self.max_retries or 0),
+            queue=CeleryTaskQueue(app),
             resolver=runtime.dns_resolver(),
         )

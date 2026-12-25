@@ -322,34 +322,32 @@ def _select_bounded_assets(
     kept_nodes: set[UUID],
     adjacency: dict[UUID, set[UUID]],
     selected_findings: Sequence[GraphFinding],
-    assets_by_id: dict[UUID, GraphAsset],
 ) -> tuple[set[UUID], list[GraphFinding]]:
-    """Keep up to `MAX_CANDIDATE_ASSETS` nodes, preserving bridges between finding-bearing nodes."""
+    """Keep up to `MAX_CANDIDATE_ASSETS` connected nodes bridging finding-bearing nodes."""
     if len(kept_nodes) <= MAX_CANDIDATE_ASSETS:
         return set(kept_nodes), list(selected_findings)
 
     chosen_seeds = _rank_finding_asset_seeds(selected_findings)
-    selected_assets: set[UUID] = {chosen_seeds[0]} if chosen_seeds else set()
-    for seed in chosen_seeds[1:]:
-        if seed in selected_assets:
-            continue
-        if len(selected_assets) >= MAX_CANDIDATE_ASSETS:
-            break
-        path = _shortest_path(seed, selected_assets, kept_nodes, adjacency)
-        new_nodes = [node for node in path if node not in selected_assets]
-        if len(selected_assets) + len(new_nodes) <= MAX_CANDIDATE_ASSETS:
-            selected_assets.update(new_nodes)
-        else:
-            break
-
-    kept_findings = [f for f in selected_findings if f.asset_id in selected_assets]
-    if len({f.asset_id for f in kept_findings}) < MIN_COMPONENT_FINDING_ASSETS:
-        fallback = sorted(kept_nodes, key=lambda nid: _asset_sort_key(assets_by_id[nid]))[
-            :MAX_CANDIDATE_ASSETS
-        ]
-        selected_assets = set(fallback)
+    for root_seed in chosen_seeds:
+        selected_assets: set[UUID] = {root_seed}
+        for seed in chosen_seeds:
+            if seed in selected_assets:
+                continue
+            if len(selected_assets) >= MAX_CANDIDATE_ASSETS:
+                break
+            path = _shortest_path(seed, selected_assets, kept_nodes, adjacency)
+            if len(path) < 2 or path[-1] not in selected_assets:  # noqa: PLR2004
+                continue
+            new_nodes = [node for node in path if node not in selected_assets]
+            if len(selected_assets) + len(new_nodes) <= MAX_CANDIDATE_ASSETS:
+                selected_assets.update(new_nodes)
         kept_findings = [f for f in selected_findings if f.asset_id in selected_assets]
-    return selected_assets, kept_findings
+        if (
+            len(kept_findings) >= MIN_COMPONENT_FINDINGS
+            and len({f.asset_id for f in kept_findings}) >= MIN_COMPONENT_FINDING_ASSETS
+        ):
+            return selected_assets, kept_findings
+    return set(), []
 
 
 def _group_rank_key(
@@ -388,7 +386,7 @@ def _build_candidate_group(
     pruned_nodes = _prune_leaves(component, adjacency, comp_finding_assets)
     selected_findings = _select_balanced_findings(comp_findings)
     selected_assets, final_findings = _select_bounded_assets(
-        pruned_nodes, adjacency, selected_findings, assets_by_id
+        pruned_nodes, adjacency, selected_findings
     )
     if (
         len(final_findings) < MIN_COMPONENT_FINDINGS
@@ -410,6 +408,12 @@ def _build_candidate_group(
             key=lambda e: (e.from_asset_id, e.to_asset_id, e.kind.value),
         )
     )
+    final_adj: defaultdict[UUID, set[UUID]] = defaultdict(set)
+    for edge in group_edges:
+        final_adj[edge.from_asset_id].add(edge.to_asset_id)
+        final_adj[edge.to_asset_id].add(edge.from_asset_id)
+    if len(_connected_components(final_assets, final_adj)) != 1:
+        return None
     group_assets = tuple(sorted((assets_by_id[aid] for aid in final_assets), key=_asset_sort_key))
     group_findings = tuple(sorted(final_findings, key=_finding_sort_key))
     return CandidateChainGroup(

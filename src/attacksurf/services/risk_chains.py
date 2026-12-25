@@ -11,7 +11,7 @@ from uuid import UUID
 
 import structlog
 from pydantic import ValidationError
-from sqlalchemy import delete
+from sqlalchemy import delete, func
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, aliased
 
@@ -307,6 +307,49 @@ def stored_org_exposure_summary(
         return None
 
 
+def _finish_job_and_read_refresh(
+    session: Session,
+    org_id: UUID,
+    job_id: UUID,
+    *,
+    status: JobStatus,
+    error: str | None = None,
+) -> tuple[bool, bool]:
+    """Finish `job_id` under a row lock and return `(refresh_requested, refresh_force)`."""
+    locked = session.scalars(
+        scoped(Job, org_id).where(Job.id == job_id).with_for_update(),
+        execution_options={"populate_existing": True},
+    ).one_or_none()
+    if locked is None:
+        raise JobNotFound(str(job_id))
+    params = locked.parameters or {}
+    refresh_requested = bool(params.get("refresh_requested"))
+    refresh_force = bool(params.get("refresh_force"))
+    if locked.status not in jobs.FINISHED:
+        locked.status = status
+        locked.error = error
+        locked.finished_at = func.now()
+    return refresh_requested, refresh_force
+
+
+def _queue_followup_org_risk_chains(
+    session: Session,
+    queue: TaskQueue,
+    org_id: UUID,
+    *,
+    force: bool,
+) -> None:
+    """Queue a follow-up analysis best-effort so a broker blip never fails a completed job."""
+    try:
+        queue_org_risk_chains(session, queue, org_id, force=force)
+    except Exception as exc:
+        log.warning(
+            "follow-up org risk chains not queued",
+            org_id=str(org_id),
+            error=jobs.describe_error(exc),
+        )
+
+
 def queue_org_risk_chains(
     session: Session,
     queue: TaskQueue,
@@ -330,8 +373,19 @@ def queue_org_risk_chains(
         )
         .order_by(Job.created_at.desc(), Job.id.desc())
         .limit(1)
+        .with_for_update(),
+        execution_options={"populate_existing": True},
     ).first()
     if existing_job is not None:
+        if existing_job.status is JobStatus.RUNNING:
+            params = dict(existing_job.parameters or {})
+            params["refresh_requested"] = True
+            if force:
+                params["refresh_force"] = True
+            existing_job.parameters = params
+        elif force and not (existing_job.parameters or {}).get("force"):
+            existing_job.parameters = {**(existing_job.parameters or {}), "force": True}
+        session.commit()
         return existing_job
 
     if not force:
@@ -378,6 +432,7 @@ def run_org_risk_chains(
     settings: Settings,
     *,
     retry_allowed: bool,
+    queue: TaskQueue | None = None,
     resolver: DnsResolver | None = None,
     now: datetime | None = None,
 ) -> None:
@@ -388,18 +443,22 @@ def run_org_risk_chains(
     job = get_scoped(session, Job, job_id, org_id)
     if job is None:
         raise JobNotFound(str(job_id))
-    force = bool((job.parameters or {}).get("force"))
+    params = job.parameters or {}
+    force = bool(params.get("force") or params.get("refresh_force"))
 
     chain_input = build_org_risk_chains_input(session, org_id)
     if not chain_input.candidates:
         session.execute(delete(OrgExposureSummary).where(OrgExposureSummary.org_id == org_id))
-        session.commit()
-        jobs.mark_job_skipped(
+        refresh_requested, _ = _finish_job_and_read_refresh(
             session,
             org_id,
             job_id,
-            "No connected cross-module risk chain candidates found.",
+            status=JobStatus.SKIPPED,
+            error="No connected cross-module risk chain candidates found.",
         )
+        session.commit()
+        if queue is not None and refresh_requested:
+            _queue_followup_org_risk_chains(session, queue, org_id, force=False)
         return
 
     config = org_settings.enforce_triage_budget(
@@ -419,7 +478,12 @@ def run_org_risk_chains(
             and stored.prompt_version == ORG_RISK_CHAINS_PROMPT_VERSION
             and stored.model == config.model
         ):
-            session.rollback()
+            refresh_requested, refresh_force = _finish_job_and_read_refresh(
+                session, org_id, job_id, status=JobStatus.COMPLETED
+            )
+            session.commit()
+            if queue is not None and (refresh_requested or refresh_force):
+                _queue_followup_org_risk_chains(session, queue, org_id, force=refresh_force)
             return
 
     session.rollback()  # no transaction held during outbound LLM call
@@ -465,4 +529,9 @@ def run_org_risk_chains(
             set_={"graph_digest": prepared.graph_digest, "summary": payload},
         )
     )
+    _, refresh_force = _finish_job_and_read_refresh(
+        session, org_id, job_id, status=JobStatus.COMPLETED
+    )
     session.commit()
+    if queue is not None:
+        _queue_followup_org_risk_chains(session, queue, org_id, force=refresh_force)

@@ -1,10 +1,11 @@
 """Integration tests for cross-module risk-chains orchestration (#111)."""
 
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from uuid import UUID
 
 import pytest
-from pydantic import SecretStr
+from pydantic import BaseModel, SecretStr
 from sqlalchemy.orm import Session
 
 from attacksurf.ai.risk_chains import ORG_RISK_CHAINS_PROMPT_VERSION, ORG_RISK_CHAINS_PURPOSE
@@ -12,7 +13,7 @@ from attacksurf.ai.schemas import CrossModuleRiskChain, OrgExposureSummary, Tria
 from attacksurf.config import Settings
 from attacksurf.domain.assets import AssetSource, AssetType, RelationKind
 from attacksurf.domain.findings import FindingStatus, Severity
-from attacksurf.domain.llm import LLMUnavailable
+from attacksurf.domain.llm import LLMResult, LLMUnavailable, Message
 from attacksurf.domain.scans import JobStatus, ScanStatus
 from attacksurf.infra.db.models import Asset, Finding, Job, LLMUsage, Org
 from attacksurf.infra.db.models import OrgExposureSummary as Row
@@ -322,3 +323,189 @@ def test_run_summary_queues_org_risk_chains_after_scan_summary(
 
     queued_tasks = [name for name, _org_id, _job_id in queue.enqueued]
     assert risk_chains.ORG_RISK_CHAINS_TASK_NAME in queued_tasks
+
+
+def test_replacing_secret_finding_with_same_redacted_fields_invalidates_cache(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = _make_org(db_session, "secret-replace-org")
+    repo, sub, url, f_code_old, f_web = _build_repo_subdomain_url_graph(db_session, org.id)
+    f_code_old.location = f"secret:{'1' * 64}"
+    db_session.commit()
+
+    cand1 = risk_chains.build_org_risk_chains_input(db_session, org.id).candidates[0]
+    f_refs1 = [
+        next(f.ref for f in cand1.findings if f.finding_id == fid)
+        for fid in (f_code_old.id, f_web.id)
+    ]
+    a_refs1 = [
+        next(a.ref for a in cand1.assets if a.asset_id == aid) for aid in (repo.id, sub.id, url.id)
+    ]
+    provider = FakeLLMProvider(_reply(f_refs1, a_refs1))
+    monkeypatch.setattr(risk_chains, "build_provider", lambda _cfg: provider)
+
+    job1 = jobs.record_job(
+        db_session, org_id=org.id, scan_id=None, stage=risk_chains.ORG_RISK_CHAINS_STAGE
+    )
+    db_session.commit()
+    risk_chains.run_org_risk_chains(
+        db_session, org.id, job1.id, _settings(), retry_allowed=False, now=NOW
+    )
+    assert len(provider.calls) == 1
+    assert db_session.get_one(Job, job1.id).status is JobStatus.COMPLETED
+
+    # Replace the secret finding with identical rule/title/severity and another secret hash.
+    f_code_old.status = FindingStatus.FIXED
+    f_code_old.fixed_at = NOW
+    f_code_new = make_finding(
+        db_session,
+        org.id,
+        repo.id,
+        rule_id=f_code_old.rule_id,
+        title=f_code_old.title,
+        severity=f_code_old.severity,
+        location=f"secret:{'2' * 64}",
+    )
+    db_session.commit()
+
+    queue = RecordingPipelineQueue(db_session)
+    job2 = risk_chains.queue_org_risk_chains(db_session, queue, org.id, force=False)
+    assert job2 is not None
+    assert len(queue.enqueued) == 1
+
+    cand2 = risk_chains.build_org_risk_chains_input(db_session, org.id).candidates[0]
+    f_refs2 = [
+        next(f.ref for f in cand2.findings if f.finding_id == fid)
+        for fid in (f_code_new.id, f_web.id)
+    ]
+    a_refs2 = [
+        next(a.ref for a in cand2.assets if a.asset_id == aid) for aid in (repo.id, sub.id, url.id)
+    ]
+    provider.replies.append(_reply(f_refs2, a_refs2))
+    risk_chains.run_org_risk_chains(
+        db_session, org.id, job2.id, _settings(), retry_allowed=False, queue=queue, now=NOW
+    )
+
+    assert len(provider.calls) == 2
+    row = db_session.scalars(scoped(Row, org.id)).one()
+    stored = risk_chains.stored_org_exposure_summary(row)
+    assert stored is not None
+    assert stored.risk_chains[0].finding_ids == [f_code_new.id, f_web.id]
+    # Unchanged after second run: no extra follow-up job is queued.
+    assert len(queue.enqueued) == 1
+
+
+class _CallbackProvider:
+    def __init__(self, inner: FakeLLMProvider, on_call: Callable[[], object]) -> None:
+        self._inner = inner
+        self._on_call = on_call
+
+    def complete[T: BaseModel](
+        self,
+        messages: Sequence[Message],
+        *,
+        schema: type[T],
+        max_tokens: int,
+    ) -> LLMResult[T]:
+        self._on_call()
+        return self._inner.complete(messages, schema=schema, max_tokens=max_tokens)
+
+
+def test_refresh_requested_during_running_job_queues_followup_after_completion(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = _make_org(db_session, "overlap-org")
+    repo, sub, url, f_code, f_web = _build_repo_subdomain_url_graph(db_session, org.id)
+    cand = risk_chains.build_org_risk_chains_input(db_session, org.id).candidates[0]
+    f_refs = [
+        next(f.ref for f in cand.findings if f.finding_id == fid) for fid in (f_code.id, f_web.id)
+    ]
+    a_refs = [
+        next(a.ref for a in cand.assets if a.asset_id == aid) for aid in (repo.id, sub.id, url.id)
+    ]
+    queue = RecordingPipelineQueue(db_session)
+
+    # Queued job upgraded with manual force=True without creating a duplicate job.
+    queued_job = risk_chains.queue_org_risk_chains(db_session, queue, org.id, force=False)
+    assert queued_job is not None
+    upgraded = risk_chains.queue_org_risk_chains(db_session, queue, org.id, force=True)
+    assert upgraded is not None
+    assert upgraded.id == queued_job.id
+    assert (db_session.get_one(Job, queued_job.id).parameters or {}).get("force") is True
+    assert len(queue.enqueued) == 1
+
+    # Simulate an automatic refresh arriving while job1 is RUNNING and the graph changed.
+    job1 = db_session.get_one(Job, queued_job.id)
+    job1.status = JobStatus.RUNNING
+    job1.parameters = None
+    db_session.commit()
+    coalesced: list[Job | None] = []
+
+    def mutate_and_refresh() -> None:
+        make_finding(
+            db_session,
+            org.id,
+            url.id,
+            rule_id="web.headers.csp_missing",
+            title="Missing CSP header",
+            severity=Severity.LOW,
+        )
+        db_session.commit()
+        coalesced.append(risk_chains.queue_org_risk_chains(db_session, queue, org.id, force=False))
+
+    monkeypatch.setattr(
+        risk_chains,
+        "build_provider",
+        lambda _cfg: _CallbackProvider(FakeLLMProvider(_reply(f_refs, a_refs)), mutate_and_refresh),
+    )
+    risk_chains.run_org_risk_chains(
+        db_session, org.id, job1.id, _settings(), retry_allowed=False, queue=queue, now=NOW
+    )
+
+    assert len(coalesced) == 1
+    assert coalesced[0] is not None
+    assert coalesced[0].id == job1.id
+    assert db_session.get_one(Job, job1.id).status is JobStatus.COMPLETED
+    assert len(queue.enqueued) == 2
+    followup_id = queue.enqueued[1][2]
+    followup = db_session.get_one(Job, followup_id)
+    assert followup.status is JobStatus.QUEUED
+    assert followup.parameters is None
+
+    # Simulate a manual force=True refresh during a RUNNING job with no graph change.
+    followup.status = JobStatus.RUNNING
+    db_session.commit()
+    monkeypatch.setattr(
+        risk_chains,
+        "build_provider",
+        lambda _cfg: _CallbackProvider(
+            FakeLLMProvider(_reply(f_refs, a_refs)),
+            lambda: risk_chains.queue_org_risk_chains(db_session, queue, org.id, force=True),
+        ),
+    )
+    risk_chains.run_org_risk_chains(
+        db_session, org.id, followup.id, _settings(), retry_allowed=False, queue=queue, now=NOW
+    )
+
+    assert db_session.get_one(Job, followup.id).status is JobStatus.COMPLETED
+    assert len(queue.enqueued) == 3
+    forced_followup = db_session.get_one(Job, queue.enqueued[2][2])
+    assert forced_followup.parameters == {"force": True}
+
+    # Completing with no graph change and no pending refresh queues no further job.
+    forced_followup.status = JobStatus.RUNNING
+    db_session.commit()
+    monkeypatch.setattr(
+        risk_chains, "build_provider", lambda _cfg: FakeLLMProvider(_reply(f_refs, a_refs))
+    )
+    risk_chains.run_org_risk_chains(
+        db_session,
+        org.id,
+        forced_followup.id,
+        _settings(),
+        retry_allowed=False,
+        queue=queue,
+        now=NOW,
+    )
+    assert db_session.get_one(Job, forced_followup.id).status is JobStatus.COMPLETED
+    assert len(queue.enqueued) == 3

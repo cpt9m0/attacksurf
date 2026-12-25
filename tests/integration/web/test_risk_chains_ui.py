@@ -19,7 +19,7 @@ from attacksurf.domain.findings import FindingStatus, Severity
 from attacksurf.domain.llm import ProviderKind
 from attacksurf.domain.scans import JobStatus
 from attacksurf.infra.db.models import Finding, Job, OrgExposureSummary
-from attacksurf.services import jobs, risk_chains
+from attacksurf.services import jobs, risk_chains, summary_views
 from attacksurf.services.assets import record_asset, record_relation
 from tests.integration.factories import make_finding
 from tests.integration.web.test_findings_ui import _org_id, _signup
@@ -147,13 +147,21 @@ def test_fixed_finding_immediately_drops_chain_from_dashboard_and_api(
 ) -> None:
     alice_org = _org_id(db_session, "alice-chains@example.com")
     f1, _f2, _row = _seed_chain(db_session, alice_org)
+    fixed_id = str(f1.id)
 
     f1.status = FindingStatus.FIXED
     f1.fixed_at = NOW
     db_session.commit()
 
-    api_data = alice.get("/api/v1/exposure-summary").get_json()
+    resp = alice.get("/api/v1/exposure-summary")
+    api_data = resp.get_json()
     assert api_data["risk_chains"] == []
+    assert api_data["summary"] is not None
+    assert "risk_chains" not in api_data["summary"]
+    assert fixed_id not in resp.get_data(as_text=True)
+    view = summary_views.get_org_exposure_summary(db_session, alice_org)
+    assert view.summary is not None
+    assert view.summary.risk_chains == []
     html = alice.get("/dashboard/exposure-summary", headers=HTMX).get_data(as_text=True)
     assert "No compounding cross-module risk chains" in html
 

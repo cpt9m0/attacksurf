@@ -214,3 +214,62 @@ def test_finding_module_classification_and_fallbacks() -> None:
     assert finding_module("custom.rule", AssetType.BINARY) is RiskChainModule.BINARY
     assert finding_module("custom.rule", AssetType.URL) is RiskChainModule.WEB
     assert finding_module("custom.rule", AssetType.IP) is RiskChainModule.DNS
+
+
+def test_long_path_exceeding_asset_cap_with_early_sorting_endpoints_is_discarded() -> None:
+    start = _asset(AssetType.SUBDOMAIN, "a-start.acme.example")
+    end = _asset(AssetType.SUBDOMAIN, "b-end.acme.example")
+    intermediates = [_asset(AssetType.SUBDOMAIN, f"z{i:02d}.acme.example") for i in range(18)]
+    nodes = [start, *intermediates, end]
+    edges = [
+        GraphEdge(nodes[i].asset_id, nodes[i + 1].asset_id, RelationKind.REFERENCES)
+        for i in range(len(nodes) - 1)
+    ]
+    findings = [
+        _finding(start, "code.secrets.generic_api_key", Severity.HIGH),
+        _finding(end, "web.components.known_vulnerable", Severity.CRITICAL),
+    ]
+
+    assert group_candidate_chains(nodes, edges, findings) == ()
+
+
+def test_asset_cap_selects_connected_closer_pair_when_top_seed_is_too_far() -> None:
+    nodes = [_asset(AssetType.SUBDOMAIN, f"n{i:02d}.acme.example") for i in range(25)]
+    edges = [
+        GraphEdge(nodes[i].asset_id, nodes[i + 1].asset_id, RelationKind.REFERENCES)
+        for i in range(24)
+    ]
+    top = _finding(nodes[0], "web.components.known_vulnerable", Severity.CRITICAL, priority_rank=0)
+    near_a = _finding(nodes[22], "code.secrets.generic_api_key", Severity.HIGH, priority_rank=2)
+    near_b = _finding(nodes[24], "binary.secrets.generic_api_key", Severity.MEDIUM, priority_rank=3)
+
+    groups = group_candidate_chains(nodes, edges, [top, near_a, near_b])
+
+    assert len(groups) == 1
+    group = groups[0]
+    assert {a.asset_id for a in group.assets} == {
+        nodes[22].asset_id,
+        nodes[23].asset_id,
+        nodes[24].asset_id,
+    }
+    assert len(group.edges) == 2
+    assert {f.finding_id for f in group.findings} == {near_a.finding_id, near_b.finding_id}
+
+
+def test_asset_cap_skips_distant_second_seed_to_connect_closer_third_seed() -> None:
+    nodes = [_asset(AssetType.SUBDOMAIN, f"n{i:02d}.acme.example") for i in range(25)]
+    edges = [
+        GraphEdge(nodes[i].asset_id, nodes[i + 1].asset_id, RelationKind.REFERENCES)
+        for i in range(24)
+    ]
+    f1 = _finding(nodes[0], "web.components.known_vulnerable", Severity.CRITICAL, priority_rank=0)
+    f2 = _finding(nodes[24], "code.secrets.generic_api_key", Severity.HIGH, priority_rank=1)
+    f3 = _finding(nodes[3], "binary.secrets.generic_api_key", Severity.LOW, priority_rank=2)
+
+    groups = group_candidate_chains(nodes, edges, [f1, f2, f3])
+
+    assert len(groups) == 1
+    group = groups[0]
+    assert {a.asset_id for a in group.assets} == {nodes[i].asset_id for i in range(4)}
+    assert len(group.edges) == 3
+    assert {f.finding_id for f in group.findings} == {f1.finding_id, f3.finding_id}

@@ -302,7 +302,11 @@ def get_exposure_summary() -> Response:
         notice=view.notice,
         candidate_count=view.candidate_count,
         is_stale=view.is_stale,
-        summary=view.summary.model_dump(mode="json") if view.summary is not None else None,
+        summary=(
+            view.summary.model_dump(mode="json", exclude={"risk_chains"})
+            if view.summary is not None
+            else None
+        ),
         risk_chains=[_json(chain) for chain in view.risk_chains],
     )
 

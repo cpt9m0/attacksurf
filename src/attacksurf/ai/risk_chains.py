@@ -206,15 +206,27 @@ class _Redactor:
 
 
 def prepare_org_risk_chains(chain_input: OrgRiskChainsInput) -> PreparedOrgRiskChains:
-    """Build sanitized, UUID-free prompt messages and the deterministic `graph_digest`."""
+    """Build sanitized, UUID-free prompt messages and a local identity-aware `graph_digest`."""
     redactor = _Redactor()
     payload = {
         "candidate_chains": [
             _candidate_payload(candidate, redactor) for candidate in chain_input.candidates
         ]
     }
+    identity_map = [
+        {
+            "candidate_id": candidate.candidate_id,
+            "assets": [[asset.ref, str(asset.asset_id)] for asset in candidate.assets],
+            "findings": [
+                [finding.ref, str(finding.finding_id), str(finding.asset_id)]
+                for finding in candidate.findings
+            ],
+        }
+        for candidate in chain_input.candidates
+    ]
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-    digest_source = f"{ORG_RISK_CHAINS_PROMPT_VERSION}\n{canonical}".encode()
+    canonical_ids = json.dumps(identity_map, sort_keys=True, separators=(",", ":"))
+    digest_source = f"{ORG_RISK_CHAINS_PROMPT_VERSION}\n{canonical}\n{canonical_ids}".encode()
     graph_digest = hashlib.sha256(digest_source).hexdigest()
     block = scan_data_block(
         payload,
