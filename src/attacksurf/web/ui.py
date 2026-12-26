@@ -1,7 +1,7 @@
 """HTML UI blueprint (Jinja + HTMX pages)."""
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -28,10 +28,12 @@ from werkzeug.wrappers.response import Response as BaseResponse
 from attacksurf.domain.accounts import Role, has_role
 from attacksurf.domain.artifacts import ArtifactError, ArtifactStorageUnavailable
 from attacksurf.domain.assets import (
+    NOTABLE_TAG,
     AssetError,
     AssetNotFound,
     AssetType,
     InvalidAssetValue,
+    parse_tag_input,
 )
 from attacksurf.domain.findings import (
     FindingError,
@@ -344,11 +346,23 @@ def upload_binary() -> BaseResponse:
     return _upload("binary", "Choose a file to upload.", binaries.upload_binary)
 
 
-@bp.get("/assets/<uuid:asset_id>")
-def asset_detail(asset_id: UUID) -> Response:
-    tab = request.args.get("tab", "overview")
-    if tab not in dict(ASSET_TABS):
-        tab = "overview"
+def _valid_asset_tab(raw: str | None) -> str:
+    return raw if raw in dict(ASSET_TABS) else "overview"
+
+
+def _editable_tag_input(tags: Sequence[str]) -> str:
+    return ", ".join(tag for tag in tags if tag != NOTABLE_TAG)
+
+
+def _render_asset_detail(
+    asset_id: UUID,
+    *,
+    tab: str,
+    status: int = 200,
+    tags_editing: bool = False,
+    tags_input: str | None = None,
+    tags_error: str | None = None,
+) -> Response:
     session = get_session()
     try:
         detail = asset_views.get_asset_detail(session, _org_id(), asset_id)
@@ -370,6 +384,7 @@ def asset_detail(asset_id: UUID) -> Response:
     show_schedule = can_scan and tab == "overview"
     return render_page(
         "pages/asset_detail.html",
+        status=status,
         detail=detail,
         asset=asset,
         tab=tab,
@@ -392,8 +407,94 @@ def asset_detail(asset_id: UUID) -> Response:
         and asset.root_id is None
         and has_role(current_user.role, Role.ADMIN),
         profile_options=_profile_options(),
+        tags_editing=tags_editing,
+        tags_input=_editable_tag_input(asset.tags) if tags_input is None else tags_input,
+        tags_error=tags_error,
+        tags_saved=False,
         # Only roots carry a proof; a subdomain shows its root's, read-only.
         **(dict(ownership_context) if ownership_context else {}),
+    )
+
+
+@bp.get("/assets/<uuid:asset_id>")
+def asset_detail(asset_id: UUID) -> Response:
+    tab = _valid_asset_tab(request.args.get("tab"))
+    edit_tags = request.args.get("edit_tags") == "1"
+    return _render_asset_detail(asset_id, tab=tab, tags_editing=edit_tags)
+
+
+@bp.get("/assets/<uuid:asset_id>/tags")
+def asset_tags(asset_id: UUID) -> Response:
+    """Inline tag editor fragment (read or edit mode) for an asset's detail page."""
+    try:
+        asset = asset_views.get_asset(get_session(), _org_id(), asset_id)
+    except AssetNotFound:
+        abort(404)
+    return render_page(
+        "pages/_asset_tags.html",
+        asset=asset,
+        tab=_valid_asset_tab(request.args.get("tab")),
+        tags_editing=request.args.get("edit") == "1",
+        tags_input=_editable_tag_input(asset.tags),
+        tags_error=None,
+        tags_saved=False,
+    )
+
+
+@bp.post("/assets/<uuid:asset_id>/tags")
+def update_asset_tags(asset_id: UUID) -> BaseResponse:
+    """Update an asset's user-managed tags, returning the fragment for HTMX or redirecting."""
+    raw_input = request.form.get("tags", "")
+    tab = _valid_asset_tab(request.form.get("tab"))
+    session = get_session()
+    try:
+        assets_service.set_asset_tags(
+            session,
+            _org_id(),
+            asset_id,
+            parse_tag_input(raw_input),
+            actor_id=current_user.session_user.user_id,
+        )
+    except AssetNotFound:
+        abort(404)
+    except AssetError as exc:
+        if is_htmx_request():
+            try:
+                asset = asset_views.get_asset(session, _org_id(), asset_id)
+            except AssetNotFound:
+                abort(404)
+            return render_page(
+                "pages/_asset_tags.html",
+                status=422,
+                asset=asset,
+                tab=tab,
+                tags_editing=True,
+                tags_input=raw_input,
+                tags_error=str(exc),
+                tags_saved=False,
+            )
+        return _render_asset_detail(
+            asset_id,
+            tab=tab,
+            status=422,
+            tags_editing=True,
+            tags_input=raw_input,
+            tags_error=str(exc),
+        )
+    if is_htmx_request():
+        asset = asset_views.get_asset(session, _org_id(), asset_id)
+        return render_page(
+            "pages/_asset_tags.html",
+            asset=asset,
+            tab=tab,
+            tags_editing=False,
+            tags_input=_editable_tag_input(asset.tags),
+            tags_error=None,
+            tags_saved=True,
+        )
+    flash("Tags updated.", "success")
+    return redirect(
+        url_for("ui.asset_detail", asset_id=asset_id, tab=None if tab == "overview" else tab), 303
     )
 
 
@@ -1364,6 +1465,7 @@ def _assets_page(flt: AssetFilter, page: int, status: int = 200, **form: str) ->
     session = get_session()
     org_id = _org_id()
     roots = asset_views.list_root_domains(session, org_id)
+    tags = asset_views.list_tags(session, org_id)
     techs = list(asset_views.list_technologies(session, org_id))
     if flt.tech and flt.tech.casefold() not in {t.casefold() for t in techs}:
         techs.append(flt.tech)
@@ -1388,6 +1490,7 @@ def _assets_page(flt: AssetFilter, page: int, status: int = 200, **form: str) ->
         root_options=[("", "All roots")]
         + [(r.id, r.value if r.is_active else f"{r.value} (archived)") for r in roots],
         tech_options=[("", "All technologies")] + [(name, name) for name in techs],
+        tag_options=tags,
         status_options=[(s.value, s.value.capitalize()) for s in AssetStatus],
         add_value=form.get("add_value", ""),
         add_error=form.get("add_error"),

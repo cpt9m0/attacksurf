@@ -1526,6 +1526,13 @@ def patch_populated_ui(  # noqa: PLR0915
         )
         stack.enter_context(
             patch.object(
+                asset_views,
+                "list_tags",
+                lambda *_a, **_kw: ("cdn", "external", "production", "staging"),
+            )
+        )
+        stack.enter_context(
+            patch.object(
                 asset_views, "list_technologies", lambda *_a, **_kw: ("Nginx", "WordPress")
             )
         )

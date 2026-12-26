@@ -357,6 +357,15 @@ def list_root_domains(session: Session, org_id: UUID) -> tuple[RootOption, ...]:
     return tuple(RootOption(id=r.id, value=r.value, is_active=r.is_active) for r in roots)
 
 
+def list_tags(session: Session, org_id: UUID) -> tuple[str, ...]:
+    """Distinct tags currently applied to the org's assets, sorted alphabetically."""
+    tag_col = func.unnest(Asset.tags).label("tag")
+    rows = session.scalars(
+        scoped(Asset, org_id).with_only_columns(tag_col).distinct().order_by(tag_col)
+    ).all()
+    return tuple(row for row in rows if isinstance(row, str) and row)
+
+
 def list_technologies(session: Session, org_id: UUID) -> tuple[str, ...]:
     """Distinct fingerprinted technology names across the org's assets, sorted cleanly."""
     names: set[str] = set()
@@ -507,7 +516,7 @@ def _filter_conditions(flt: AssetFilter) -> list[ColumnElement[bool]]:
     if flt.root_id is not None:
         conditions.append(or_(Asset.id == flt.root_id, Asset.parent_id == flt.root_id))
     if flt.tag:
-        conditions.append(Asset.tags.contains([flt.tag]))
+        conditions.append(Asset.tags.contains([flt.tag.strip().lower()]))
     if flt.tech:
         tech_el = (
             func.jsonb_array_elements(Asset.details["technologies"])

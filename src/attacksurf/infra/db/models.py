@@ -28,7 +28,13 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from attacksurf.domain.accounts import Role
 from attacksurf.domain.artifacts import ArtifactKind
-from attacksurf.domain.assets import MAX_URL_LENGTH, AssetSource, AssetType, RelationKind
+from attacksurf.domain.assets import (
+    MAX_TAG_LENGTH,
+    MAX_URL_LENGTH,
+    AssetSource,
+    AssetType,
+    RelationKind,
+)
 from attacksurf.domain.findings import (
     FINGERPRINT_LENGTH,
     MAX_LOCATION_LENGTH,
@@ -162,7 +168,7 @@ class Asset(TenantScoped, Timestamps, Base):
     source: Mapped[AssetSource] = mapped_column(_str_enum(AssetSource, "asset_source"))
     parent_id: Mapped[UUID | None] = mapped_column(index=True)  # the root asset it was found under
     tags: Mapped[list[str]] = mapped_column(
-        ARRAY(String(50)), default=list, server_default=text("'{}'")
+        ARRAY(String(MAX_TAG_LENGTH)), default=list, server_default=text("'{}'")
     )
     first_seen: Mapped[datetime]
     last_seen: Mapped[datetime]

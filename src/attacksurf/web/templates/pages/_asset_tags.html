@@ -1,0 +1,42 @@
+{%- from "components/form.html" import csrf_field, form_field -%}
+{%- set active_tab = tab | default('overview') -%}
+{%- set tab_arg = None if active_tab == 'overview' else active_tab -%}
+<div id="asset-tags" class="meta-tags{% if tags_editing | default(false) %} meta-tags-editing{% endif %}">
+  <dt>Tags</dt>
+  <dd>
+    {%- if tags_editing | default(false) %}
+    <form id="asset-tags-form" class="form tag-editor-form" method="post"
+          action="{{ url_for('ui.update_asset_tags', asset_id=asset.id) }}"
+          hx-post="{{ url_for('ui.update_asset_tags', asset_id=asset.id) }}"
+          hx-target="#asset-tags" hx-swap="outerHTML" hx-disabled-elt="find button">
+      {{ csrf_field() }}
+      {%- if tab_arg %}
+      <input type="hidden" name="tab" value="{{ tab_arg }}">
+      {%- endif %}
+      {{ form_field("tags", "Edit tags", value=tags_input | default(''), error=tags_error | default(none),
+                    required=false, autocomplete="off", identifier=true, autofocus=true,
+                    placeholder="prod, team-payments",
+                    hint="Comma-separated, e.g. prod, team-payments. Up to 20 tags, 50 characters each.") }}
+      {%- if "notable" in asset.tags %}
+      <p class="field-hint">The <span class="tag tag-system">notable</span> tag is managed by AI exposure summaries and stays attached.</p>
+      {%- endif %}
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">Save tags</button>
+        <a class="btn btn-secondary"
+           href="{{ url_for('ui.asset_detail', asset_id=asset.id, tab=tab_arg) }}"
+           hx-get="{{ url_for('ui.asset_tags', asset_id=asset.id, tab=tab_arg) }}"
+           hx-target="#asset-tags" hx-swap="outerHTML">Cancel</a>
+      </div>
+    </form>
+    {%- else %}
+    <div class="tag-row">
+      {%- for tag in asset.tags %}<a class="tag{% if tag == 'notable' %} tag-system{% endif %}" href="{{ url_for('ui.assets', tag=tag) }}"{% if tag == 'notable' %} title="Managed by AI exposure summaries"{% endif %}>{{ tag }}</a>{% else %}<span class="muted">—</span>{% endfor %}
+      <a class="btn btn-ghost btn-sm"
+         href="{{ url_for('ui.asset_detail', asset_id=asset.id, tab=tab_arg, edit_tags='1') }}"
+         hx-get="{{ url_for('ui.asset_tags', asset_id=asset.id, edit='1', tab=tab_arg) }}"
+         hx-target="#asset-tags" hx-swap="outerHTML">Edit</a>
+      {%- if tags_saved | default(false) %}<span class="muted tag-saved" role="status">Saved</span>{% endif %}
+    </div>
+    {%- endif %}
+  </dd>
+</div>

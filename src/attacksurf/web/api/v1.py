@@ -134,6 +134,27 @@ def get_asset(asset_id: UUID) -> Response:
     return jsonify(_json(detail))
 
 
+@bp.put("/assets/<uuid:asset_id>/tags")
+def set_asset_tags(asset_id: UUID) -> Response:
+    """Replace an asset's user-managed tags (needs `X-CSRFToken`)."""
+    body = request.get_json(silent=True)
+    raw_tags = body.get("tags") if isinstance(body, dict) else None
+    if not isinstance(raw_tags, list) or not all(isinstance(item, str) for item in raw_tags):
+        return _error(422, 'Send {"tags": ["tag", ...]}.')
+    session = get_session()
+    try:
+        assets_service.set_asset_tags(
+            session,
+            _org_id(),
+            asset_id,
+            raw_tags,
+            actor_id=current_user.session_user.user_id,
+        )
+    except AssetError as exc:
+        return _asset_error(exc)
+    return jsonify(_json(asset_views.get_asset(session, _org_id(), asset_id)))
+
+
 @bp.get("/assets/<uuid:asset_id>/findings")
 def list_asset_findings(asset_id: UUID) -> Response:
     try:

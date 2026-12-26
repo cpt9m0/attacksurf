@@ -13,6 +13,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   the scheduler the container was OOM-killed in a loop (`#257`).
 
 ### Added
+- Manual asset tag editing (`#115`): added tag normalization, validation, deduplication, 20-tag /
+  50-char caps, and reserved `"notable"` enforcement (ADR 0030) in `domain/assets.py`;
+  transactional `set_asset_tags` service with `FOR UPDATE` locking, AI-managed `"notable"`
+  preservation, and `asset.tags_changed` audit logging (plus root-first locking in
+  `summary.apply_notable_tags`); `asset_views.list_tags` and case-insensitive tag filtering;
+  `PUT /api/v1/assets/<id>/tags`; CSP-safe inline HTMX tag editor (`pages/_asset_tags.html`,
+  `GET`/`POST /assets/<id>/tags`, non-JS fallback) on `/assets/<id>`; clickable `.tag` filter
+  links and `<datalist>` org tag suggestions on `/assets`; route-security matrix updated for
+  `PUT` routes.
 - Cross-module AI risk chains and org-level exposure summary (`#111`, ADR 0048): added pure
   deterministic asset-graph grouping in `domain/risk_chains.py` (traversing `references`,
   `serves`, and `resolves_to` with shared-IP hub guard, leaf pruning, and module-balanced caps),

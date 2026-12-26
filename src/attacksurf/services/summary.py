@@ -64,7 +64,7 @@ from attacksurf.ai.summary import (
     validate_summary,
 )
 from attacksurf.config import Settings
-from attacksurf.domain.assets import AssetType, RelationKind
+from attacksurf.domain.assets import NOTABLE_TAG, AssetType, RelationKind
 from attacksurf.domain.findings import ACTIVE_STATUSES, SEVERITY_RANK
 from attacksurf.domain.jobs import JobNotFound, TaskQueue
 from attacksurf.domain.llm import LLMConfig, LLMError, LLMUnavailable
@@ -87,8 +87,7 @@ from attacksurf.services.triage import stored_triage, triage_is_stale, url_conte
 
 log = structlog.get_logger(__name__)
 
-# Owned by AI exposure summaries (ADR 0030): reserve if manual tagging is added later.
-NOTABLE_TAG = "notable"
+# Owned by AI exposure summaries (ADR 0030); re-exported from domain.assets.
 _PRIORITY_ORDER = {priority: index for index, priority in enumerate(TriagePriority)}
 
 
@@ -474,10 +473,14 @@ def apply_notable_tags(
     another root's assets, or another organization's assets (ADR 0030).
     """
     flagged = set(notable_asset_ids)
+    # Root first (already locked by run_summary), then children by id, to avoid deadlocks with
+    # concurrent manual `set_asset_tags` edits while preventing lost tag updates.
     assets = session.scalars(
-        scoped(Asset, org_id).where(
-            (Asset.id == root_asset_id) | (Asset.parent_id == root_asset_id)
-        )
+        scoped(Asset, org_id)
+        .where((Asset.id == root_asset_id) | (Asset.parent_id == root_asset_id))
+        .order_by(Asset.parent_id.is_not(None), Asset.id)
+        .with_for_update(),
+        execution_options={"populate_existing": True},
     ).all()
     for asset in assets:
         current = list(asset.tags or ())

@@ -15,6 +15,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from attacksurf.domain.assets import (
+    NOTABLE_TAG,
     AssetNotFound,
     AssetSource,
     AssetType,
@@ -22,6 +23,7 @@ from attacksurf.domain.assets import (
     InvalidAssetValue,
     RelationKind,
     UrlAlreadyAdded,
+    normalize_asset_tags,
     normalize_asset_value,
     normalize_hostname,
 )
@@ -256,6 +258,52 @@ def archive_root_domain(
         )
     session.commit()
     return root
+
+
+def set_asset_tags(
+    session: Session,
+    org_id: UUID,
+    asset_id: UUID,
+    tags: Sequence[str],
+    *,
+    actor_id: UUID | None,
+) -> Asset:
+    """Replace an asset's user-managed tags, preserving AI-owned `notable`, and commit.
+
+    Validates and normalizes `tags` before taking the row lock so invalid input never waits on
+    another writer. Raises `InvalidAssetValue` for invalid or reserved tags and `AssetNotFound`
+    if the asset doesn't exist or belongs to another org.
+    """
+    user_tags = list(normalize_asset_tags(tags))
+    asset = session.scalars(
+        scoped(Asset, org_id).where(Asset.id == asset_id).with_for_update(),
+        execution_options={"populate_existing": True},
+    ).one_or_none()
+    if asset is None:
+        raise AssetNotFound("Asset not found.")
+    previous_tags = list(asset.tags or ())
+    had_notable = NOTABLE_TAG in previous_tags
+    next_tags = [*user_tags, NOTABLE_TAG] if had_notable else user_tags
+    if previous_tags == next_tags:
+        session.commit()
+        return asset
+    asset.tags = next_tags
+    audit(
+        session,
+        org_id,
+        "asset.tags_changed",
+        actor_id=actor_id,
+        target_type="asset",
+        target_id=str(asset.id),
+        details={
+            "value": asset.value,
+            "added": [tag for tag in next_tags if tag not in previous_tags],
+            "removed": [tag for tag in previous_tags if tag not in next_tags],
+            "tags": next_tags,
+        },
+    )
+    session.commit()
+    return asset
 
 
 def _lock_root(session: Session, org_id: UUID, root_id: UUID) -> Asset:

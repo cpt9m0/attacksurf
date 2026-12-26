@@ -96,11 +96,7 @@
       {%- if asset.open_findings %}{{ asset.open_findings }} {{ severity_badge(asset.max_severity) }}{% else %}None{%
       endif %}</dd>
   </div>
-  <div>
-    <dt>Tags</dt>
-    <dd>{% for tag in asset.tags %}<span class="tag">{{ tag }}</span>{% else %}<span class="muted">—</span>{% endfor %}
-    </dd>
-  </div>
+  {% include "pages/_asset_tags.html" %}
   {%- if not asset.root_id %}
   <div>
     <dt>Discovered under it</dt>

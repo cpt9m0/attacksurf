@@ -34,6 +34,7 @@ def _no_assets(monkeypatch: pytest.MonkeyPatch) -> None:
     empty = asset_views.AssetPage(items=(), page=1, pages=1, total=0)
     monkeypatch.setattr(asset_views, "list_assets", lambda *_args, **_kw: empty)
     monkeypatch.setattr(asset_views, "list_root_domains", lambda *_args, **_kw: ())
+    monkeypatch.setattr(asset_views, "list_tags", lambda *_args, **_kw: ())
     monkeypatch.setattr(asset_views, "list_technologies", lambda *_args, **_kw: ())
     empty_repos = repo_views.RepoPage(items=(), page=1, pages=1, total=0)
     monkeypatch.setattr(repo_views, "list_repositories", lambda *_args, **_kw: empty_repos)
