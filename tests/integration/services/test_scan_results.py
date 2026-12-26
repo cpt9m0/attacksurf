@@ -9,9 +9,16 @@ import pytest
 from sqlalchemy import Engine, delete, select
 from sqlalchemy.orm import Session
 
-from attacksurf.domain.assets import AssetNotFound, AssetSource, AssetType, RelationKind
+from attacksurf.domain.assets import (
+    AssetNotFound,
+    AssetReassigned,
+    AssetSource,
+    AssetType,
+    RelationKind,
+)
 from attacksurf.domain.events import FindingReopened
 from attacksurf.domain.findings import Confidence, EvidenceKind, FindingStatus, Severity
+from attacksurf.domain.references import StaticReference
 from attacksurf.domain.rules import Rule
 from attacksurf.domain.scanners import (
     AssetObservation,
@@ -22,7 +29,17 @@ from attacksurf.domain.scanners import (
     ScanOutput,
 )
 from attacksurf.domain.scans import JobStatus, ScanCancelled, ScanStatus, ScanTrigger
-from attacksurf.infra.db.models import Asset, AssetRelation, Evidence, Finding, Job, Org, Scan
+from attacksurf.domain.verification import VerificationMethod, VerificationStatus
+from attacksurf.infra.db.models import (
+    Asset,
+    AssetRelation,
+    Evidence,
+    Finding,
+    Job,
+    Org,
+    Scan,
+    Verification,
+)
 from attacksurf.infra.db.tenancy import scoped
 from attacksurf.services import assets as assets_service
 from attacksurf.services import scan_results as scan_results_service
@@ -1432,3 +1449,266 @@ def test_persist_never_deactivates_user_added_url_with_parent(
     assert user_url.is_active is True
     assert user_url.deactivated_at is None
     assert discovered_url.is_active is False
+
+
+def _make_domain_scan(session: Session, domain: str) -> Scan:
+    org = Org(name=domain, slug=f"org-{domain.replace('.', '-')}")
+    session.add(org)
+    session.flush()
+    root = assets_service.add_root_domain(session, org.id, domain, actor_id=None)
+    scan = Scan(
+        org_id=org.id,
+        root_asset_id=root.id,
+        profile="dns_passive",
+        status=ScanStatus.RUNNING,
+        triggered_by=ScanTrigger.USER,
+    )
+    session.add(scan)
+    session.flush()
+    return scan
+
+
+def test_persist_skips_assets_under_active_nested_root_without_consuming_cap(
+    db_session: Session, catalog: dict[str, Rule]
+) -> None:
+    scan = _make_domain_scan(db_session, "acme.example.com")
+    nested = assets_service.add_root_domain(
+        db_session, scan.org_id, "eng.acme.example.com", actor_id=None
+    )
+    root_ref = AssetRef(type=AssetType.DOMAIN, value="acme.example.com")
+    eng_ref = AssetRef(type=AssetType.SUBDOMAIN, value="eng.acme.example.com")
+    api_ref = AssetRef(type=AssetType.SUBDOMAIN, value="api.eng.acme.example.com")
+    url_ref = AssetRef(type=AssetType.URL, value="https://api.eng.acme.example.com/")
+    www_ref = AssetRef(type=AssetType.SUBDOMAIN, value="www.acme.example.com")
+    rule_id = next(iter(catalog))
+
+    persist_scan_output(
+        db_session,
+        scan,
+        scan.root_asset_id,
+        ScanOutput(
+            assets=(eng_ref, api_ref, url_ref, www_ref),
+            relations=(
+                DiscoveredRelation(
+                    from_asset=eng_ref, to_asset=root_ref, kind=RelationKind.SUBDOMAIN_OF
+                ),
+                DiscoveredRelation(
+                    from_asset=api_ref, to_asset=root_ref, kind=RelationKind.SUBDOMAIN_OF
+                ),
+                DiscoveredRelation(from_asset=api_ref, to_asset=url_ref, kind=RelationKind.SERVES),
+                DiscoveredRelation(
+                    from_asset=www_ref, to_asset=root_ref, kind=RelationKind.SUBDOMAIN_OF
+                ),
+            ),
+            observations=(AssetObservation(asset=api_ref, details={"dns": {"a": ["192.0.2.1"]}}),),
+            wildcard_zones=(eng_ref,),
+            findings=(
+                RawFinding(
+                    asset=api_ref,
+                    rule_id=rule_id,
+                    severity=Severity.LOW,
+                    confidence=Confidence.HIGH,
+                    location="",
+                ),
+            ),
+        ),
+        catalog=catalog,
+        discovered_limit=1,
+    )
+    db_session.refresh(nested)
+    assert nested.details == {}
+    rows = db_session.scalars(
+        select(Asset).where(Asset.org_id == scan.org_id, Asset.type != AssetType.DOMAIN)
+    ).all()
+    assert [(r.type, r.value) for r in rows] == [(AssetType.SUBDOMAIN, "www.acme.example.com")]
+    assert db_session.scalars(select(Finding).where(Finding.org_id == scan.org_id)).all() == []
+
+
+def test_persist_reclaims_discovered_assets_from_archived_nested_root(
+    db_session: Session, catalog: dict[str, Rule]
+) -> None:
+    scan = _make_domain_scan(db_session, "acme.example.com")
+    nested = assets_service.add_root_domain(
+        db_session, scan.org_id, "eng.acme.example.com", actor_id=None
+    )
+    child = assets_service.record_asset(
+        db_session,
+        scan.org_id,
+        AssetType.SUBDOMAIN,
+        "api.eng.acme.example.com",
+        source=AssetSource.DISCOVERED,
+        parent_id=nested.id,
+    )
+    assets_service.record_relation(
+        db_session, scan.org_id, child.id, nested.id, RelationKind.SUBDOMAIN_OF
+    )
+    db_session.commit()
+
+    assets_service.archive_root_domain(db_session, scan.org_id, nested.id, actor_id=None)
+    scan.started_at = datetime.now(UTC) + timedelta(seconds=1)
+    db_session.flush()
+
+    persist_scan_output(
+        db_session,
+        scan,
+        scan.root_asset_id,
+        ScanOutput(
+            assets=(AssetRef(type=AssetType.SUBDOMAIN, value="api.eng.acme.example.com"),),
+            relations=(
+                DiscoveredRelation(
+                    from_asset=AssetRef(type=AssetType.SUBDOMAIN, value="api.eng.acme.example.com"),
+                    to_asset=AssetRef(type=AssetType.DOMAIN, value="acme.example.com"),
+                    kind=RelationKind.SUBDOMAIN_OF,
+                ),
+            ),
+        ),
+        catalog=catalog,
+        discovered_limit=100,
+    )
+    db_session.refresh(child)
+    assert child.parent_id == scan.root_asset_id
+    assert child.is_active is True
+    edges = db_session.scalars(
+        select(AssetRelation).where(
+            AssetRelation.from_asset_id == child.id,
+            AssetRelation.kind == RelationKind.SUBDOMAIN_OF,
+        )
+    ).all()
+    assert [edge.to_asset_id for edge in edges] == [scan.root_asset_id]
+
+
+def test_persist_raises_asset_reassigned_when_input_moved_to_nested_root(
+    db_session: Session, catalog: dict[str, Rule]
+) -> None:
+    scan = _make_domain_scan(db_session, "acme.example.com")
+    api = _subdomain(db_session, scan, "api.eng.acme.example.com")
+    assets_service.add_root_domain(db_session, scan.org_id, "eng.acme.example.com", actor_id=None)
+    db_session.refresh(api)
+
+    with pytest.raises(AssetReassigned):
+        persist_scan_output(
+            db_session,
+            scan,
+            api.id,
+            ScanOutput(),
+            catalog=catalog,
+        )
+
+
+def test_persist_both_overlapping_roots_records_asset_and_finding_once(
+    db_session: Session, catalog: dict[str, Rule]
+) -> None:
+    parent_scan = _make_domain_scan(db_session, "acme.example.com")
+    nested = assets_service.add_root_domain(
+        db_session, parent_scan.org_id, "eng.acme.example.com", actor_id=None
+    )
+    nested_scan = Scan(
+        org_id=parent_scan.org_id,
+        root_asset_id=nested.id,
+        profile="dns_passive",
+        status=ScanStatus.RUNNING,
+        triggered_by=ScanTrigger.USER,
+    )
+    db_session.add(nested_scan)
+    db_session.flush()
+    api_ref = AssetRef(type=AssetType.SUBDOMAIN, value="api.eng.acme.example.com")
+    rule_id = next(iter(catalog))
+    finding = RawFinding(
+        asset=api_ref,
+        rule_id=rule_id,
+        severity=Severity.MEDIUM,
+        confidence=Confidence.HIGH,
+        location="",
+    )
+
+    persist_scan_output(
+        db_session,
+        parent_scan,
+        parent_scan.root_asset_id,
+        ScanOutput(assets=(api_ref,), findings=(finding,)),
+        catalog=catalog,
+    )
+    persist_scan_output(
+        db_session,
+        nested_scan,
+        nested.id,
+        ScanOutput(assets=(api_ref,), findings=(finding,)),
+        catalog=catalog,
+    )
+
+    api_rows = db_session.scalars(
+        select(Asset).where(
+            Asset.org_id == parent_scan.org_id,
+            Asset.type == AssetType.SUBDOMAIN,
+            Asset.value == "api.eng.acme.example.com",
+        )
+    ).all()
+    finding_rows = db_session.scalars(
+        select(Finding).where(Finding.org_id == parent_scan.org_id, Finding.rule_id == rule_id)
+    ).all()
+    assert len(api_rows) == 1
+    assert api_rows[0].parent_id == nested.id
+    assert len(finding_rows) == 1
+    assert finding_rows[0].asset_id == api_rows[0].id
+
+
+def test_persist_static_references_respects_unverified_nested_root(
+    db_session: Session, catalog: dict[str, Rule]
+) -> None:
+    now = datetime.now(UTC)
+    parent = assets_service.add_root_domain(
+        db_session,
+        make_scan(db_session, name="other.example.com").org_id,
+        "acme.example.com",
+        actor_id=None,
+    )
+    db_session.add(
+        Verification(
+            org_id=parent.org_id,
+            asset_id=parent.id,
+            method=VerificationMethod.DNS_TXT,
+            token="tok",
+            status=VerificationStatus.VERIFIED,
+            verified_at=now,
+            last_checked_at=now,
+            recheck_at=now + timedelta(hours=20),
+            expires_at=now + timedelta(hours=24),
+        )
+    )
+    assets_service.add_root_domain(db_session, parent.org_id, "eng.acme.example.com", actor_id=None)
+    repo = assets_service.record_asset(
+        db_session,
+        parent.org_id,
+        AssetType.REPO,
+        "upload/app",
+        source=AssetSource.USER,
+    )
+    scan = Scan(
+        org_id=parent.org_id,
+        root_asset_id=repo.id,
+        profile="code_static",
+        status=ScanStatus.RUNNING,
+        triggered_by=ScanTrigger.USER,
+    )
+    db_session.add(scan)
+    db_session.flush()
+
+    persist_scan_output(
+        db_session,
+        scan,
+        repo.id,
+        ScanOutput(
+            static_references=(
+                StaticReference(host="api.eng.acme.example.com", scheme="https"),
+                StaticReference(host="www.acme.example.com", scheme="https"),
+            )
+        ),
+        catalog=catalog,
+    )
+
+    subs = db_session.scalars(
+        select(Asset).where(Asset.org_id == parent.org_id, Asset.type == AssetType.SUBDOMAIN)
+    ).all()
+    assert [row.value for row in subs] == ["www.acme.example.com"]
+    db_session.refresh(repo)
+    assert repo.details["static_references"]["info_only"] == ["https://api.eng.acme.example.com"]

@@ -18,7 +18,12 @@ from attacksurf.domain.scans import ScanStatus, ScanTrigger
 from attacksurf.infra.db.models import Asset, Finding, Org, Scan
 from attacksurf.services import asset_views
 from attacksurf.services.asset_views import AssetFilter, AssetStatus
-from attacksurf.services.assets import archive_root_domain, record_asset, record_relation
+from attacksurf.services.assets import (
+    add_root_domain,
+    archive_root_domain,
+    record_asset,
+    record_relation,
+)
 
 T0 = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
 
@@ -423,3 +428,51 @@ def test_list_assets_filters_by_technology_and_detail_exposes_web_panels(
         ("nosniff", True),
         ("redirects_to_https", True),
     ]
+
+
+def test_asset_views_expose_enclosing_and_nested_roots_and_isolate_tenants(
+    db_session: Session,
+) -> None:
+    org_a = Org(name="alpha", slug="alpha")
+    org_b = Org(name="beta", slug="beta")
+    db_session.add_all([org_a, org_b])
+    db_session.flush()
+    top = add_root_domain(db_session, org_a.id, "example.com", actor_id=None)
+    mid = add_root_domain(db_session, org_a.id, "eng.example.com", actor_id=None)
+    leaf = add_root_domain(db_session, org_a.id, "dev.eng.example.com", actor_id=None)
+    add_root_domain(db_session, org_b.id, "ops.example.com", actor_id=None)
+
+    listed = {
+        item.value: item
+        for item in asset_views.list_assets(db_session, org_a.id, AssetFilter()).items
+    }
+    assert (
+        listed["example.com"].enclosing_root_id,
+        listed["example.com"].enclosing_root_value,
+    ) == (
+        None,
+        None,
+    )
+    assert (
+        listed["eng.example.com"].enclosing_root_id,
+        listed["eng.example.com"].enclosing_root_value,
+    ) == (
+        top.id,
+        "example.com",
+    )
+    assert (
+        listed["dev.eng.example.com"].enclosing_root_id,
+        listed["dev.eng.example.com"].enclosing_root_value,
+    ) == (mid.id, "eng.example.com")
+
+    top_detail = asset_views.get_asset_detail(db_session, org_a.id, top.id)
+    mid_detail = asset_views.get_asset_detail(db_session, org_a.id, mid.id)
+    assert [(r.id, r.value) for r in top_detail.nested_roots] == [(mid.id, "eng.example.com")]
+    assert [(r.id, r.value) for r in mid_detail.nested_roots] == [(leaf.id, "dev.eng.example.com")]
+
+    archive_root_domain(db_session, org_a.id, mid.id, actor_id=None)
+    assert asset_views.get_asset(db_session, org_a.id, mid.id).enclosing_root_id is None
+    assert asset_views.get_asset(db_session, org_a.id, leaf.id).enclosing_root_id == top.id
+    assert [
+        r.value for r in asset_views.get_asset_detail(db_session, org_a.id, top.id).nested_roots
+    ] == ["dev.eng.example.com"]

@@ -2,30 +2,33 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-25 · **Branch:** `115-asset-tag-editing` · **Issue:** #115 (Add tag editing for assets)
+**Updated:** 2026-12-25 · **Branch:** `117-overlapping-root-domains` · **Issue:** #117 (Handle overlapping root domains without duplicate assets)
 
 ## Status
 
-Implemented and verified #115 on branch `115-asset-tag-editing`; PR open for review.
+Implemented and verified #117 on branch `117-overlapping-root-domains`; PR open for review.
 
 ## Last task
 
-- Added domain tag validation and helpers (`normalize_tag`, `normalize_asset_tags`,
-  `parse_tag_input`, `MAX_TAG_LENGTH`, `MAX_ASSET_TAGS`, `NOTABLE_TAG`) in
-  `src/attacksurf/domain/assets.py` and reused `MAX_TAG_LENGTH` in `infra/db/models.py`.
-- Added transactional `services.assets.set_asset_tags` (`FOR UPDATE`, preserves AI-owned
-  `notable`, audits `asset.tags_changed`), deterministic locking in `summary.apply_notable_tags`,
-  `services.asset_views.list_tags`, and case-insensitive tag filtering.
-- Added `PUT /api/v1/assets/<id>/tags`, CSP-safe inline HTMX tag editor
-  (`pages/_asset_tags.html`, `GET`/`POST /assets/<id>/tags`, non-JS `?edit_tags=1`), clickable
-  `.tag` links, `<datalist>` org tag suggestions on `/assets`, and token-only CSS.
-- Updated `tests/integration/web/test_route_security.py` (including `PUT` support), added unit
-  and integration tests (including Postgres lock serialization), patched `list_tags` in no-DB
-  fixtures, and updated `DESIGN.md` and `CHANGELOG.md`.
+- Documented most-specific active root ownership in ADR 0049 (`docs/adr/0049-overlapping-root-domains.md`),
+  `docs/architecture.md`, `DESIGN.md`, and `CHANGELOG.md`.
+- Added hostname-hierarchy helpers and `AssetReassigned` in `src/attacksurf/domain/assets.py`.
+- Updated `src/attacksurf/services/assets.py` (`add_root_domain` deadlock-free locking, in-place
+  subdomain promotion, archived-root subdomain merging, descendant adoption, and unified
+  `_covering_root_domain`).
+- Updated `src/attacksurf/services/scan_results.py`, `scanner_jobs.py`, and
+  `static_references.py` to skip active nested roots before `discovered_limit`, reclaim
+  archived-root descendants, skip reassigned check jobs without false auto-fixes, and respect
+  active unverified nested roots.
+- Added additive `enclosing_root_id`, `enclosing_root_value`, and `nested_roots` to
+  `asset_views.py` / API v1 and rendered the relationship in `assets.html`, `asset_detail.html`,
+  and `ui.add_domain` flash messages.
+- Added unit and integration tests (including Postgres concurrency test) across domain,
+  services, views, API, and UI.
 
 ## Next step
 
-Monitor CI checks on the #115 PR and merge once approved.
+Monitor CI checks on the #117 PR and merge once approved.
 
 ## Open threads
 

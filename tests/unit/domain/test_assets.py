@@ -7,7 +7,12 @@ from attacksurf.domain.assets import (
     MAX_URL_LENGTH,
     AssetType,
     InvalidAssetValue,
+    enclosing_root_value,
+    hostname_is_under,
+    hostname_strictly_under,
+    hostname_suffixes,
     is_fetched_repository,
+    most_specific_root,
     normalize_asset_tags,
     normalize_asset_value,
     normalize_hostname,
@@ -15,7 +20,9 @@ from attacksurf.domain.assets import (
     normalize_tag,
     normalize_url,
     parse_tag_input,
+    strict_hostname_suffixes,
     upload_repo_value,
+    url_hostname,
 )
 
 
@@ -334,3 +341,51 @@ def test_normalize_asset_tags_dedupes_preserving_order_and_enforces_caps() -> No
 )
 def test_parse_tag_input(raw: str, expected: list[str]) -> None:
     assert parse_tag_input(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("host", "root", "under", "strict"),
+    [
+        ("example.com", "example.com", True, False),
+        ("eng.example.com", "example.com", True, True),
+        ("api.eng.example.com", "example.com", True, True),
+        ("notexample.com", "example.com", False, False),
+        ("example.com.evil.org", "example.com", False, False),
+        ("xn--bcher-kva.example", "example", True, True),
+    ],
+)
+def test_hostname_containment_helpers(host: str, root: str, under: bool, strict: bool) -> None:
+    assert hostname_is_under(host, root) is under
+    assert hostname_strictly_under(host, root) is strict
+
+
+def test_hostname_suffix_and_root_selection_helpers() -> None:
+    assert list(hostname_suffixes("api.eng.example.com")) == [
+        "api.eng.example.com",
+        "eng.example.com",
+        "example.com",
+    ]
+    assert strict_hostname_suffixes("api.eng.example.com") == ("eng.example.com", "example.com")
+    assert strict_hostname_suffixes("example.com") == ()
+
+    roots = {"example.com", "eng.example.com", "dev.eng.example.com", "other.org"}
+    assert most_specific_root("api.eng.example.com", roots) == "eng.example.com"
+    assert most_specific_root("eng.example.com", roots) == "eng.example.com"
+    assert most_specific_root("www.example.com", roots) == "example.com"
+    assert most_specific_root("notexample.com", roots) is None
+    assert enclosing_root_value("dev.eng.example.com", roots) == "eng.example.com"
+    assert enclosing_root_value("eng.example.com", roots) == "example.com"
+    assert enclosing_root_value("example.com", roots) is None
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://API.Eng.Example.com:8443/v1?a=1", "api.eng.example.com"),
+        ("https://example.com./", "example.com"),
+        ("http://192.0.2.1/admin", None),
+        ("http://[2001:db8::1]/", None),
+    ],
+)
+def test_url_hostname(url: str, expected: str | None) -> None:
+    assert url_hostname(url) == expected

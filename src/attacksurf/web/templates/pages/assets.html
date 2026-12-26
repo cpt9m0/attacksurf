@@ -113,7 +113,7 @@
       {{ row.type }}
       {%- elif key == "root" -%}
       {%- if row.root_id %}<a class="mono" href="{{ url_for('ui.asset_detail', asset_id=row.root_id) }}">{{
-        row.root_value }}</a>{% else %}<span class="muted">Root</span>{% endif %}
+        row.root_value }}</a>{% elif row.enclosing_root_id %}<span class="muted">Root · inside </span><a class="mono" href="{{ url_for('ui.asset_detail', asset_id=row.enclosing_root_id) }}">{{ row.enclosing_root_value }}</a>{% else %}<span class="muted">Root</span>{% endif %}
       {%- elif key == "tags" -%}
       {%- for tag in row.tags %}<a class="tag{% if tag == 'notable' %} tag-system{% endif %}" href="{{ url_for('ui.assets', tag=tag) }}">{{ tag }}</a>{% else %}<span class="muted">—</span>{% endfor %}
       {%- elif key == "last_seen" -%}

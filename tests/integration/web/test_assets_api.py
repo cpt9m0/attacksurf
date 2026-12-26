@@ -430,3 +430,20 @@ def test_put_asset_tags_requires_authentication(db_app: Flask) -> None:
     client = db_app.test_client()
 
     assert client.put(f"/api/v1/assets/{uuid7()}/tags", json={"tags": ["prod"]}).status_code == 401
+
+
+def test_overlapping_roots_api_fields_and_tenant_isolation(
+    alice: FlaskClient, bob: FlaskClient
+) -> None:
+    parent = _add(alice, "example.com")
+    nested = _add(alice, "eng.example.com")
+    _add(bob, "ops.example.com")
+
+    nested_asset = alice.get(f"/api/v1/assets/{nested['id']}").get_json()["asset"]
+    parent_detail = alice.get(f"/api/v1/assets/{parent['id']}").get_json()
+    assert nested_asset["enclosing_root_id"] == parent["id"]
+    assert nested_asset["enclosing_root_value"] == "example.com"
+    assert parent_detail["asset"]["enclosing_root_id"] is None
+    assert parent_detail["nested_roots"] == [
+        {"id": nested["id"], "is_active": True, "value": "eng.example.com"}
+    ]

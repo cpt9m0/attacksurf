@@ -10,11 +10,12 @@ from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from sqlalchemy import case, func, null, update
+from sqlalchemy import case, delete, func, null, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from attacksurf.domain.assets import (
+    MAX_ASSET_TAGS,
     NOTABLE_TAG,
     AssetNotFound,
     AssetSource,
@@ -23,17 +24,31 @@ from attacksurf.domain.assets import (
     InvalidAssetValue,
     RelationKind,
     UrlAlreadyAdded,
+    enclosing_root_value,
+    hostname_strictly_under,
+    most_specific_root,
     normalize_asset_tags,
     normalize_asset_value,
     normalize_hostname,
+    strict_hostname_suffixes,
+    url_hostname,
 )
+from attacksurf.domain.findings import ACTIVE_STATUSES, FindingStatus, finding_fingerprint
 from attacksurf.domain.ids import uuid7
 from attacksurf.domain.scanners import ALLOWED_WEB_PORTS
 from attacksurf.domain.scans import ScanScheduleDefault
 from attacksurf.domain.scope import ScopeError, check_public_hostname
 from attacksurf.domain.verification import OwnershipState, ownership_state
 from attacksurf.infra import public_suffix
-from attacksurf.infra.db.models import Asset, AssetRelation, Verification
+from attacksurf.infra.db.models import (
+    Asset,
+    AssetRelation,
+    Evidence,
+    Finding,
+    FindingObservation,
+    Job,
+    Verification,
+)
 from attacksurf.infra.db.tenancy import scoped
 from attacksurf.services.audit import audit
 from attacksurf.services.scan_schedules import seed_schedule
@@ -51,26 +66,60 @@ def add_root_domain(
     """Register a domain the org owns as a scan root, and commit.
 
     Accepts any name ScopeGuard would scan: registrable (`example.com`) or a subdomain the org
-    controls (`eng.example.com`). Re-adding an archived root restores it; what was discovered
-    under it stays inactive until a scan sees it again.
+    controls (`eng.example.com`). Overlapping roots are allowed: an existing discovered
+    subdomain with the same value is promoted in-place (or merged into a restored archived
+    root), and descendants whose most-specific active root is now this domain are adopted
+    (ADR 0049). Re-adding an archived root restores it; what was discovered under it stays
+    inactive until a scan sees it again.
     Raises `InvalidAssetValue` for names that can't be scanned and `DomainAlreadyAdded`.
     """
     name = _scannable_hostname(raw)
-    existing = session.scalars(
-        scoped(Asset, org_id).where(Asset.type == AssetType.DOMAIN, Asset.value == name)
-    ).one_or_none()
+    now = datetime.now(UTC)
+    existing, enclosing = _lock_root_and_enclosing(session, org_id, name)
     if existing is not None and existing.is_active and existing.source == AssetSource.USER:
         raise DomainAlreadyAdded(f"{name} is already in your assets.")
+    sub = session.scalars(
+        scoped(Asset, org_id)
+        .where(Asset.type == AssetType.SUBDOMAIN, Asset.value == name)
+        .with_for_update(),
+        execution_options={"populate_existing": True},
+    ).one_or_none()
+
+    promoted = False
     restored = existing is not None and not existing.is_active
-    asset = record_asset(session, org_id, AssetType.DOMAIN, name, source=AssetSource.USER)
-    _attach_orphan_urls(session, org_id, asset)
+    if existing is None and sub is not None:
+        asset = _promote_subdomain_to_root(session, org_id, sub, now=now)
+        promoted = True
+    elif existing is not None and sub is not None:
+        asset = record_asset(
+            session, org_id, AssetType.DOMAIN, name, source=AssetSource.USER, seen_at=now
+        )
+        asset.deactivated_by_scan_id = None
+        _merge_subdomain_into_root(session, org_id, sub=sub, target=asset)
+        promoted = True
+    else:
+        asset = record_asset(
+            session, org_id, AssetType.DOMAIN, name, source=AssetSource.USER, seen_at=now
+        )
+        if restored:
+            asset.deactivated_by_scan_id = None
+        session.flush()
+
+    adopted = _adopt_overlapping_assets(session, org_id, asset)
     seed_schedule(
         session,
         org_id=org_id,
         root_asset_id=asset.id,
         default=scan_default_frequency,
-        now=datetime.now(UTC),
+        now=now,
     )
+    details: dict[str, Any] = {"value": name}
+    if enclosing is not None:
+        details["enclosing_root"] = enclosing.value
+    if promoted:
+        details["promoted"] = True
+    if adopted:
+        details["adopted_assets"] = adopted
     audit(
         session,
         org_id,
@@ -78,7 +127,7 @@ def add_root_domain(
         actor_id=actor_id,
         target_type="asset",
         target_id=str(asset.id),
-        details={"value": name},
+        details=details,
     )
     session.commit()
     return asset
@@ -134,26 +183,381 @@ def add_url_asset(
     return asset
 
 
-def _attach_orphan_urls(session: Session, org_id: UUID, root: Asset) -> int:
-    """Attach active orphan user-added URLs whose hostname falls under ``root``."""
-    orphans = session.scalars(
-        scoped(Asset, org_id).where(
-            Asset.type == AssetType.URL,
-            Asset.source == AssetSource.USER,
-            Asset.parent_id.is_(None),
-            Asset.is_active.is_(True),
+def _lock_root_and_enclosing(
+    session: Session, org_id: UUID, name: str
+) -> tuple[Asset | None, Asset | None]:
+    """Lock any existing root for `name` plus active enclosing roots in `Asset.id` order.
+
+    Matches `archive_root_domain` and `persist_scan_output`, which lock the enclosing root
+    before touching its children; `add_root_domain` never locks `Scan` rows, so it cannot form
+    a deadlock cycle with either path (ADR 0049).
+    """
+    match_values = (name, *strict_hostname_suffixes(name))
+    locked = session.scalars(
+        scoped(Asset, org_id)
+        .where(
+            Asset.type == AssetType.DOMAIN,
+            Asset.value.in_(match_values),
+            (Asset.value == name) | (Asset.parent_id.is_(None) & Asset.is_active.is_(True)),
+        )
+        .order_by(Asset.id)
+        .with_for_update(),
+        execution_options={"populate_existing": True},
+    ).all()
+    by_value = {row.value: row for row in locked}
+    existing = by_value.get(name)
+    active_enclosing = {
+        row.value: row
+        for row in locked
+        if row.value != name and row.parent_id is None and row.is_active
+    }
+    enclosing_name = enclosing_root_value(name, active_enclosing)
+    return existing, active_enclosing.get(enclosing_name) if enclosing_name else None
+
+
+def _promote_subdomain_to_root(
+    session: Session, org_id: UUID, sub: Asset, *, now: datetime
+) -> Asset:
+    """Promote an existing discovered subdomain to a user root domain in-place.
+
+    Keeping the same UUID preserves findings (and their fingerprints), evidence, observations,
+    relations (other than `SUBDOMAIN_OF`), tags, details, and job history.
+    """
+    sub.type = AssetType.DOMAIN
+    sub.source = AssetSource.USER
+    sub.parent_id = None
+    sub.is_active = True
+    sub.deactivated_at = None
+    sub.deactivated_by_scan_id = None
+    sub.first_seen_scan_id = None
+    sub.last_seen = max(sub.last_seen, now)
+    sub.updated_at = func.now()
+    session.execute(
+        delete(AssetRelation).where(
+            AssetRelation.org_id == org_id,
+            AssetRelation.from_asset_id == sub.id,
+            AssetRelation.kind == RelationKind.SUBDOMAIN_OF,
+        )
+    )
+    session.flush()
+    return sub
+
+
+def _merge_subdomain_into_root(
+    session: Session, org_id: UUID, *, sub: Asset, target: Asset
+) -> None:
+    """Merge a duplicate discovered subdomain into a restored root and delete `sub`."""
+    target.first_seen = min(target.first_seen, sub.first_seen)
+    target.last_seen = max(target.last_seen, sub.last_seen)
+    target.deactivated_by_scan_id = None
+    target.tags = _merge_tags(target.tags, sub.tags)
+    target.details = _merge_details(target.details, sub.details)
+    _merge_asset_relations(session, org_id, sub_id=sub.id, target_id=target.id)
+    _merge_asset_findings(session, org_id, sub_id=sub.id, target_id=target.id)
+    session.execute(
+        update(Job).where(Job.org_id == org_id, Job.asset_id == sub.id).values(asset_id=target.id)
+    )
+    session.execute(
+        update(Asset)
+        .where(Asset.org_id == org_id, Asset.parent_id == sub.id)
+        .values(parent_id=target.id)
+    )
+    session.delete(sub)
+    session.flush()
+
+
+def _merge_tags(existing_tags: Sequence[str] | None, sub_tags: Sequence[str] | None) -> list[str]:
+    first = list(existing_tags or ())
+    second = list(sub_tags or ())
+    has_notable = NOTABLE_TAG in first or NOTABLE_TAG in second
+    user_tags = list(dict.fromkeys(tag for tag in (*first, *second) if tag != NOTABLE_TAG))[
+        :MAX_ASSET_TAGS
+    ]
+    return [*user_tags, NOTABLE_TAG] if has_notable else user_tags
+
+
+def _details_observed_at(details: object) -> datetime | None:
+    if not isinstance(details, dict):
+        return None
+    raw = details.get("observed_at")
+    if not isinstance(raw, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def _merge_details(
+    existing_details: dict[str, Any] | None, sub_details: dict[str, Any] | None
+) -> dict[str, Any]:
+    existing = dict(existing_details or {})
+    incoming = dict(sub_details or {})
+    if not incoming:
+        return existing
+    if not existing:
+        return incoming
+    existing_at = _details_observed_at(existing)
+    sub_at = _details_observed_at(incoming)
+    if sub_at is not None and (existing_at is None or sub_at >= existing_at):
+        return {**existing, **incoming}
+    return {**incoming, **existing}
+
+
+def _merge_asset_relations(
+    session: Session, org_id: UUID, *, sub_id: UUID, target_id: UUID
+) -> None:
+    relations = session.scalars(
+        scoped(AssetRelation, org_id).where(
+            (AssetRelation.from_asset_id == sub_id) | (AssetRelation.to_asset_id == sub_id)
         )
     ).all()
-    attached = 0
-    for row in orphans:
-        host = (urlsplit(row.value).hostname or "").rstrip(".").lower()
-        if host == root.value or host.endswith(f".{root.value}"):
+    if not relations:
+        return
+    rewritten: dict[tuple[UUID, UUID, RelationKind], tuple[datetime, datetime]] = {}
+    for rel in relations:
+        if rel.from_asset_id == sub_id and rel.kind is RelationKind.SUBDOMAIN_OF:
+            continue
+        new_from = target_id if rel.from_asset_id == sub_id else rel.from_asset_id
+        new_to = target_id if rel.to_asset_id == sub_id else rel.to_asset_id
+        if new_from == new_to:
+            continue
+        key = (new_from, new_to, rel.kind)
+        if key in rewritten:
+            first, last = rewritten[key]
+            rewritten[key] = (min(first, rel.first_seen), max(last, rel.last_seen))
+        else:
+            rewritten[key] = (rel.first_seen, rel.last_seen)
+    session.execute(
+        delete(AssetRelation).where(
+            AssetRelation.org_id == org_id,
+            (AssetRelation.from_asset_id == sub_id) | (AssetRelation.to_asset_id == sub_id),
+        )
+    )
+    session.flush()
+    if not rewritten:
+        return
+    stmt = insert(AssetRelation).values(
+        [
+            {
+                "id": uuid7(),
+                "org_id": org_id,
+                "from_asset_id": from_id,
+                "to_asset_id": to_id,
+                "kind": kind,
+                "first_seen": first_seen,
+                "last_seen": last_seen,
+            }
+            for (from_id, to_id, kind), (first_seen, last_seen) in rewritten.items()
+        ]
+    )
+    new = stmt.excluded
+    session.execute(
+        stmt.on_conflict_do_update(
+            index_elements=[
+                AssetRelation.org_id,
+                AssetRelation.from_asset_id,
+                AssetRelation.to_asset_id,
+                AssetRelation.kind,
+            ],
+            set_={
+                "first_seen": func.least(AssetRelation.first_seen, new.first_seen),
+                "last_seen": func.greatest(AssetRelation.last_seen, new.last_seen),
+            },
+        )
+    )
+
+
+def _merge_asset_findings(session: Session, org_id: UUID, *, sub_id: UUID, target_id: UUID) -> None:
+    findings = session.scalars(scoped(Finding, org_id).where(Finding.asset_id == sub_id)).all()
+    for src in findings:
+        new_fp = finding_fingerprint(org_id, target_id, src.rule_id, src.location)
+        dst = session.scalars(
+            scoped(Finding, org_id).where(Finding.fingerprint == new_fp)
+        ).one_or_none()
+        if dst is None:
+            src.asset_id = target_id
+            src.fingerprint = new_fp
+            session.flush()
+            continue
+        session.execute(
+            update(Evidence)
+            .where(Evidence.org_id == org_id, Evidence.finding_id == src.id)
+            .values(finding_id=dst.id)
+        )
+        dst_scans = select(FindingObservation.scan_id).where(
+            FindingObservation.org_id == org_id,
+            FindingObservation.finding_id == dst.id,
+        )
+        session.execute(
+            delete(FindingObservation).where(
+                FindingObservation.org_id == org_id,
+                FindingObservation.finding_id == src.id,
+                FindingObservation.scan_id.in_(dst_scans),
+            )
+        )
+        session.execute(
+            update(FindingObservation)
+            .where(
+                FindingObservation.org_id == org_id,
+                FindingObservation.finding_id == src.id,
+            )
+            .values(finding_id=dst.id)
+        )
+        if src.first_seen < dst.first_seen:
+            dst.first_seen = src.first_seen
+            dst.first_seen_scan_id = src.first_seen_scan_id
+        if src.last_seen > dst.last_seen:
+            dst.last_seen = src.last_seen
+            dst.last_seen_scan_id = src.last_seen_scan_id
+            dst.severity = src.severity
+            dst.confidence = src.confidence
+            dst.title = src.title
+            dst.description = src.description
+            dst.remediation = src.remediation
+            dst.references = list(src.references or ())
+            dst.suppressed = src.suppressed
+            dst.suppression_reason = src.suppression_reason
+            if src.evidence_digest is not None:
+                dst.evidence_digest = src.evidence_digest
+            if src.scanner is not None:
+                dst.scanner = src.scanner
+            if (
+                dst.status is FindingStatus.FIXED
+                and src.status in ACTIVE_STATUSES
+                and dst.fixed_at is not None
+                and dst.fixed_at < src.last_seen
+            ):
+                dst.status = FindingStatus.REGRESSED
+                dst.fixed_at = None
+        if dst.ai_triage is None and src.ai_triage is not None:
+            dst.ai_triage = src.ai_triage
+        session.delete(src)
+        session.flush()
+
+
+def _adopt_overlapping_assets(session: Session, org_id: UUID, root: Asset) -> int:
+    """Re-parent subdomains and URLs whose most-specific active root is now `root`.
+
+    Leaves assets owned by a more-specific active root untouched, preserves `is_active` and
+    `deactivated_at`, and rewrites `SUBDOMAIN_OF` edges for adopted subdomains.
+    """
+    active_roots = set(
+        session.scalars(
+            scoped(Asset, org_id)
+            .where(
+                Asset.type == AssetType.DOMAIN,
+                Asset.parent_id.is_(None),
+                Asset.is_active.is_(True),
+            )
+            .with_only_columns(Asset.value)
+        ).all()
+    )
+    active_roots.add(root.value)
+    sub_candidates = session.scalars(
+        scoped(Asset, org_id)
+        .where(
+            Asset.type == AssetType.SUBDOMAIN,
+            Asset.parent_id.is_distinct_from(root.id),
+            Asset.value.like(f"%.{_escape_like(root.value)}", escape="\\"),
+        )
+        .order_by(Asset.value)
+        .with_for_update(),
+        execution_options={"populate_existing": True},
+    ).all()
+    adopted_subs = [
+        row
+        for row in sub_candidates
+        if hostname_strictly_under(row.value, root.value)
+        and most_specific_root(row.value, active_roots) == root.value
+    ]
+    if adopted_subs:
+        sub_ids = [row.id for row in adopted_subs]
+        old_edges = session.scalars(
+            scoped(AssetRelation, org_id).where(
+                AssetRelation.from_asset_id.in_(sub_ids),
+                AssetRelation.kind == RelationKind.SUBDOMAIN_OF,
+            )
+        ).all()
+        edge_times: dict[UUID, tuple[datetime, datetime]] = {}
+        for edge in old_edges:
+            if edge.from_asset_id in edge_times:
+                first, last = edge_times[edge.from_asset_id]
+                edge_times[edge.from_asset_id] = (
+                    min(first, edge.first_seen),
+                    max(last, edge.last_seen),
+                )
+            else:
+                edge_times[edge.from_asset_id] = (edge.first_seen, edge.last_seen)
+        session.execute(
+            delete(AssetRelation).where(
+                AssetRelation.org_id == org_id,
+                AssetRelation.from_asset_id.in_(sub_ids),
+                AssetRelation.kind == RelationKind.SUBDOMAIN_OF,
+                AssetRelation.to_asset_id != root.id,
+            )
+        )
+        for row in adopted_subs:
             row.parent_id = root.id
-            attached += 1
-    return attached
+        session.flush()
+        stmt = insert(AssetRelation).values(
+            [
+                {
+                    "id": uuid7(),
+                    "org_id": org_id,
+                    "from_asset_id": row.id,
+                    "to_asset_id": root.id,
+                    "kind": RelationKind.SUBDOMAIN_OF,
+                    "first_seen": edge_times.get(row.id, (row.first_seen, row.last_seen))[0],
+                    "last_seen": edge_times.get(row.id, (row.first_seen, row.last_seen))[1],
+                }
+                for row in adopted_subs
+            ]
+        )
+        new = stmt.excluded
+        session.execute(
+            stmt.on_conflict_do_update(
+                index_elements=[
+                    AssetRelation.org_id,
+                    AssetRelation.from_asset_id,
+                    AssetRelation.to_asset_id,
+                    AssetRelation.kind,
+                ],
+                set_={
+                    "first_seen": func.least(AssetRelation.first_seen, new.first_seen),
+                    "last_seen": func.greatest(AssetRelation.last_seen, new.last_seen),
+                },
+            )
+        )
+
+    url_candidates = session.scalars(
+        scoped(Asset, org_id)
+        .where(
+            Asset.type == AssetType.URL,
+            Asset.parent_id.is_distinct_from(root.id),
+        )
+        .order_by(Asset.value)
+        .with_for_update(),
+        execution_options={"populate_existing": True},
+    ).all()
+    adopted_urls = 0
+    for row in url_candidates:
+        if row.parent_id is None and not row.is_active:
+            continue
+        host = url_hostname(row.value)
+        if host is not None and most_specific_root(host, active_roots) == root.value:
+            row.parent_id = root.id
+            adopted_urls += 1
+    return len(adopted_subs) + adopted_urls
+
+
+def _escape_like(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _covering_root_domain(session: Session, org_id: UUID, host: str) -> tuple[Asset | None, bool]:
+    """Return the most-specific active root domain covering `host` and its verification state."""
     roots = session.scalars(
         scoped(Asset, org_id).where(
             Asset.type == AssetType.DOMAIN,
@@ -161,36 +565,18 @@ def _covering_root_domain(session: Session, org_id: UUID, host: str) -> tuple[As
             Asset.is_active.is_(True),
         )
     ).all()
-    candidates = [root for root in roots if host == root.value or host.endswith(f".{root.value}")]
-    if not candidates:
+    by_value = {root.value: root for root in roots}
+    best_value = most_specific_root(host, by_value)
+    if best_value is None:
         return None, False
-    verifications = {
-        v.asset_id: v
-        for v in session.scalars(
-            scoped(Verification, org_id).where(
-                Verification.asset_id.in_([root.id for root in candidates])
-            )
-        ).all()
-    }
-    now = datetime.now(UTC)
-    ranked = sorted(
-        candidates,
-        key=lambda root: (
-            ownership_state(
-                verifications[root.id].status if root.id in verifications else None,
-                verifications[root.id].expires_at if root.id in verifications else None,
-                now,
-            )
-            is OwnershipState.VERIFIED,
-            len(root.value),
-        ),
-        reverse=True,
-    )
-    best = ranked[0]
-    best_v = verifications.get(best.id)
+    best = by_value[best_value]
+    best_v = session.scalars(
+        scoped(Verification, org_id).where(Verification.asset_id == best.id)
+    ).one_or_none()
     verified = (
         best_v is not None
-        and ownership_state(best_v.status, best_v.expires_at, now) is OwnershipState.VERIFIED
+        and ownership_state(best_v.status, best_v.expires_at, datetime.now(UTC))
+        is OwnershipState.VERIFIED
     )
     return best, verified
 

@@ -4,6 +4,7 @@ Results are frozen dataclasses, so `web/` renders and serializes them without to
 """
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -15,7 +16,13 @@ import idna
 from sqlalchemy import ColumnElement, Select, case, exists, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
-from attacksurf.domain.assets import AssetNotFound, AssetSource, AssetType, RelationKind
+from attacksurf.domain.assets import (
+    AssetNotFound,
+    AssetSource,
+    AssetType,
+    RelationKind,
+    enclosing_root_value,
+)
 from attacksurf.domain.findings import (
     ACTIVE_STATUSES,
     SEVERITY_RANK,
@@ -84,6 +91,8 @@ class AssetRow:
     open_findings: int
     max_severity: Severity | None  # worst open finding
     verification: OwnershipState  # expired while the row still says verified is shown as such
+    enclosing_root_id: UUID | None = None
+    enclosing_root_value: str | None = None
 
 
 @dataclass(frozen=True)
@@ -173,6 +182,13 @@ class HeaderCheckRow:
 
 
 @dataclass(frozen=True)
+class RootOption:
+    id: UUID
+    value: str
+    is_active: bool
+
+
+@dataclass(frozen=True)
 class AssetDetail:
     asset: AssetRow
     outgoing: tuple[RelationRow, ...]  # this asset --kind--> peer
@@ -185,6 +201,7 @@ class AssetDetail:
     technologies: tuple[TechnologyView, ...] = ()
     tls: TlsDetails | None = None
     security_headers: tuple[HeaderCheckRow, ...] = ()
+    nested_roots: tuple[RootOption, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -211,13 +228,6 @@ class ScanRow:
     finished_at: datetime | None
 
 
-@dataclass(frozen=True)
-class RootOption:
-    id: UUID
-    value: str
-    is_active: bool
-
-
 def list_assets(session: Session, org_id: UUID, flt: AssetFilter, page: int = 1) -> AssetPage:
     """One page of the org's assets, each root followed by what was discovered under it."""
     conditions = _filter_conditions(flt)
@@ -237,8 +247,16 @@ def list_assets(session: Session, org_id: UUID, flt: AssetFilter, page: int = 1)
         .limit(PAGE_SIZE)
         .offset((page - 1) * PAGE_SIZE)
     ).all()
+    active_roots = (
+        _active_domain_roots(session, org_id)
+        if any(
+            row[0].type is AssetType.DOMAIN and row[0].parent_id is None and row[0].is_active
+            for row in rows
+        )
+        else {}
+    )
     return AssetPage(
-        items=tuple(_asset_row(row) for row in rows),
+        items=tuple(_asset_row(row, active_roots) for row in rows),
         page=page,
         pages=pages,
         total=total,
@@ -251,13 +269,20 @@ def get_asset(session: Session, org_id: UUID, asset_id: UUID) -> AssetRow:
     row = session.execute(stmt.where(Asset.id == asset_id)).one_or_none()
     if row is None:
         raise AssetNotFound("Asset not found.")
-    return _asset_row(row)
+    asset = row[0]
+    active_roots = (
+        _active_domain_roots(session, org_id)
+        if asset.type is AssetType.DOMAIN and asset.parent_id is None and asset.is_active
+        else {}
+    )
+    return _asset_row(row, active_roots)
 
 
 def get_asset_detail(session: Session, org_id: UUID, asset_id: UUID) -> AssetDetail:
     """The asset with its relation edges in both directions. Raises `AssetNotFound`."""
     asset = get_asset(session, org_id, asset_id)
     discovered = 0
+    nested_roots: tuple[RootOption, ...] = ()
     if asset.root_id is None:
         discovered = (
             session.scalar(
@@ -267,6 +292,13 @@ def get_asset_detail(session: Session, org_id: UUID, asset_id: UUID) -> AssetDet
             )
             or 0
         )
+        if asset.type is AssetType.DOMAIN and asset.is_active:
+            active_roots = _active_domain_roots(session, org_id)
+            nested_roots = tuple(
+                RootOption(id=root_id, value=value, is_active=True)
+                for value, root_id in sorted(active_roots.items())
+                if value != asset.value and enclosing_root_value(value, active_roots) == asset.value
+            )
     details = session.scalar(
         scoped(Asset, org_id).where(Asset.id == asset_id).with_only_columns(Asset.details)
     )
@@ -284,6 +316,7 @@ def get_asset_detail(session: Session, org_id: UUID, asset_id: UUID) -> AssetDet
         technologies=_technologies(details),
         tls=_tls_details(details),
         security_headers=_security_header_rows(details),
+        nested_roots=nested_roots,
     )
 
 
@@ -468,7 +501,21 @@ def _asset_verification(
     return ownership_state(verification, expires_at, now)
 
 
-def _asset_row(row: Any) -> AssetRow:
+def _active_domain_roots(session: Session, org_id: UUID) -> dict[str, UUID]:
+    """Active root domain values mapped to their asset IDs for hierarchy display."""
+    rows = session.execute(
+        scoped(Asset, org_id)
+        .where(
+            Asset.type == AssetType.DOMAIN,
+            Asset.parent_id.is_(None),
+            Asset.is_active.is_(True),
+        )
+        .with_only_columns(Asset.value, Asset.id)
+    ).all()
+    return dict(rows)
+
+
+def _asset_row(row: Any, active_roots: Mapping[str, UUID] | None = None) -> AssetRow:
     (
         asset,
         root_value,
@@ -481,6 +528,17 @@ def _asset_row(row: Any) -> AssetRow:
         parent_verification,
         parent_expires_at,
     ) = row
+    enclosing_id: UUID | None = None
+    enclosing_value: str | None = None
+    if (
+        active_roots
+        and asset.type is AssetType.DOMAIN
+        and asset.parent_id is None
+        and asset.is_active
+    ):
+        enclosing_value = enclosing_root_value(asset.value, active_roots)
+        if enclosing_value is not None:
+            enclosing_id = active_roots[enclosing_value]
     now = datetime.now(UTC)
     return AssetRow(
         id=asset.id,
@@ -506,6 +564,8 @@ def _asset_row(row: Any) -> AssetRow:
             parent_verification=parent_verification,
             parent_expires_at=parent_expires_at,
         ),
+        enclosing_root_id=enclosing_id,
+        enclosing_root_value=enclosing_value,
     )
 
 

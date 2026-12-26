@@ -13,6 +13,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [S
   the scheduler the container was OOM-killed in a loop (`#257`).
 
 ### Added
+- Overlapping root domain handling (`#117`, ADR 0049): allowed nested root domains (e.g.
+  `example.com` and `eng.example.com`) under most-specific active root ownership with no DB
+  migration; added hostname-hierarchy helpers and `AssetReassigned` in `domain/assets.py`;
+  updated `add_root_domain` to lock enclosing roots in `Asset.id` order, promote matching
+  discovered subdomains in-place (or merge them into a restored archived root including findings,
+  relations, tags, details, and jobs), and adopt overlapping `SUBDOMAIN`/`URL` descendants
+  without stealing from deeper active roots; updated `persist_scan_output`, `run_check`, and
+  `record_static_references` to filter active nested roots before the discovery cap, reclaim
+  archived-root children, skip reassigned in-flight checks without false auto-fixes, and shadow
+  verified enclosing roots with active unverified nested roots; exposed `enclosing_root_id`,
+  `enclosing_root_value`, and `nested_roots` in asset views, JSON API, `/assets`,
+  `/assets/<id>`, and nested-root flash messages.
 - Manual asset tag editing (`#115`): added tag normalization, validation, deduplication, 20-tag /
   50-char caps, and reserved `"notable"` enforcement (ADR 0030) in `domain/assets.py`;
   transactional `set_asset_tags` service with `FOR UPDATE` locking, AI-managed `"notable"`
