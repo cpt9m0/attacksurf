@@ -2,24 +2,30 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-25 · **Branch:** `main` · **Issue:** Dependabot PRs #266–#269
+**Updated:** 2026-12-25 · **Branch:** `115-asset-tag-editing` · **Issue:** #115 (Add tag editing for assets)
 
 ## Status
 
-All 4 open Dependabot PRs (#266, #267, #268, #269) merged to `main` (following #111 / PR #271).
+Implemented and verified #115 on branch `115-asset-tag-editing`; PR open for review.
 
 ## Last task
 
-- Squash-merged compose image bumps: PR #266 (`postgres:18` digest), PR #267
-  (`cloudflare/cloudflared` 2026.12.0 → 2026.12.2), and PR #268 (`axllent/mailpit` v1.34 → v1.35).
-- Merged `origin/main` into PR #269 (`python:3.15-slim` digest `b70a7fb` → `614f360` across all 9
-  Dockerfiles) and refreshed `sandbox-images.lock` with the 7 multi-arch OCI digests verified by
-  CI's `analyzer-lock` job.
+- Added domain tag validation and helpers (`normalize_tag`, `normalize_asset_tags`,
+  `parse_tag_input`, `MAX_TAG_LENGTH`, `MAX_ASSET_TAGS`, `NOTABLE_TAG`) in
+  `src/attacksurf/domain/assets.py` and reused `MAX_TAG_LENGTH` in `infra/db/models.py`.
+- Added transactional `services.assets.set_asset_tags` (`FOR UPDATE`, preserves AI-owned
+  `notable`, audits `asset.tags_changed`), deterministic locking in `summary.apply_notable_tags`,
+  `services.asset_views.list_tags`, and case-insensitive tag filtering.
+- Added `PUT /api/v1/assets/<id>/tags`, CSP-safe inline HTMX tag editor
+  (`pages/_asset_tags.html`, `GET`/`POST /assets/<id>/tags`, non-JS `?edit_tags=1`), clickable
+  `.tag` links, `<datalist>` org tag suggestions on `/assets`, and token-only CSS.
+- Updated `tests/integration/web/test_route_security.py` (including `PUT` support), added unit
+  and integration tests (including Postgres lock serialization), patched `list_tags` in no-DB
+  fixtures, and updated `DESIGN.md` and `CHANGELOG.md`.
 
 ## Next step
 
-Pick the next open issue (#117 overlapping root domains, #115 asset tag editing, or #32 sponsorship
-links) or address one of the open production/deploy threads below.
+Monitor CI checks on the #115 PR and merge once approved.
 
 ## Open threads
 

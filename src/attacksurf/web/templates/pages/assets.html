@@ -77,7 +77,13 @@
     {{ select_field("type", "Type", type_options, flt.type or "") }}
     {{ select_field("root", "Root domain", root_options, flt.root_id or "") }}
     {{ select_field("tech", "Technology", tech_options, flt.tech or "") }}
-    {{ form_field("tag", "Tag", value=flt.tag or "", required=false, autocomplete="off") }}
+    {{ form_field("tag", "Tag", value=flt.tag or "", required=false, autocomplete="off",
+                  list_id="asset-tag-options", identifier=true) }}
+    <datalist id="asset-tag-options">
+      {%- for tag in tag_options %}
+      <option value="{{ tag }}">
+      {%- endfor %}
+    </datalist>
     {{ select_field("status", "Status", status_options, flt.status) }}
     <button type="submit" class="btn btn-secondary">Apply</button>
   </form>
@@ -109,7 +115,7 @@
       {%- if row.root_id %}<a class="mono" href="{{ url_for('ui.asset_detail', asset_id=row.root_id) }}">{{
         row.root_value }}</a>{% else %}<span class="muted">Root</span>{% endif %}
       {%- elif key == "tags" -%}
-      {%- for tag in row.tags %}<span class="tag">{{ tag }}</span>{% else %}<span class="muted">—</span>{% endfor %}
+      {%- for tag in row.tags %}<a class="tag{% if tag == 'notable' %} tag-system{% endif %}" href="{{ url_for('ui.assets', tag=tag) }}">{{ tag }}</a>{% else %}<span class="muted">—</span>{% endfor %}
       {%- elif key == "last_seen" -%}
       {{ relative_time(row.last_seen) }}
       {%- elif key == "findings" -%}

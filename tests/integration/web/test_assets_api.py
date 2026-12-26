@@ -44,6 +44,10 @@ def _post(client: FlaskClient, path: str, body: Any = None) -> Any:
     return client.post(path, json=body, headers={"X-CSRFToken": _csrf(client, "/dashboard")})
 
 
+def _put(client: FlaskClient, path: str, body: Any = None) -> Any:
+    return client.put(path, json=body, headers={"X-CSRFToken": _csrf(client, "/dashboard")})
+
+
 def _add(client: FlaskClient, value: str) -> dict[str, Any]:
     response = _post(client, "/api/v1/assets", {"value": value})
     assert response.status_code == 201, response.get_json()
@@ -355,3 +359,74 @@ def test_api_add_url_filter_by_tech_and_tenant_isolation(
     # Non-string "type" values return 422 rather than raising TypeError in set lookup.
     assert _post(alice, "/api/v1/assets", {"value": "example.com", "type": []}).status_code == 422
     assert _post(alice, "/api/v1/assets", {"value": "example.com", "type": {}}).status_code == 422
+
+
+def test_put_asset_tags_normalizes_filters_preserves_notable_and_isolates_orgs(
+    alice: FlaskClient, bob: FlaskClient, db_session: Session
+) -> None:
+    root = _add(alice, "example.com")
+    tags_url = f"/api/v1/assets/{root['id']}/tags"
+
+    # Anonymous and CSRF-less requests rejected.
+    assert db_session.get(Asset, root["id"]) is not None
+    assert alice.put(tags_url, json={"tags": ["prod"]}).status_code == 400
+
+    # Member role is allowed to edit tags.
+    _set_role(db_session, "alice@example.com", Role.MEMBER)
+    updated = _put(alice, tags_url, {"tags": [" Prod ", "team-payments", "prod"]})
+    assert updated.status_code == 200
+    assert updated.get_json()["tags"] == ["prod", "team-payments"]
+
+    # Asset now matches case-insensitive tag filter.
+    for query in ("prod", "PROD"):
+        listed = alice.get(f"/api/v1/assets?tag={query}").get_json()
+        assert [item["id"] for item in listed["items"]] == [root["id"]]
+
+    # Pre-existing AI-managed `notable` tag is preserved and cannot be submitted manually.
+    asset = db_session.get(Asset, root["id"])
+    assert asset is not None
+    asset.tags = ["prod", "notable"]
+    db_session.commit()
+    assert _put(alice, tags_url, {"tags": ["notable"]}).status_code == 422
+    preserved = _put(alice, tags_url, {"tags": ["edge"]})
+    assert preserved.status_code == 200
+    assert preserved.get_json()["tags"] == ["edge", "notable"]
+    cleared = _put(alice, tags_url, {"tags": []})
+    assert cleared.status_code == 200
+    assert cleared.get_json()["tags"] == ["notable"]
+
+    # Tenant isolation: Bob gets 404 and Alice's asset stays untouched.
+    foreign = _put(bob, tags_url, {"tags": ["hijack"]})
+    assert foreign.status_code == 404
+    assert foreign.get_json() == {"error": "Not Found", "message": "Asset not found."}
+    assert alice.get(f"/api/v1/assets/{root['id']}").get_json()["asset"]["tags"] == ["notable"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        None,
+        {},
+        {"tags": "prod"},
+        {"tags": [123]},
+        {"tags": [True]},
+        {"tags": [""]},
+        {"tags": ["bad tag"]},
+        {"tags": ["a" * 51]},
+        {"tags": [f"t{i}" for i in range(21)]},
+        {"tags": ["notable"]},
+    ],
+)
+def test_put_asset_tags_rejects_malformed_or_invalid_bodies(alice: FlaskClient, body: Any) -> None:
+    root = _add(alice, "example.com")
+
+    response = _put(alice, f"/api/v1/assets/{root['id']}/tags", body)
+
+    assert response.status_code == 422
+    assert response.get_json()["error"] == "Unprocessable Entity"
+
+
+def test_put_asset_tags_requires_authentication(db_app: Flask) -> None:
+    client = db_app.test_client()
+
+    assert client.put(f"/api/v1/assets/{uuid7()}/tags", json={"tags": ["prod"]}).status_code == 401

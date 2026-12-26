@@ -1,14 +1,20 @@
 import pytest
 
 from attacksurf.domain.assets import (
+    MAX_ASSET_TAGS,
+    MAX_RAW_TAG_INPUT,
+    MAX_TAG_LENGTH,
     MAX_URL_LENGTH,
     AssetType,
     InvalidAssetValue,
     is_fetched_repository,
+    normalize_asset_tags,
     normalize_asset_value,
     normalize_hostname,
     normalize_ip,
+    normalize_tag,
     normalize_url,
+    parse_tag_input,
     upload_repo_value,
 )
 
@@ -266,3 +272,65 @@ def test_is_fetched_repository_reads_the_recorded_commit(
     details: dict[str, object] | None, expected: bool
 ) -> None:
     assert is_fetched_repository(details) is expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("prod", "prod"),
+        ("  Team-Payments  ", "team-payments"),
+        ("ENV:PROD", "env:prod"),
+        ("tier_1", "tier_1"),
+        ("v1.0", "v1.0"),
+        ("a" * MAX_TAG_LENGTH, "a" * MAX_TAG_LENGTH),
+    ],
+)
+def test_normalize_tag_accepts_valid_values(raw: str, expected: str) -> None:
+    assert normalize_tag(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "match"),
+    [
+        ("", "blank"),
+        ("   ", "blank"),
+        ("a" * (MAX_TAG_LENGTH + 1), "50"),
+        ("notable", "reserved"),
+        (" NOTABLE ", "reserved"),
+        ("prod staging", "letters, numbers"),
+        ("-bad", "letters, numbers"),
+        (".bad", "letters, numbers"),
+        ("<script>", "letters, numbers"),
+        ("team/payments", "letters, numbers"),
+    ],
+)
+def test_normalize_tag_rejects_invalid_and_reserved_values(raw: str, match: str) -> None:
+    with pytest.raises(InvalidAssetValue, match=match):
+        normalize_tag(raw)
+
+
+def test_normalize_asset_tags_dedupes_preserving_order_and_enforces_caps() -> None:
+    assert normalize_asset_tags([" Prod ", "team-payments", "PROD", "tier_1"]) == (
+        "prod",
+        "team-payments",
+        "tier_1",
+    )
+    twenty = [f"tag-{i}" for i in range(MAX_ASSET_TAGS)]
+    assert len(normalize_asset_tags(twenty)) == MAX_ASSET_TAGS
+    with pytest.raises(InvalidAssetValue, match=str(MAX_ASSET_TAGS)):
+        normalize_asset_tags([*twenty, "one-more"])
+    with pytest.raises(InvalidAssetValue, match=str(MAX_ASSET_TAGS)):
+        normalize_asset_tags(["prod"] * (MAX_RAW_TAG_INPUT + 1))
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("", []),
+        ("  , , ", []),
+        ("Prod, team-payments, ", ["Prod", "team-payments"]),
+        ("prod staging, api", ["prod staging", "api"]),
+    ],
+)
+def test_parse_tag_input(raw: str, expected: list[str]) -> None:
+    assert parse_tag_input(raw) == expected

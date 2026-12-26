@@ -5,16 +5,15 @@ from uuid import UUID
 from flask import abort
 from werkzeug.datastructures import MultiDict
 
-from attacksurf.domain.assets import MAX_HOSTNAME_LENGTH, AssetType
+from attacksurf.domain.assets import MAX_HOSTNAME_LENGTH, MAX_TAG_LENGTH, AssetType
 from attacksurf.services.asset_views import AssetFilter, AssetStatus
 
-MAX_TAG_LENGTH = 50  # the `assets.tags` element size
 MAX_TECH_LENGTH = 64
 
 
 def parse_asset_filter(args: MultiDict[str, str]) -> tuple[AssetFilter, int]:
     """`(filter, page)` from `type`, `root`, `tag`, `tech`, `q`, `status`, `page`."""
-    tag = args.get("tag", "").strip() or None
+    tag = args.get("tag", "").strip().lower() or None
     tech = args.get("tech", "").strip() or None
     q = args.get("q", "").strip() or None
     if (

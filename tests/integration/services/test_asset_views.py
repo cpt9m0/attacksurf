@@ -154,12 +154,17 @@ def test_list_filters_by_root(db_session: Session, acme: Tree) -> None:
 
 def test_list_filters_by_tag(db_session: Session, acme: Tree) -> None:
     acme.www.tags = ["prod", "web"]
+    acme.root.tags = ["prod", "core"]
+    globex = _tree(db_session, "globex-tags", "globex.example")
+    globex.root.tags = ["secret-tag"]
     db_session.flush()
 
-    page = asset_views.list_assets(db_session, acme.org.id, AssetFilter(tag="prod"))
+    page = asset_views.list_assets(db_session, acme.org.id, AssetFilter(tag="PROD"))
 
-    assert _values(page) == ["www.example.com"]
-    assert page.items[0].tags == ("prod", "web")
+    assert _values(page) == ["example.com", "www.example.com"]
+    assert page.items[1].tags == ("prod", "web")
+    assert asset_views.list_tags(db_session, acme.org.id) == ("core", "prod", "web")
+    assert asset_views.list_tags(db_session, globex.org.id) == ("secret-tag",)
 
 
 def test_list_shows_active_assets_unless_asked_for_archived(

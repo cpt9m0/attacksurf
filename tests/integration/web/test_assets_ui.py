@@ -898,3 +898,105 @@ def test_add_url_run_web_active_and_view_panels_on_url_detail(
     )
     assert api_detail["tls"]["protocol"] == "TLSv1.3"
     assert any(h["key"] == "hsts" and h["passed"] is True for h in api_detail["security_headers"])
+
+
+def test_inline_tag_editor_htmx_tags_asset_and_filters_list(
+    alice: FlaskClient, db_app: Flask, db_session: Session
+) -> None:
+    _add(alice, "example.com")
+    root_id = _root_id(db_session)
+    www_id = _discover(db_session, root_id, AssetType.SUBDOMAIN, "www.example.com")
+    tags_url = f"/assets/{www_id}/tags"
+
+    # Toggle edit mode via HTMX.
+    edit_html = _html(alice, f"{tags_url}?edit=1", HTMX)
+    assert 'id="asset-tags-form"' in edit_html
+    assert " autofocus" in edit_html
+    assert not any(pattern.search(edit_html) for pattern in _INLINE_CODE)
+
+    # Cancel returns read view.
+    cancel_html = _html(alice, tags_url, HTMX)
+    assert 'id="asset-tags-form"' not in cancel_html
+    assert "Edit</a>" in cancel_html
+
+    # Invalid tag returns 422 inline error with preserved input and aria-invalid.
+    bad = alice.post(
+        tags_url,
+        data={"tags": "bad tag, <script>", "csrf_token": _csrf(alice, f"/assets/{www_id}")},
+        headers=HTMX,
+    )
+    bad_html = bad.get_data(as_text=True)
+    assert bad.status_code == 422
+    assert 'aria-invalid="true"' in bad_html
+    assert 'value="bad tag, &lt;script&gt;"' in bad_html
+    assert "<script>" not in bad_html
+    assert 'class="field-error"' in bad_html
+
+    # Valid save via HTMX updates tags in place and makes the asset appear under /assets?tag=prod.
+    saved = alice.post(
+        tags_url,
+        data={
+            "tags": " Prod , team-payments, PROD ",
+            "csrf_token": _csrf(alice, f"/assets/{www_id}"),
+        },
+        headers=HTMX,
+    )
+    saved_html = saved.get_data(as_text=True)
+    assert saved.status_code == 200
+    assert 'role="status">Saved</span>' in saved_html
+    assert 'href="/assets?tag=prod">prod</a>' in saved_html
+    assert 'href="/assets?tag=team-payments">team-payments</a>' in saved_html
+
+    filtered = _html(alice, "/assets?tag=prod")
+    assert "www.example.com" in _row(filtered, www_id)
+    assert '<datalist id="asset-tag-options">' in filtered
+    assert '<option value="prod">' in filtered
+    assert '<option value="team-payments">' in filtered
+    assert not any(pattern.search(filtered) for pattern in _INLINE_CODE)
+
+    # Tenant isolation: Bob gets 404 and doesn't see Alice's tag suggestions.
+    bob = _signup(db_app, "bob@example.com")
+    assert bob.get(f"{tags_url}?edit=1").status_code == 404
+    assert bob.post(tags_url, data={"tags": "hijack", "csrf_token": _csrf(bob)}).status_code == 404
+    bob_list = _html(bob, "/assets")
+    assert '<option value="prod">' not in bob_list
+    assert '<option value="team-payments">' not in bob_list
+
+
+def test_tag_editor_non_js_fallback_and_notable_tag_preservation(
+    alice: FlaskClient, db_session: Session
+) -> None:
+    _add(alice, "example.com")
+    root_id = _root_id(db_session)
+    root = db_session.get(Asset, root_id)
+    assert root is not None
+    root.tags = ["core", "notable"]
+    db_session.commit()
+    detail_url = f"/assets/{root_id}"
+    tags_url = f"{detail_url}/tags"
+
+    # Non-JS edit mode renders full page with only editable tags pre-filled and notable notice.
+    edit_page = _html(alice, f"{detail_url}?edit_tags=1")
+    assert 'id="asset-tags-form"' in edit_page
+    assert 'value="core"' in edit_page
+    assert "managed by AI exposure summaries and stays attached" in edit_page
+    assert not any(pattern.search(edit_page) for pattern in _INLINE_CODE)
+
+    # Non-JS invalid submit re-renders 422 full detail page with error.
+    bad = alice.post(tags_url, data={"tags": "notable", "csrf_token": _csrf(alice, detail_url)})
+    bad_html = bad.get_data(as_text=True)
+    assert bad.status_code == 422
+    assert '<h1 class="mono">example.com</h1>' in bad_html
+    assert "reserved for AI exposure summaries" in bad_html
+
+    # Non-JS valid submit redirects with flash and keeps `notable`.
+    ok = alice.post(
+        tags_url,
+        data={"tags": "edge", "tab": "findings", "csrf_token": _csrf(alice, detail_url)},
+    )
+    assert (ok.status_code, ok.headers["Location"]) == (303, f"{detail_url}?tab=findings")
+    after = _html(alice, ok.headers["Location"])
+    assert "Tags updated." in after
+    assert 'href="/assets?tag=edge">edge</a>' in after
+    assert 'class="tag tag-system"' in after
+    assert 'href="/assets?tag=notable"' in after

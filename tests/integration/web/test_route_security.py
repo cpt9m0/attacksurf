@@ -70,6 +70,7 @@ ROUTE_MATRIX: tuple[RouteSpec, ...] = (
     RouteSpec("ui.org_exposure_summary", "GET", "member", "collection"),
     RouteSpec("ui.assets", "GET", "member", "collection"),
     RouteSpec("ui.asset_detail", "GET", "member", "asset"),
+    RouteSpec("ui.asset_tags", "GET", "member", "asset"),
     RouteSpec("ui.ownership_card", "GET", "member", "asset"),
     RouteSpec("ui.repositories", "GET", "member", "collection"),
     RouteSpec("ui.repository_detail", "GET", "member", "repo"),
@@ -94,6 +95,7 @@ ROUTE_MATRIX: tuple[RouteSpec, ...] = (
     RouteSpec("ui.add_repo_url", "POST", "member"),
     RouteSpec("ui.upload_repo", "POST", "member"),
     RouteSpec("ui.upload_binary", "POST", "member"),
+    RouteSpec("ui.update_asset_tags", "POST", "member", "asset"),
     RouteSpec("ui.rescan_repository", "POST", "member", "repo"),
     RouteSpec("ui.rescan_binary", "POST", "member", "binary"),
     RouteSpec("ui.upload_binary_version", "POST", "member", "binary"),
@@ -131,6 +133,7 @@ ROUTE_MATRIX: tuple[RouteSpec, ...] = (
     RouteSpec("api_v1.list_github_installation_repositories", "GET", "admin", "installation"),
     # API v1 POSTs
     RouteSpec("api_v1.add_asset", "POST", "member"),
+    RouteSpec("api_v1.set_asset_tags", "PUT", "member", "asset"),
     RouteSpec("api_v1.create_scan", "POST", "member", "scan_create"),
     RouteSpec("api_v1.rescan_repository", "POST", "member", "repo"),
     RouteSpec("api_v1.rescan_binary", "POST", "member", "binary"),
@@ -275,6 +278,8 @@ def _url_for_spec(spec: RouteSpec, ids: SeededOrg) -> str:
         "ui.upload_repo": "/assets/upload",
         "ui.upload_binary": "/assets/upload-binary",
         "ui.asset_detail": f"/assets/{ids.root_id}",
+        "ui.asset_tags": f"/assets/{ids.root_id}/tags",
+        "ui.update_asset_tags": f"/assets/{ids.root_id}/tags",
         "ui.ownership_card": f"/assets/{ids.root_id}/ownership",
         "ui.repositories": "/repositories",
         "ui.repository_detail": f"/repositories/{ids.repo_id}",
@@ -315,6 +320,7 @@ def _url_for_spec(spec: RouteSpec, ids: SeededOrg) -> str:
         "api_v1.list_assets": "/api/v1/assets",
         "api_v1.add_asset": "/api/v1/assets",
         "api_v1.get_asset": f"/api/v1/assets/{ids.root_id}",
+        "api_v1.set_asset_tags": f"/api/v1/assets/{ids.root_id}/tags",
         "api_v1.archive_asset": f"/api/v1/assets/{ids.root_id}/archive",
         "api_v1.list_asset_findings": f"/api/v1/assets/{ids.root_id}/findings",
         "api_v1.list_asset_scans": f"/api/v1/assets/{ids.root_id}/scans",
@@ -348,10 +354,11 @@ def _url_for_spec(spec: RouteSpec, ids: SeededOrg) -> str:
 
 
 def _payload_for_post(spec: RouteSpec, ids: SeededOrg, *, csrf: str | None) -> dict[str, object]:
-    """Build valid-shaped form data or JSON for a POST route."""
+    """Build valid-shaped form data or JSON for a mutating route (POST/PUT)."""
     if spec.endpoint.startswith("api_v1."):
         api_bodies: dict[str, dict[str, object]] = {
             "api_v1.add_asset": {"value": "extra.example.com"},
+            "api_v1.set_asset_tags": {"tags": ["prod"]},
             "api_v1.create_scan": {"root_asset_id": str(ids.root_id)},
             "api_v1.change_finding_status": {"status": "false_positive", "comment": "audited"},
             "api_v1.bulk_change_finding_status": {
@@ -373,6 +380,7 @@ def _payload_for_post(spec: RouteSpec, ids: SeededOrg, *, csrf: str | None) -> d
         "ui.add_domain": {"value": "extra.example.com"},
         "ui.add_url": {"url": "https://extra.example.com/"},
         "ui.add_repo_url": {"repo_url": "https://github.com/acme/app"},
+        "ui.update_asset_tags": {"tags": "prod"},
         "ui.create_scan": {"root_asset_id": str(ids.root_id), "profile": "dns_passive"},
         "ui.change_finding_status": {"status": "false_positive", "comment": "audited"},
         "ui.bulk_change_finding_status": {
@@ -427,7 +435,7 @@ def test_every_mutating_route_requires_valid_csrf(db_app: Flask, db_session: Ses
     alice, ids = _seed_org(db_session, db_app, "alice-csrf@example.com", "alice-csrf.example.com")
 
     for spec in ROUTE_MATRIX:
-        if spec.method != "POST" or spec.endpoint == "auth.logout":
+        if spec.method not in {"POST", "PUT"} or spec.endpoint == "auth.logout":
             continue
         url = _url_for_spec(spec, ids)
         if spec.auth_mode == "hmac_webhook":
@@ -437,8 +445,12 @@ def test_every_mutating_route_requires_valid_csrf(db_app: Flask, db_session: Ses
             assert unsigned.status_code in {401, 503}, spec
             continue
         client = db_app.test_client() if spec.access == "public" else alice
-        missing = client.post(url, **_payload_for_post(spec, ids, csrf=None))  # type: ignore[arg-type]
-        invalid = client.post(url, **_payload_for_post(spec, ids, csrf="invalid-csrf-token"))  # type: ignore[arg-type]
+        missing = client.open(url, method=spec.method, **_payload_for_post(spec, ids, csrf=None))  # type: ignore[arg-type]
+        invalid = client.open(
+            url,
+            method=spec.method,
+            **_payload_for_post(spec, ids, csrf="invalid-csrf-token"),  # type: ignore[arg-type]
+        )
         assert missing.status_code == 400, spec
         assert invalid.status_code == 400, spec
 
@@ -460,7 +472,7 @@ def test_every_admin_route_rejects_member(db_app: Flask, db_session: Session) ->
         if spec.access != "admin":
             continue
         url = _url_for_spec(spec, ids)
-        kwargs = _payload_for_post(spec, ids, csrf=token) if spec.method == "POST" else {}
+        kwargs = _payload_for_post(spec, ids, csrf=token) if spec.method in {"POST", "PUT"} else {}
         response = client.open(url, method=spec.method, **kwargs)  # type: ignore[arg-type]
         assert response.status_code == 403, spec
 
@@ -508,7 +520,7 @@ def test_every_tenant_endpoint_isolates_orgs(
             assert response.status_code == 404, spec
             continue
         kwargs = _payload_for_post(spec, alice_ids, csrf=bob_csrf)
-        response = bob.post(url, **kwargs)  # type: ignore[arg-type]
+        response = bob.open(url, method=spec.method, **kwargs)  # type: ignore[arg-type]
         if spec.endpoint in {"ui.create_scan", "ui.bulk_change_finding_status"}:
             # UI create_scan returns 404 for foreign root; bulk_status redirects with flash error.
             if spec.endpoint == "ui.create_scan":
@@ -521,7 +533,9 @@ def test_every_tenant_endpoint_isolates_orgs(
     db_session.expire_all()
     # Alice's finding, asset, scan, and org settings remain untouched by Bob's requests.
     assert db_session.get_one(Finding, alice_ids.finding_id).status is FindingStatus.OPEN
-    assert db_session.get_one(Asset, alice_ids.root_id).is_active is True
+    alice_root = db_session.get_one(Asset, alice_ids.root_id)
+    assert alice_root.is_active is True
+    assert alice_root.tags == []
     assert db_session.get_one(Scan, alice_ids.scan_id).status is ScanStatus.RUNNING
     settings_view = org_settings.get_org_settings(db_session, alice_ids.org_id)
     assert settings_view.api_key_last4 == "A9Z9"

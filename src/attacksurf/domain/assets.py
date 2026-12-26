@@ -3,7 +3,7 @@
 import ipaddress
 import re
 import string
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from urllib.parse import urlsplit
 
@@ -31,6 +31,13 @@ _UPLOAD_NAME = re.compile(rf"[a-z0-9][a-z0-9._-]{{0,{MAX_UPLOAD_NAME_LENGTH - 1}
 BINARY_PREFIX = "sha256:"
 _BINARY_VALUE = re.compile(BINARY_PREFIX + r"[0-9a-f]{64}")
 _ARCHIVE_SUFFIX = re.compile(r"\.(zip|tgz|tbz2|txz|tar(\.(gz|bz2|xz))?)$")
+MAX_TAG_LENGTH = 50  # matches `assets.tags` element size
+MAX_ASSET_TAGS = 20
+MAX_RAW_TAG_INPUT = 100
+# Owned by AI exposure summaries (ADR 0030): reserved so manual edits never fight AI updates.
+NOTABLE_TAG = "notable"
+RESERVED_ASSET_TAGS = frozenset({NOTABLE_TAG})
+_TAG_PATTERN = re.compile(rf"^[a-z0-9][a-z0-9._:-]{{0,{MAX_TAG_LENGTH - 1}}}$")
 
 
 class AssetType(StrEnum):
@@ -204,6 +211,38 @@ def normalize_binary(raw: str) -> str:
     if not _BINARY_VALUE.fullmatch(value):
         raise InvalidAssetValue("A binary is identified as sha256:<64 hex digits>.")
     return value
+
+
+def normalize_tag(raw: str) -> str:
+    """Trim, lowercase, and validate a single user-managed asset tag."""
+    tag = raw.strip().lower()
+    if not tag:
+        raise InvalidAssetValue("Tags cannot be blank.")
+    if len(tag) > MAX_TAG_LENGTH:
+        raise InvalidAssetValue(f"Tags can be at most {MAX_TAG_LENGTH} characters.")
+    if tag in RESERVED_ASSET_TAGS:
+        raise InvalidAssetValue(f'The "{tag}" tag is reserved for AI exposure summaries.')
+    if _TAG_PATTERN.fullmatch(tag) is None:
+        raise InvalidAssetValue(
+            "Tags may contain letters, numbers, hyphens, underscores, dots, and colons, "
+            "and must start with a letter or number."
+        )
+    return tag
+
+
+def normalize_asset_tags(raw_tags: Sequence[str]) -> tuple[str, ...]:
+    """Normalize, deduplicate preserving order, and enforce the per-asset tag cap."""
+    if len(raw_tags) > MAX_RAW_TAG_INPUT:
+        raise InvalidAssetValue(f"An asset can have at most {MAX_ASSET_TAGS} tags.")
+    normalized = tuple(dict.fromkeys(normalize_tag(item) for item in raw_tags))
+    if len(normalized) > MAX_ASSET_TAGS:
+        raise InvalidAssetValue(f"An asset can have at most {MAX_ASSET_TAGS} tags.")
+    return normalized
+
+
+def parse_tag_input(raw: str) -> list[str]:
+    """Split comma-separated tag form input, ignoring blank segments and outer whitespace."""
+    return [part.strip() for part in raw.split(",") if part.strip()]
 
 
 def upload_repo_value(filename: str) -> str:

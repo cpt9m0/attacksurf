@@ -1,10 +1,13 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import delete, event, func, select
+from psycopg.errors import LockNotAvailable
+from sqlalchemy import Engine, delete, event, func, select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from attacksurf.domain.assets import (
+    NOTABLE_TAG,
     AssetNotFound,
     AssetSource,
     AssetType,
@@ -15,6 +18,7 @@ from attacksurf.domain.assets import (
 from attacksurf.domain.scanners import AssetRef
 from attacksurf.domain.verification import OwnershipState, VerificationMethod, VerificationStatus
 from attacksurf.infra.db.models import Asset, AssetRelation, AuditLog, Org, Verification
+from attacksurf.services import summary
 from attacksurf.services.asset_views import get_asset
 from attacksurf.services.assets import (
     add_root_domain,
@@ -24,6 +28,7 @@ from attacksurf.services.assets import (
     record_assets,
     record_relation,
     record_relations,
+    set_asset_tags,
 )
 from attacksurf.services.ownership import DbOwnershipChecker
 
@@ -526,3 +531,129 @@ def test_add_root_domain_attaches_existing_orphan_user_urls(db_session: Session,
 
     _mark_verified(db_session, org, root)
     assert get_asset(db_session, org.id, orphan.id).verification is OwnershipState.VERIFIED
+
+
+def test_set_asset_tags_normalizes_dedupes_audits_and_skips_noops(
+    db_session: Session, org: Org
+) -> None:
+    root = add_root_domain(db_session, org.id, "example.com", actor_id=None)
+
+    updated = set_asset_tags(
+        db_session, org.id, root.id, [" Prod ", "team-payments", "PROD"], actor_id=None
+    )
+
+    assert updated.tags == ["prod", "team-payments"]
+    entries = db_session.scalars(
+        select(AuditLog).where(AuditLog.action == "asset.tags_changed")
+    ).all()
+    assert len(entries) == 1
+    assert entries[0].target_type == "asset"
+    assert entries[0].target_id == str(root.id)
+    assert entries[0].details == {
+        "value": "example.com",
+        "added": ["prod", "team-payments"],
+        "removed": [],
+        "tags": ["prod", "team-payments"],
+    }
+
+    # Re-applying the same normalized set is a no-op (no duplicate audit row).
+    set_asset_tags(db_session, org.id, root.id, ["prod", "team-payments"], actor_id=None)
+    assert (
+        len(
+            db_session.scalars(
+                select(AuditLog).where(AuditLog.action == "asset.tags_changed")
+            ).all()
+        )
+        == 1
+    )
+
+    # Replacing and clearing tags record exact added/removed deltas.
+    cleared = set_asset_tags(db_session, org.id, root.id, [], actor_id=None)
+    assert cleared.tags == []
+    entries = db_session.scalars(
+        select(AuditLog)
+        .where(AuditLog.action == "asset.tags_changed")
+        .order_by(AuditLog.created_at, AuditLog.id)
+    ).all()
+    assert len(entries) == 2
+    assert entries[1].details == {
+        "value": "example.com",
+        "added": [],
+        "removed": ["prod", "team-payments"],
+        "tags": [],
+    }
+
+
+def test_set_asset_tags_preserves_and_reserves_notable_tag(db_session: Session, org: Org) -> None:
+    root = add_root_domain(db_session, org.id, "example.com", actor_id=None)
+    root.tags = ["legacy", NOTABLE_TAG]
+    db_session.commit()
+
+    with pytest.raises(InvalidAssetValue, match="reserved"):
+        set_asset_tags(db_session, org.id, root.id, ["prod", NOTABLE_TAG], actor_id=None)
+
+    updated = set_asset_tags(db_session, org.id, root.id, ["prod"], actor_id=None)
+    assert updated.tags == ["prod", NOTABLE_TAG]
+    cleared = set_asset_tags(db_session, org.id, root.id, [], actor_id=None)
+    assert cleared.tags == [NOTABLE_TAG]
+
+    entries = db_session.scalars(
+        select(AuditLog)
+        .where(AuditLog.action == "asset.tags_changed")
+        .order_by(AuditLog.created_at, AuditLog.id)
+    ).all()
+    assert entries[0].details["added"] == ["prod"]
+    assert entries[0].details["removed"] == ["legacy"]
+    assert entries[1].details["removed"] == ["prod"]
+
+
+def test_set_asset_tags_isolates_orgs(db_session: Session, org: Org) -> None:
+    other = Org(name="globex", slug="globex")
+    db_session.add(other)
+    db_session.flush()
+    theirs = add_root_domain(db_session, other.id, "globex.com", actor_id=None)
+
+    with pytest.raises(AssetNotFound):
+        set_asset_tags(db_session, org.id, theirs.id, ["prod"], actor_id=None)
+    db_session.refresh(theirs)
+    assert theirs.tags == []
+
+
+def test_set_asset_tags_serializes_with_apply_notable_tags(db_engine: Engine) -> None:
+    # Separate connections need committed fixtures, not db_session's outer transaction.
+    with Session(db_engine) as setup:
+        org = Org(name="lock-acme", slug="lock-acme")
+        setup.add(org)
+        setup.flush()
+        root = record_asset(
+            setup, org.id, AssetType.DOMAIN, "lock.example", source=AssetSource.USER
+        )
+        org_id, root_id = org.id, root.id
+        setup.commit()
+
+    try:
+        with Session(db_engine) as ai_tx, db_engine.connect() as user_conn:
+            summary.apply_notable_tags(ai_tx, org_id, root_id, [root_id])
+            user_conn.execute(text("SET lock_timeout = '250ms'"))
+            user_conn.commit()
+            try:
+                with Session(bind=user_conn) as user_tx:
+                    # Wait is rejected while AI holds FOR UPDATE on the root asset.
+                    with pytest.raises(OperationalError) as exc_info:
+                        set_asset_tags(user_tx, org_id, root_id, ["prod"], actor_id=None)
+                    assert isinstance(exc_info.value.orig, LockNotAvailable)
+                    assert exc_info.value.orig.sqlstate == "55P03"
+            finally:
+                user_conn.rollback()
+                user_conn.execute(text("RESET lock_timeout"))
+                user_conn.commit()
+            ai_tx.commit()
+
+        # Once AI commits, manual tagging preserves `notable` and adds `prod`.
+        with Session(db_engine) as user_tx:
+            updated = set_asset_tags(user_tx, org_id, root_id, ["prod"], actor_id=None)
+            assert updated.tags == ["prod", NOTABLE_TAG]
+    finally:
+        with Session(db_engine) as cleanup:
+            cleanup.execute(delete(Org).where(Org.id == org_id))
+            cleanup.commit()
