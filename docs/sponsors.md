@@ -20,14 +20,15 @@ We plan to publish a simple summary of income and spending with each release.
 
 ## Tiers (GitHub Sponsors)
 
-| Tier | Perks |
-|---|---|
-| ☕ Supporter | our thanks + sponsor badge |
-| 🛡️ Backer | name in the README sponsors list |
-| 🏢 Company | logo in the README and docs, priority on feature requests |
-| 🏰 Partner | large logo, roadmap input, help with self-hosted deployments |
+| Tier | Monthly | Perks |
+|---|---|---|
+| ☕ Supporter | $5 | our thanks + sponsor badge |
+| 🛡️ Backer | $15 | name in the README sponsors list |
+| 🏢 Company | $100 | logo in the README and docs, priority on feature requests |
+| 🏰 Partner | $300 | large logo, roadmap input, help with self-hosted deployments |
 
-Tiers and amounts are configured on the GitHub Sponsors profile.
+Tiers are configured on the [GitHub Sponsors profile](https://github.com/sponsors/cpt9m0);
+one-time support is also available there and on [Ko-fi](https://ko-fi.com/cpt9m0).
 
 ## Sponsors
 
