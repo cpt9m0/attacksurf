@@ -2,38 +2,27 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-27 · **Branch:** `117-overlapping-root-domains` · **Issue:** #117 (Handle overlapping root domains without duplicate assets)
+**Updated:** 2026-12-27 · **Branch:** `32-sponsor-tier-amounts` · **Issue:** #32 (Connect GitHub Sponsors and Ko-fi accounts)
 
 ## Status
 
-PR #273 round-2 Codex review fixes applied on `117-overlapping-root-domains`; awaiting verification, Codex re-review, and merge.
+Issue #32 closed (GitHub Sponsors and Ko-fi live and verified); docs PR open on `32-sponsor-tier-amounts` adding tier amounts to `docs/sponsors.md`.
 
 ## Last task
 
-- Added per-org `pg_advisory_xact_lock` in `add_root_domain` (and `pg_advisory_xact_lock_shared`
-  in `add_url_asset`) in `services/assets.py` so concurrent overlapping root registrations
-  serialize before root rows exist and never adopt descendants from a stale snapshot.
-- Replaced standalone `reclaim_archived_root_assets` with `reclaim_archived_parent=True` inside
-  `record_assets` / `_asset_upsert_stmt` (`ON CONFLICT DO UPDATE`) so scan discovery and
-  static-reference publication preserve strict global `(type, value)` lock order.
-- Added Postgres concurrency regression tests in `test_root_domains.py` and
-  `test_scan_results.py`, and updated ADR 0049 and `CHANGELOG.md`.
+- Verified live GitHub Sponsors profile (`@cpt9m0`, bio + Supporter/Backer/Company/Partner tiers), Ko-fi (`cpt9m0`), repo Sponsor button (`showSponsorButton: true` with both channels), and README badges, and closed #32.
+- Documented the published monthly GitHub Sponsors tier amounts ($5 / $15 / $100 / $300) in `docs/sponsors.md`.
 
 ## Next step
 
-Verify, push, re-run `@codex review` on PR #273, and squash-merge once Codex and CI are green.
+Merge the `32-sponsor-tier-amounts` PR once CI is green. All open GitHub issues are currently closed; pick or file the next task from the open threads below.
 
 ## Open threads
 
-- The production database has no scheduled backup: `deploy/systemd/attacksurf-backup.timer` is
-  not installed on the host.
-- `scripts/deploy.sh`: with no running `web` container, `prev_image` is never assigned, so
-  `set -u` aborts before a rollback can run. Not filed yet.
+- The production database has no scheduled backup: `deploy/systemd/attacksurf-backup.timer` is not installed on the host.
+- `scripts/deploy.sh`: with no running `web` container, `prev_image` is never assigned, so `set -u` aborts before a rollback can run. Not filed yet.
 - `sudo make deploy` runs the script without the unit's `flock` lock, so it can overlap a timer run.
 
 ## Notes for the next agent
 
-- On macOS, run `PATH="/opt/homebrew/opt/util-linux/bin:$PATH"` (keg-only `flock` for
-  `tests/unit/test_backup_scripts.py`), `TMPDIR=/tmp` for `tests/unit/sandbox_proxy/test_server.py`
-  (104-byte `AF_UNIX` path limit), and `SCALE_BUDGET_SECONDS=600` (max allowed) for full-suite
-  pytest runs and `git push` (pre-push hook runs pytest).
+- On macOS, run `PATH="/opt/homebrew/opt/util-linux/bin:$PATH"` (keg-only `flock` for `tests/unit/test_backup_scripts.py`), `TMPDIR=/tmp` for `tests/unit/sandbox_proxy/test_server.py` (104-byte `AF_UNIX` path limit), and `SCALE_BUDGET_SECONDS=600` (max allowed) for full-suite pytest runs and `git push` (pre-push hook runs pytest).
