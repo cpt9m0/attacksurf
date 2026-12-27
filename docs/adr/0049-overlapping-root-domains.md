@@ -53,13 +53,20 @@ skipping alone leaves duplicate rows whenever `example.com` was added and scanne
   proofs (ADR 0014). `_covering_root_domain` and `services/static_references.py` select the
   most-specific active root first, so an active unverified nested root shadows a verified
   enclosing root instead of attaching URLs or static references to the broader tree.
-- **Lock ordering.** `add_root_domain` locks any existing root row for the target name plus
-  active enclosing `DOMAIN` roots in `Asset.id` order (`FOR UPDATE`). When restoring an archived
-  root with a rediscovered subdomain to merge, it first locks affected `Scan` rows (`Scan.id`
-  order) and `Job` rows (`Job.id` order) before locking root `Asset` rows and the subdomain,
-  retrying if a new job appears before the subdomain lock is held. This preserves the global
-  `Scan -> Job -> Asset` lock order of `run_check` and `archive_root_domain` so concurrent
-  adds, restores, archives, and persists serialize without deadlock cycles.
+- **Lock ordering.** `add_root_domain` takes a per-org `pg_advisory_xact_lock` (matching
+  `pg_advisory_xact_lock_shared` in `add_url_asset`) before reading or locking rows, so
+  concurrent overlapping root registrations serialize even before root rows exist and never
+  adopt descendants from a stale `active_roots` snapshot (without touching `Org` row locks,
+  keeping `start_scan`'s `Asset -> Org` order intact). It then locks any existing root row for
+  the target name plus active enclosing `DOMAIN` roots in `Asset.id` order (`FOR UPDATE`).
+  When restoring an archived root with a rediscovered subdomain to merge, it first locks
+  affected `Scan` rows (`Scan.id` order) and `Job` rows (`Job.id` order) before locking root
+  `Asset` rows and the subdomain, retrying if a new job appears before the subdomain lock is
+  held. This preserves the global `Scan -> Job -> Asset` lock order of `run_check` and
+  `archive_root_domain` so concurrent adds, restores, archives, and persists serialize without
+  deadlock cycles. Archived-root reclamation runs atomically inside `record_assets`'s
+  `ON CONFLICT DO UPDATE` (`reclaim_archived_parent=True`) in strict global `(type, value)`
+  order rather than pre-locking an archived subset per batch.
 - **UI and API visibility.** `AssetRow` exposes additive `enclosing_root_id` /
   `enclosing_root_value` and `AssetDetail` exposes `nested_roots`. The asset list labels nested
   roots `Root · inside <enclosing>`, the detail page shows `Inside root` and `Nested roots`

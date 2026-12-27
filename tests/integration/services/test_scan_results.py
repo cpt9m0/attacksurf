@@ -33,6 +33,7 @@ from attacksurf.domain.verification import VerificationMethod, VerificationStatu
 from attacksurf.infra.db.models import (
     Asset,
     AssetRelation,
+    AuditLog,
     Evidence,
     Finding,
     Job,
@@ -1824,3 +1825,154 @@ def test_persist_static_references_reclaims_assets_from_archived_nested_root(
         ).all()
     )
     assert {sub.id, url.id} <= ref_targets
+
+
+def _seed_static_ref_reclaim_race(
+    db_engine: Engine,
+) -> tuple[UUID, UUID, UUID, UUID, UUID, UUID, UUID, UUID]:
+    now = datetime.now(UTC)
+    with Session(db_engine) as setup:
+        org = Org(name="static-race", slug="static-race-117")
+        setup.add(org)
+        setup.flush()
+        root_e = assets_service.add_root_domain(setup, org.id, "example.com", actor_id=None)
+        root_n = assets_service.add_root_domain(setup, org.id, "nested.example.com", actor_id=None)
+        root_r = assets_service.add_root_domain(setup, org.id, "retired.example.com", actor_id=None)
+        for root in (root_e, root_n):
+            setup.add(
+                Verification(
+                    org_id=org.id,
+                    asset_id=root.id,
+                    method=VerificationMethod.DNS_TXT,
+                    token=f"tok-{root.value}",
+                    status=VerificationStatus.VERIFIED,
+                    verified_at=now,
+                    last_checked_at=now,
+                    recheck_at=now + timedelta(hours=20),
+                    expires_at=now + timedelta(hours=24),
+                )
+            )
+        assets_service.record_asset(
+            setup,
+            org.id,
+            AssetType.SUBDOMAIN,
+            "a.example.com",
+            source=AssetSource.DISCOVERED,
+            parent_id=root_e.id,
+        )
+        sub_z = assets_service.record_asset(
+            setup,
+            org.id,
+            AssetType.SUBDOMAIN,
+            "z.retired.example.com",
+            source=AssetSource.DISCOVERED,
+            parent_id=root_r.id,
+        )
+        assets_service.record_relation(
+            setup, org.id, sub_z.id, root_r.id, RelationKind.SUBDOMAIN_OF
+        )
+        setup.commit()
+        archive_root_domain(setup, org.id, root_r.id, actor_id=None)
+
+        repo_a = assets_service.record_asset(
+            setup, org.id, AssetType.REPO, "upload/repo-a", source=AssetSource.USER
+        )
+        repo_b = assets_service.record_asset(
+            setup, org.id, AssetType.REPO, "upload/repo-b", source=AssetSource.USER
+        )
+        started = datetime.now(UTC) + timedelta(seconds=1)
+        scan_a = Scan(
+            org_id=org.id,
+            root_asset_id=repo_a.id,
+            profile="code_static",
+            status=ScanStatus.RUNNING,
+            triggered_by=ScanTrigger.USER,
+            started_at=started,
+        )
+        scan_b = Scan(
+            org_id=org.id,
+            root_asset_id=repo_b.id,
+            profile="code_static",
+            status=ScanStatus.RUNNING,
+            triggered_by=ScanTrigger.USER,
+            started_at=started,
+        )
+        setup.add_all([scan_a, scan_b])
+        setup.commit()
+        return org.id, root_e.id, root_n.id, sub_z.id, repo_a.id, repo_b.id, scan_a.id, scan_b.id
+
+
+def test_concurrent_static_references_reclaim_and_upsert_do_not_deadlock(
+    db_engine: Engine, catalog: dict[str, Rule]
+) -> None:
+    org_id, root_e_id, root_n_id, sub_z_id, repo_a_id, repo_b_id, scan_a_id, scan_b_id = (
+        _seed_static_ref_reclaim_race(db_engine)
+    )
+    barrier = threading.Barrier(2)
+    errors: list[BaseException] = []
+
+    def publish(scan_id: UUID, repo_id: UUID, hosts: tuple[str, ...]) -> None:
+        with Session(db_engine) as session:
+            try:
+                scan = session.get_one(Scan, scan_id)
+                refs = tuple(StaticReference(host=host, scheme="https") for host in hosts)
+                barrier.wait(timeout=10)
+                persist_scan_output(
+                    session, scan, repo_id, ScanOutput(static_references=refs), catalog=catalog
+                )
+                session.commit()
+            except BaseException as exc:
+                errors.append(exc)
+                with contextlib.suppress(threading.BrokenBarrierError):
+                    barrier.abort()
+                session.rollback()
+
+    try:
+        threads = [
+            threading.Thread(
+                target=publish,
+                args=(scan_a_id, repo_a_id, ("a.example.com", "z.retired.example.com")),
+                daemon=True,
+            ),
+            threading.Thread(
+                target=publish,
+                args=(
+                    scan_b_id,
+                    repo_b_id,
+                    ("a.example.com", "m.nested.example.com", "z.retired.example.com"),
+                ),
+                daemon=True,
+            ),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+            assert not thread.is_alive()
+        assert errors == [], f"deadlock or failure: {errors}"
+
+        with Session(db_engine) as check:
+            sub_z = check.get_one(Asset, sub_z_id)
+            assert (sub_z.parent_id, sub_z.is_active) == (root_e_id, True)
+            stale_edges = check.scalars(
+                select(AssetRelation).where(
+                    AssetRelation.org_id == org_id,
+                    AssetRelation.from_asset_id == sub_z_id,
+                    AssetRelation.kind == RelationKind.SUBDOMAIN_OF,
+                )
+            ).all()
+            assert stale_edges == []
+            sub_m = check.scalars(
+                select(Asset).where(
+                    Asset.org_id == org_id,
+                    Asset.type == AssetType.SUBDOMAIN,
+                    Asset.value == "m.nested.example.com",
+                )
+            ).one()
+            assert sub_m.parent_id == root_n_id
+    finally:
+        with Session(db_engine) as cleanup:
+            for model in (AuditLog, AssetRelation, Verification):
+                cleanup.execute(delete(model).where(model.org_id == org_id))
+            cleanup.commit()
+        _forget(db_engine, org_id)

@@ -15,12 +15,7 @@ from attacksurf.domain.scanners import ALLOWED_WEB_PORTS, AssetRef
 from attacksurf.domain.verification import OwnershipState, ownership_state
 from attacksurf.infra.db.models import Asset, Scan, Verification
 from attacksurf.infra.db.tenancy import scoped
-from attacksurf.services.assets import (
-    reclaim_archived_root_assets,
-    record_assets,
-    record_relation,
-    record_relations,
-)
+from attacksurf.services.assets import record_assets, record_relation, record_relations
 
 MAX_INFO_REFERENCES = 50  # Keeps a list of maximum-length origins below the 16 KiB details cap.
 _MAX_INFO_REFERENCES = MAX_INFO_REFERENCES
@@ -100,16 +95,15 @@ def record_static_references(
     for parent_id, group in groupby(
         sorted(discovered, key=lambda item: (item.type, item.value)), key=discovered.__getitem__
     ):
-        batch = [(ref.type, ref.value) for ref in group]
-        reclaim_archived_root_assets(session, scan.org_id, batch, target_parent_id=parent_id)
         rows = record_assets(
             session,
             scan.org_id,
-            batch,
+            [(ref.type, ref.value) for ref in group],
             source=AssetSource.DISCOVERED,
             parent_id=parent_id,
             seen_at=seen,
             scan_id=scan.id,
+            reclaim_archived_parent=True,
         )
         targets.update(row.id for row in rows)
     edges = [(source.id, target, RelationKind.REFERENCES) for target in sorted(targets)]

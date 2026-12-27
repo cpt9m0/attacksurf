@@ -6,23 +6,22 @@
 
 ## Status
 
-PR #273 Codex review feedback addressed, verified, and pushed on `117-overlapping-root-domains`.
+PR #273 round-2 Codex review fixes applied on `117-overlapping-root-domains`; awaiting verification, Codex re-review, and merge.
 
 ## Last task
 
-- Preserved `Scan -> Job -> Asset` lock ordering during restore-merges in `services/assets.py`
-  (`_lock_for_root_add` / `_lock_merge_scans_and_jobs`) and skipped in-flight check jobs whose
-  `job.asset_id` was rewritten by a merge in `services/scanner_jobs.py`.
-- Extracted shared `reclaim_archived_root_assets` in `services/assets.py` and called it from
-  both `services/scan_results.py` and `services/static_references.py`.
-- Extracted `finding_materially_changed` in `domain/findings.py` and reused it in
-  `_merge_asset_findings` so materially changed suppressed findings reopen on merge (ADR 0027).
-- Added unit, integration, and Postgres concurrency regression tests covering all three findings
-  and updated ADR 0049 and `CHANGELOG.md`.
+- Added per-org `pg_advisory_xact_lock` in `add_root_domain` (and `pg_advisory_xact_lock_shared`
+  in `add_url_asset`) in `services/assets.py` so concurrent overlapping root registrations
+  serialize before root rows exist and never adopt descendants from a stale snapshot.
+- Replaced standalone `reclaim_archived_root_assets` with `reclaim_archived_parent=True` inside
+  `record_assets` / `_asset_upsert_stmt` (`ON CONFLICT DO UPDATE`) so scan discovery and
+  static-reference publication preserve strict global `(type, value)` lock order.
+- Added Postgres concurrency regression tests in `test_root_domains.py` and
+  `test_scan_results.py`, and updated ADR 0049 and `CHANGELOG.md`.
 
 ## Next step
 
-Wait for CI and Codex re-review on PR #273, then merge once approved.
+Verify, push, re-run `@codex review` on PR #273, and squash-merge once Codex and CI are green.
 
 ## Open threads
 

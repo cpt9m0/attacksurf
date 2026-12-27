@@ -4,13 +4,14 @@
 `record_relation` are building blocks: they don't commit; the use case that calls them does.
 """
 
+import hashlib
 from collections.abc import Collection, Sequence
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from sqlalchemy import case, delete, func, null, select, tuple_, update
+from sqlalchemy import case, delete, func, literal, null, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, aliased
 
@@ -148,6 +149,10 @@ def add_url_asset(
         allowed = ", ".join(str(p) for p in sorted(ALLOWED_WEB_PORTS))
         raise InvalidAssetValue(f"Only standard web ports ({allowed}) are supported.")
     host = _scannable_hostname(parts.hostname or "")
+    session.execute(
+        text("SELECT pg_advisory_xact_lock_shared(:key)"),
+        {"key": _root_add_lock_key(org_id)},
+    )
 
     existing = session.scalars(
         scoped(Asset, org_id).where(Asset.type == AssetType.URL, Asset.value == normalized)
@@ -183,7 +188,14 @@ def add_url_asset(
 
 
 _MERGE_LOCK_ATTEMPTS = 5
-_ASSET_ORDER = {asset_type: index for index, asset_type in enumerate(AssetType)}
+
+
+def _root_add_lock_key(org_id: UUID) -> int:
+    """Deterministic signed 64-bit advisory lock key scoping root registrations per org."""
+    digest = hashlib.blake2b(
+        f"attacksurf:root_domain_add:{org_id}".encode(), digest_size=8
+    ).digest()
+    return int.from_bytes(digest, "big", signed=True)
 
 
 def _lock_for_root_add(
@@ -191,12 +203,19 @@ def _lock_for_root_add(
 ) -> tuple[Asset | None, Asset | None, Asset | None]:
     """Lock target root, enclosing roots, and matching subdomain in `Scan -> Job -> Asset` order.
 
-    When restoring an archived root with a rediscovered subdomain to merge, affected `Scan` and
-    `Job` rows are locked before any root `Asset` lock so merging never deadlocks with a check
-    finishing in `scanner_jobs.run_check` (which locks `Scan -> Job -> Asset`). If a new job
-    appears on the subdomain before we hold its `FOR UPDATE` lock, roll back and retry.
+    A per-org advisory lock serializes overlapping root registrations even before root rows
+    exist, preventing stale `active_roots` snapshots during adoption without locking `Org`
+    (which would invert `start_scan`'s `Asset -> Org` order). When restoring an archived root
+    with a rediscovered subdomain to merge, affected `Scan` and `Job` rows are locked before
+    any root `Asset` lock so merging never deadlocks with a check finishing in
+    `scanner_jobs.run_check` (which locks `Scan -> Job -> Asset`). If a new job appears on the
+    subdomain before we hold its `FOR UPDATE` lock, roll back and retry.
     """
     for _ in range(_MERGE_LOCK_ATTEMPTS):
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(:key)"),
+            {"key": _root_add_lock_key(org_id)},
+        )
         locked_job_ids = _lock_merge_scans_and_jobs(session, org_id, name)
         existing, enclosing = _lock_root_and_enclosing(session, org_id, name)
         if existing is not None and existing.is_active and existing.source == AssetSource.USER:
@@ -851,14 +870,16 @@ def record_asset(
     parent_id: UUID | None = None,
     seen_at: datetime | None = None,
     scan_id: UUID | None = None,
+    reclaim_archived_parent: bool = False,
 ) -> Asset:
     """Insert the asset or, if the org already has it, mark it seen again. Doesn't commit.
 
     `scan_id` records which scan discovered it, so a later diff can attribute the discovery to
     that scan even when scans overlap (ADR 0027); user-added roots pass none.
     One atomic `INSERT ... ON CONFLICT`, so concurrent scans can't create duplicates.
-    Re-seeing an asset never downgrades `source=user` and keeps its first parent; a user
-    adding a discovered asset detaches it, since user-added assets are roots.
+    Re-seeing an asset never downgrades `source=user` and keeps its first parent unless
+    `reclaim_archived_parent=True` re-parents a discovered subdomain/URL from an archived root;
+    a user adding a discovered asset detaches it, since user-added assets are roots.
     Raises `InvalidAssetValue` for values that can't be normalized
     and `AssetNotFound` if `parent_id` isn't one of the org's assets.
     """
@@ -870,6 +891,7 @@ def record_asset(
         parent_id=parent_id,
         seen_at=seen_at,
         scan_id=scan_id,
+        reclaim_archived_parent=reclaim_archived_parent,
     )[0]
 
 
@@ -882,6 +904,7 @@ def record_assets(
     parent_id: UUID | None = None,
     seen_at: datetime | None = None,
     scan_id: UUID | None = None,
+    reclaim_archived_parent: bool = False,
 ) -> list[Asset]:
     """Batch version of `record_asset` sharing one parent lock check and chunked upserts."""
     if (
@@ -905,6 +928,7 @@ def record_assets(
     if parent_id is not None:
         _lock_existing_assets(session, org_id, {parent_id})
     seen = seen_at or datetime.now(UTC)
+    reclaim = reclaim_archived_parent and parent_id is not None
     rows_out: list[Asset] = []
     for start in range(0, len(deduped), _UPSERT_CHUNK_SIZE):
         chunk = deduped[start : start + _UPSERT_CHUNK_SIZE]
@@ -924,17 +948,59 @@ def record_assets(
         ]
         rows_out.extend(
             session.scalars(
-                _asset_upsert_stmt(values), execution_options={"populate_existing": True}
+                _asset_upsert_stmt(values, reclaim_archived_parent=reclaim),
+                execution_options={"populate_existing": True},
             ).all()
         )
+    if reclaim and parent_id is not None:
+        reclaimed_sub_ids = [
+            row.id
+            for row in rows_out
+            if row.type is AssetType.SUBDOMAIN
+            and row.source is AssetSource.DISCOVERED
+            and row.parent_id == parent_id
+        ]
+        if reclaimed_sub_ids:
+            session.execute(
+                delete(AssetRelation).where(
+                    AssetRelation.org_id == org_id,
+                    AssetRelation.from_asset_id.in_(reclaimed_sub_ids),
+                    AssetRelation.kind == RelationKind.SUBDOMAIN_OF,
+                    AssetRelation.to_asset_id != parent_id,
+                )
+            )
     return rows_out
 
 
-def _asset_upsert_stmt(values: list[dict[str, Any]]) -> Any:
+def _asset_upsert_stmt(
+    values: list[dict[str, Any]], *, reclaim_archived_parent: bool = False
+) -> Any:
     stmt = insert(Asset).values(values)
     new = stmt.excluded
     # Only a sighting after the scan that found it gone reactivates it; delayed older results don't.
     reactivate = Asset.deactivated_at.is_(None) | (new.last_seen > Asset.deactivated_at)
+    parent_cases: list[tuple[Any, Any]] = [(new.source == AssetSource.USER, new.parent_id)]
+    if reclaim_archived_parent:
+        parent_row = aliased(Asset)
+        archived_parent = (
+            select(literal(1))
+            .where(
+                parent_row.org_id == Asset.org_id,
+                parent_row.id == Asset.parent_id,
+                parent_row.is_active.is_(False),
+            )
+            .exists()
+        )
+        parent_cases.append(
+            (
+                (Asset.source == AssetSource.DISCOVERED)
+                & Asset.type.in_((AssetType.SUBDOMAIN, AssetType.URL))
+                & Asset.parent_id.is_not(None)
+                & Asset.parent_id.is_distinct_from(new.parent_id)
+                & archived_parent,
+                new.parent_id,
+            )
+        )
     return stmt.on_conflict_do_update(
         index_elements=[Asset.org_id, Asset.type, Asset.value],
         set_={
@@ -949,62 +1015,12 @@ def _asset_upsert_stmt(values: list[dict[str, Any]]) -> Any:
             "deactivated_at": case((reactivate, null()), else_=Asset.deactivated_at),
             "source": case((Asset.source == AssetSource.USER, Asset.source), else_=new.source),
             # User-added domains detach (`parent_id=None`), while user-added URLs keep their
-            # covering root; discovered assets keep their existing parent.
-            "parent_id": case(
-                (new.source == AssetSource.USER, new.parent_id), else_=Asset.parent_id
-            ),
+            # covering root; discovered assets keep their existing parent unless reclaiming from
+            # an archived root (ADR 0049).
+            "parent_id": case(*parent_cases, else_=Asset.parent_id),
             "updated_at": func.now(),
         },
     ).returning(Asset)
-
-
-def reclaim_archived_root_assets(
-    session: Session,
-    org_id: UUID,
-    assets: Sequence[tuple[AssetType, str]],
-    *,
-    target_parent_id: UUID,
-) -> None:
-    """Re-parent discovered assets under an archived root back to an active root. Doesn't commit."""
-    keys = sorted(
-        {
-            (asset_type, normalize_asset_value(asset_type, value))
-            for asset_type, value in assets
-            if asset_type in {AssetType.SUBDOMAIN, AssetType.URL}
-        },
-        key=lambda ref: (_ASSET_ORDER[ref[0]], ref[1]),
-    )
-    if not keys:
-        return
-    parent = aliased(Asset)
-    rows = session.scalars(
-        scoped(Asset, org_id)
-        .join(parent, (parent.id == Asset.parent_id) & (parent.org_id == org_id))
-        .where(
-            Asset.source == AssetSource.DISCOVERED,
-            Asset.parent_id != target_parent_id,
-            parent.is_active.is_(False),
-            tuple_(Asset.type, Asset.value).in_(keys),
-        )
-        .order_by(Asset.type, Asset.value)
-        .with_for_update(of=Asset),
-        execution_options={"populate_existing": True},
-    ).all()
-    if not rows:
-        return
-    sub_ids = [row.id for row in rows if row.type is AssetType.SUBDOMAIN]
-    for row in rows:
-        row.parent_id = target_parent_id
-    if sub_ids:
-        session.execute(
-            delete(AssetRelation).where(
-                AssetRelation.org_id == org_id,
-                AssetRelation.from_asset_id.in_(sub_ids),
-                AssetRelation.kind == RelationKind.SUBDOMAIN_OF,
-                AssetRelation.to_asset_id != target_parent_id,
-            )
-        )
-    session.flush()
 
 
 def record_relation(

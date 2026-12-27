@@ -1188,3 +1188,59 @@ def test_concurrent_add_nested_root_and_persist_do_not_deadlock(db_engine: Engin
             assert subs == []
     finally:
         _cleanup_race_org(db_engine, org_id)
+
+
+def test_concurrent_overlapping_root_adds_adopt_orphan_url_to_nested_root(
+    db_engine: Engine,
+) -> None:
+    for idx in range(3):
+        root_name = f"orphan-{idx}.example.com"
+        nested_name = f"eng.orphan-{idx}.example.com"
+        url_value = f"https://api.eng.orphan-{idx}.example.com/"
+        with Session(db_engine) as setup:
+            org = Org(name=f"orphan-{idx}", slug=f"orphan-{idx}-117")
+            setup.add(org)
+            setup.flush()
+            url = add_url_asset(setup, org.id, url_value, actor_id=None)
+            org_id, url_id = org.id, url.id
+
+        barrier = threading.Barrier(2)
+        errors: list[BaseException] = []
+
+        def add_one(
+            domain: str,
+            oid: UUID = org_id,
+            gate: threading.Barrier = barrier,
+            errs: list[BaseException] = errors,
+        ) -> None:
+            with Session(db_engine) as session:
+                try:
+                    gate.wait(timeout=10)
+                    add_root_domain(session, oid, domain, actor_id=None)
+                except BaseException as exc:
+                    errs.append(exc)
+                    session.rollback()
+
+        try:
+            threads = [
+                threading.Thread(target=add_one, args=(root_name,), daemon=True),
+                threading.Thread(target=add_one, args=(nested_name,), daemon=True),
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=20)
+                assert not thread.is_alive()
+            assert errors == [], f"deadlock or failure on iteration {idx}: {errors}"
+
+            with Session(db_engine) as check:
+                nested = check.scalars(
+                    select(Asset).where(
+                        Asset.org_id == org_id,
+                        Asset.type == AssetType.DOMAIN,
+                        Asset.value == nested_name,
+                    )
+                ).one()
+                assert check.get_one(Asset, url_id).parent_id == nested.id
+        finally:
+            _cleanup_race_org(db_engine, org_id)

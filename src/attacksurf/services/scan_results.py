@@ -49,7 +49,6 @@ from attacksurf.infra.db.models import (
 )
 from attacksurf.infra.db.tenancy import get_scoped, scoped
 from attacksurf.services.assets import (
-    reclaim_archived_root_assets,
     record_asset,
     record_assets,
     record_relation,
@@ -114,12 +113,6 @@ def persist_scan_output(
         session, scan, root, asset, output, root_ref=root_ref, discovered_limit=discovered_limit
     )
     seen = scan.started_at or scan.created_at
-    reclaim_archived_root_assets(
-        session,
-        scan.org_id,
-        [(ref.type, ref.value) for ref in output.assets],
-        target_parent_id=scan.root_asset_id,
-    )
     rows: dict[tuple[AssetType, str], Asset] = {root_ref: root}
     refs: dict[tuple[AssetType, str], UUID] = {root_ref: root.id}
     # The root exists independently of this output; `_usable` may link a subdomain's CNAME to it.
@@ -208,6 +201,7 @@ def _persist_assets(
                     parent_id=scan.root_asset_id,
                     seen_at=seen,
                     scan_id=scan.id,
+                    reclaim_archived_parent=True,
                 )
             )
             return
@@ -219,6 +213,7 @@ def _persist_assets(
             parent_id=scan.root_asset_id,
             seen_at=seen,
             scan_id=scan.id,
+            reclaim_archived_parent=True,
         ):
             _register(row)
 
