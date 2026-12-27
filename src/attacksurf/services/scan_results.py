@@ -13,14 +13,21 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
-from attacksurf.domain.assets import AssetNotFound, AssetSource, AssetType
+from attacksurf.domain.assets import (
+    AssetNotFound,
+    AssetReassigned,
+    AssetSource,
+    AssetType,
+    hostname_is_under,
+    url_hostname,
+)
 from attacksurf.domain.events import FindingCreated, FindingReopened
 from attacksurf.domain.findings import (
     SUPPRESSED_STATUSES,
-    Confidence,
     FindingStatus,
     Severity,
     finding_fingerprint,
+    finding_materially_changed,
 )
 from attacksurf.domain.ids import uuid7
 from attacksurf.domain.rules import RULES, Rule, get_rule
@@ -33,7 +40,13 @@ from attacksurf.domain.scanners import (
     ScanOutput,
 )
 from attacksurf.domain.scans import ScanCancelled
-from attacksurf.infra.db.models import Asset, Evidence, Finding, FindingObservation, Scan
+from attacksurf.infra.db.models import (
+    Asset,
+    Evidence,
+    Finding,
+    FindingObservation,
+    Scan,
+)
 from attacksurf.infra.db.tenancy import get_scoped, scoped
 from attacksurf.services.assets import (
     record_asset,
@@ -73,12 +86,14 @@ def persist_scan_output(
     suppressed finding is reopened (and reported as `FindingReopened`) when this output differs
     materially from what the user suppressed.
 
-    Raises `ScanCancelled` for a cancelled scan and `AssetNotFound` when the scan's root is
-    archived (ADR 0021). Locks are taken in the order `archive_root_domain` uses (scan rows, then
-    the root): the caller already holds the scan row lock. The root is read `FOR KEY SHARE`,
-    which never conflicts with the archive, or locked `FOR UPDATE` once when the cap or a root
-    wildcard marker needs it. The input and discovered assets are then locked/upserted in a
-    stable type/value order, so overlapping roots can't deadlock on opposite answer orders.
+    Raises `ScanCancelled` for a cancelled scan, `AssetNotFound` when the scan's root is
+    archived (ADR 0021), and `AssetReassigned` when the input asset moved under a more
+    specific root domain while the job ran (ADR 0049). Locks are taken in the order
+    `archive_root_domain` uses (scan rows, then the root): the caller already holds the scan
+    row lock. The root is read `FOR KEY SHARE`, which never conflicts with the archive, or
+    locked `FOR UPDATE` once when the cap or a root wildcard marker needs it. The input and
+    discovered assets are then locked/upserted in a stable type/value order, so overlapping
+    roots can't deadlock on opposite answer orders.
     """
     asset = get_scoped(session, Asset, asset_id, scan.org_id)
     if asset is None:
@@ -87,19 +102,16 @@ def persist_scan_output(
         raise ScanCancelled("Scan was cancelled.")
     input_ref = (asset.type, asset.value)
     root = _lock_root(session, scan, asset, output, discovered_limit=discovered_limit)
+    asset = _ensure_input_owned(session, scan, asset, asset_id)
     root_ref = (root.type, root.value)
-    # Every name the plugin reported is a valid reference, including ones the cap will drop
-    # (a reference to a name it never reported is still a plugin bug and fails the job). The
-    # scan root is always valid: a subdomain may CNAME to its apex.
+    # Every name the plugin reported is a valid reference, including ones the cap or a nested
+    # active root will drop (a reference to a name it never reported is still a plugin bug and
+    # fails the job). The scan root is always valid: a subdomain may CNAME to its apex.
     declared = {input_ref, root_ref} | {(a.type, a.value) for a in output.assets}
     _validate_references(output, declared, catalog)
-    admitted: set[tuple[AssetType, str]] | None = None
-    if discovered_limit is not None:
-        keep = _admit(
-            session, scan.org_id, scan.root_asset_id, asset, output, limit=discovered_limit
-        )
-        admitted = {(ref.type, ref.value) for ref in keep} | {root_ref}
-        output = output.model_copy(update={"assets": keep})
+    output, admitted = _scope_output_assets(
+        session, scan, root, asset, output, root_ref=root_ref, discovered_limit=discovered_limit
+    )
     seen = scan.started_at or scan.created_at
     rows: dict[tuple[AssetType, str], Asset] = {root_ref: root}
     refs: dict[tuple[AssetType, str], UUID] = {root_ref: root.id}
@@ -189,6 +201,7 @@ def _persist_assets(
                     parent_id=scan.root_asset_id,
                     seen_at=seen,
                     scan_id=scan.id,
+                    reclaim_archived_parent=True,
                 )
             )
             return
@@ -200,6 +213,7 @@ def _persist_assets(
             parent_id=scan.root_asset_id,
             seen_at=seen,
             scan_id=scan.id,
+            reclaim_archived_parent=True,
         ):
             _register(row)
 
@@ -342,6 +356,50 @@ def _ordered_asset_refs(
     return tuple(sorted(refs, key=lambda ref: (_ASSET_ORDER[ref[0]], ref[1])))
 
 
+def _ensure_input_owned(session: Session, scan: Scan, asset: Asset, asset_id: UUID) -> Asset:
+    if asset.id == scan.root_asset_id:
+        return asset
+    refreshed = session.scalars(
+        scoped(Asset, scan.org_id).where(Asset.id == asset_id),
+        execution_options={"populate_existing": True},
+    ).one_or_none()
+    if refreshed is None:
+        raise AssetNotFound("Asset not found.")
+    if refreshed.parent_id != scan.root_asset_id:
+        raise AssetReassigned("Asset moved to a more specific root domain.")
+    return refreshed
+
+
+def _scope_output_assets(
+    session: Session,
+    scan: Scan,
+    root: Asset,
+    asset: Asset,
+    output: ScanOutput,
+    *,
+    root_ref: tuple[AssetType, str],
+    discovered_limit: int | None,
+) -> tuple[ScanOutput, set[tuple[AssetType, str]] | None]:
+    nested_roots = (
+        _active_nested_roots(session, scan.org_id, root.value)
+        if root.type is AssetType.DOMAIN
+        else ()
+    )
+    admitted: set[tuple[AssetType, str]] | None = None
+    if nested_roots:
+        in_scope = _exclude_nested_root_assets(output.assets, nested_roots)
+        if len(in_scope) != len(output.assets):
+            admitted = {(ref.type, ref.value) for ref in in_scope} | {root_ref}
+            output = output.model_copy(update={"assets": in_scope})
+    if discovered_limit is not None:
+        keep = _admit(
+            session, scan.org_id, scan.root_asset_id, asset, output, limit=discovered_limit
+        )
+        admitted = {(ref.type, ref.value) for ref in keep} | {root_ref}
+        output = output.model_copy(update={"assets": keep})
+    return output, admitted
+
+
 def _lock_input(session: Session, scan: Scan, asset_id: UUID) -> Asset:
     row = session.scalars(
         scoped(Asset, scan.org_id).where(Asset.id == asset_id).with_for_update(),
@@ -349,7 +407,43 @@ def _lock_input(session: Session, scan: Scan, asset_id: UUID) -> Asset:
     ).one_or_none()
     if row is None:
         raise AssetNotFound("Asset not found.")
+    if scan.root_asset_id not in (row.id, row.parent_id):
+        raise AssetReassigned("Asset moved to a more specific root domain.")
     return row
+
+
+def _active_nested_roots(session: Session, org_id: UUID, root_value: str) -> tuple[str, ...]:
+    """Active root domains strictly beneath `root_value` in the same org (ADR 0049)."""
+    escaped = root_value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    rows = session.scalars(
+        scoped(Asset, org_id)
+        .where(
+            Asset.type == AssetType.DOMAIN,
+            Asset.parent_id.is_(None),
+            Asset.is_active.is_(True),
+            Asset.value.like(f"%.{escaped}", escape="\\"),
+        )
+        .with_only_columns(Asset.value)
+    ).all()
+    return tuple(value for value in rows if value.endswith(f".{root_value}"))
+
+
+def _exclude_nested_root_assets(
+    assets: tuple[AssetRef, ...], nested_roots: tuple[str, ...]
+) -> tuple[AssetRef, ...]:
+    """Drop discovered subdomains and URLs owned by a more-specific active root."""
+    kept: list[AssetRef] = []
+    for ref in assets:
+        if ref.type is AssetType.SUBDOMAIN and any(
+            hostname_is_under(ref.value, nested) for nested in nested_roots
+        ):
+            continue
+        if ref.type is AssetType.URL:
+            host = url_hostname(ref.value)
+            if host is not None and any(hostname_is_under(host, nested) for nested in nested_roots):
+                continue
+        kept.append(ref)
+    return tuple(kept)
 
 
 def _apply_observations(
@@ -627,7 +721,7 @@ def _upsert_finding(
     reopen = (
         existing is not None
         and existing.status in SUPPRESSED_STATUSES
-        and _materially_changed(
+        and finding_materially_changed(
             existing.severity,
             existing.confidence,
             existing.evidence_digest,
@@ -752,27 +846,6 @@ def _record_observation(
             ]
         )
     )
-
-
-def _materially_changed(
-    severity: Severity,
-    confidence: Confidence,
-    digest: str | None,
-    *,
-    new_severity: Severity,
-    new_confidence: Confidence,
-    new_digest: str,
-) -> bool:
-    """Whether this observation differs from what the user suppressed (ADR 0027).
-
-    `digest=None` is a row migrated from before evidence digests existed: its baseline is
-    unknown, so the first observation only records the baseline and never reopens on its own.
-    """
-    if severity != new_severity or confidence != new_confidence:
-        return True
-    if digest is None:
-        return False
-    return new_digest != digest
 
 
 def _evidence_digest(evidence: tuple[RawEvidence, ...]) -> str:

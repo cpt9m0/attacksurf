@@ -3,7 +3,7 @@
 import ipaddress
 import re
 import string
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from enum import StrEnum
 from urllib.parse import urlsplit
 
@@ -80,6 +80,10 @@ class DomainAlreadyAdded(AssetError):
 
 class UrlAlreadyAdded(AssetError):
     """The org already has this URL as an active user-added asset."""
+
+
+class AssetReassigned(AssetError):
+    """An asset moved under a more specific root domain while a job was in flight."""
 
 
 def normalize_asset_value(asset_type: AssetType, raw: str) -> str:
@@ -255,6 +259,50 @@ def upload_repo_value(filename: str) -> str:
     slug = re.sub(r"[^a-z0-9._-]+", "-", _ARCHIVE_SUFFIX.sub("", base))
     slug = slug.lstrip("-._")[:MAX_UPLOAD_NAME_LENGTH].rstrip("-._")
     return UPLOAD_PREFIX + (slug or "archive")
+
+
+def hostname_is_under(host: str, root: str) -> bool:
+    """Whether normalized hostname `host` equals `root` or is a subdomain beneath it."""
+    return host == root or host.endswith(f".{root}")
+
+
+def hostname_strictly_under(host: str, root: str) -> bool:
+    """Whether normalized hostname `host` is a strict subdomain beneath `root`."""
+    return host.endswith(f".{root}")
+
+
+def hostname_suffixes(host: str) -> Iterator[str]:
+    """Yield normalized `host` and each multi-label ancestor suffix from most specific up."""
+    current = host
+    while "." in current:
+        yield current
+        current = current.partition(".")[2]
+
+
+def strict_hostname_suffixes(host: str) -> tuple[str, ...]:
+    """Return multi-label ancestor suffixes strictly shorter than `host`."""
+    suffixes = tuple(hostname_suffixes(host))
+    return suffixes[1:]
+
+
+def most_specific_root(host: str, roots: Collection[str]) -> str | None:
+    """Return the longest root in `roots` covering `host`, or None."""
+    matches = [root for root in roots if hostname_is_under(host, root)]
+    return max(matches, key=len) if matches else None
+
+
+def enclosing_root_value(root: str, roots: Collection[str]) -> str | None:
+    """Return the closest active root in `roots` strictly enclosing `root`, or None."""
+    matches = [candidate for candidate in roots if hostname_strictly_under(root, candidate)]
+    return max(matches, key=len) if matches else None
+
+
+def url_hostname(url: str) -> str | None:
+    """Extract the normalized hostname of a stored URL, or None for IP-literal URLs."""
+    host = urlsplit(url).hostname
+    if not host or _is_ip(host):
+        return None
+    return host.rstrip(".").lower()
 
 
 def is_fetched_repository(details: Mapping[str, object] | None) -> bool:

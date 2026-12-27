@@ -97,6 +97,25 @@
       endif %}</dd>
   </div>
   {% include "pages/_asset_tags.html" %}
+  {%- if asset.enclosing_root_id %}
+  <div>
+    <dt>Inside root</dt>
+    <dd>
+      <a class="mono" href="{{ url_for('ui.asset_detail', asset_id=asset.enclosing_root_id) }}">{{
+        asset.enclosing_root_value }}</a>
+    </dd>
+  </div>
+  {%- endif %}
+  {%- if detail.nested_roots %}
+  <div>
+    <dt>Nested roots</dt>
+    <dd>
+      {%- for nested in detail.nested_roots -%}
+      <a class="mono" href="{{ url_for('ui.asset_detail', asset_id=nested.id) }}">{{ nested.value }}</a>{% if not loop.last %}, {% endif %}
+      {%- endfor -%}
+    </dd>
+  </div>
+  {%- endif %}
   {%- if not asset.root_id %}
   <div>
     <dt>Discovered under it</dt>

@@ -252,9 +252,10 @@ def assets() -> Response:
 @bp.post("/assets")
 def add_domain() -> BaseResponse:
     value = request.form.get("value", "")
+    session = get_session()
     try:
         asset = assets_service.add_root_domain(
-            get_session(),
+            session,
             _org_id(),
             value,
             actor_id=current_user.session_user.user_id,
@@ -266,7 +267,15 @@ def add_domain() -> BaseResponse:
                 "pages/_add_domain_form.html", status=422, add_value=value, add_error=str(exc)
             )
         return _assets_page(AssetFilter(), 1, status=422, add_value=value, add_error=str(exc))
-    flash(f"Added {asset.value}. Run a scan to discover what's under it.", "success")
+    row = asset_views.get_asset(session, _org_id(), asset.id)
+    if row.enclosing_root_value:
+        flash(
+            f"Added {asset.value} (inside {row.enclosing_root_value}). "
+            "Run a scan to discover what's under it.",
+            "success",
+        )
+    else:
+        flash(f"Added {asset.value}. Run a scan to discover what's under it.", "success")
     return _navigate(url_for("ui.asset_detail", asset_id=asset.id))
 
 

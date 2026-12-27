@@ -963,6 +963,34 @@ def test_inline_tag_editor_htmx_tags_asset_and_filters_list(
     assert '<option value="team-payments">' not in bob_list
 
 
+def test_overlapping_roots_ui_shows_relationship_and_flash(
+    alice: FlaskClient, db_session: Session
+) -> None:
+    parent_resp = _add(alice, "example.com")
+    assert parent_resp.status_code == 303
+    parent_id = _root_id(db_session, "example.com")
+
+    nested_resp = _add(alice, "eng.example.com")
+    assert nested_resp.status_code == 303
+    nested_id = _root_id(db_session, "eng.example.com")
+
+    nested_detail = _html(alice, nested_resp.headers["Location"])
+    assert "Added eng.example.com (inside example.com). Run a scan" in nested_detail
+    assert "Inside root" in nested_detail
+    assert f'href="/assets/{parent_id}">example.com</a>' in nested_detail
+    assert not any(pattern.search(nested_detail) for pattern in _INLINE_CODE)
+
+    parent_detail = _html(alice, f"/assets/{parent_id}")
+    assert "Nested roots" in parent_detail
+    assert f'href="/assets/{nested_id}">eng.example.com</a>' in parent_detail
+
+    listed = _html(alice, "/assets")
+    nested_row = _row(listed, nested_id)
+    assert "Root · inside " in nested_row
+    assert f'href="/assets/{parent_id}">example.com</a>' in nested_row
+    assert not any(pattern.search(listed) for pattern in _INLINE_CODE)
+
+
 def test_tag_editor_non_js_fallback_and_notable_tag_preservation(
     alice: FlaskClient, db_session: Session
 ) -> None:

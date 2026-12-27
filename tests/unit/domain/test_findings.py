@@ -6,8 +6,10 @@ import pytest
 from attacksurf.domain.findings import (
     FINGERPRINT_LENGTH,
     SEVERITY_RANK,
+    Confidence,
     Severity,
     finding_fingerprint,
+    finding_materially_changed,
     severity_from_rank,
 )
 
@@ -86,3 +88,56 @@ def test_severity_rank_orders_worst_highest_and_round_trips() -> None:
 
 def test_severity_from_rank_keeps_none_for_no_findings() -> None:
     assert severity_from_rank(None) is None
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "want"),
+    [
+        (
+            (Severity.MEDIUM, Confidence.HIGH, "aaa"),
+            (Severity.MEDIUM, Confidence.HIGH, "aaa"),
+            False,
+        ),
+        (
+            (Severity.MEDIUM, Confidence.HIGH, None),
+            (Severity.MEDIUM, Confidence.HIGH, "aaa"),
+            False,
+        ),
+        (
+            (Severity.MEDIUM, Confidence.HIGH, "aaa"),
+            (Severity.MEDIUM, Confidence.HIGH, None),
+            False,
+        ),
+        ((Severity.MEDIUM, Confidence.HIGH, "aaa"), (Severity.HIGH, Confidence.HIGH, "aaa"), True),
+        ((Severity.MEDIUM, Confidence.HIGH, "aaa"), (Severity.MEDIUM, Confidence.LOW, "aaa"), True),
+        (
+            (Severity.MEDIUM, Confidence.HIGH, "aaa"),
+            (Severity.MEDIUM, Confidence.HIGH, "bbb"),
+            True,
+        ),
+    ],
+    ids=[
+        "identical",
+        "missing_baseline_digest",
+        "missing_new_digest",
+        "severity_changed",
+        "confidence_changed",
+        "digest_changed",
+    ],
+)
+def test_finding_materially_changed(
+    old: tuple[Severity, Confidence, str | None],
+    new: tuple[Severity, Confidence, str | None],
+    want: bool,
+) -> None:
+    assert (
+        finding_materially_changed(
+            old[0],
+            old[1],
+            old[2],
+            new_severity=new[0],
+            new_confidence=new[1],
+            new_digest=new[2],
+        )
+        is want
+    )

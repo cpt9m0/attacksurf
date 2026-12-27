@@ -9,7 +9,7 @@ import structlog
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, aliased
 
-from attacksurf.domain.assets import AssetError
+from attacksurf.domain.assets import AssetError, AssetReassigned
 from attacksurf.domain.events import EventDispatcher
 from attacksurf.domain.jobs import JobNotFound, TransientJobError
 from attacksurf.domain.rules import RULES, Rule
@@ -18,6 +18,7 @@ from attacksurf.domain.scanners import (
     ScanContext,
     ScannerError,
     ScannerGate,
+    ScanOutput,
     ScanProfile,
 )
 from attacksurf.domain.scans import JobStatus
@@ -107,9 +108,41 @@ def run_check(
         scoped(Job, org_id).where(Job.id == job_id).with_for_update(),
         execution_options={"populate_existing": True},
     ).one()
+    skip_reason: str | None = None
     if job.status in jobs.FINISHED or scan.status in TERMINAL:
-        jobs.mark_job_skipped(session, org_id, job_id, "Scan is no longer running.")
+        skip_reason = "Scan is no longer running."
+    elif job.asset_id != asset_id:
+        skip_reason = "Asset moved to a more specific root domain."
+    if skip_reason is not None:
+        jobs.mark_job_skipped(session, org_id, job_id, skip_reason)
         return
+    _finish_check_job(
+        session,
+        org_id,
+        job_id,
+        job=job,
+        scan=scan,
+        asset_id=asset_id,
+        output=output,
+        catalog=catalog,
+        discovered_limit=profile.max_discovered_assets if profile else None,
+        events=events,
+    )
+
+
+def _finish_check_job(
+    session: Session,
+    org_id: UUID,
+    job_id: UUID,
+    *,
+    job: Job,
+    scan: Scan,
+    asset_id: UUID,
+    output: ScanOutput,
+    catalog: Mapping[str, Rule],
+    discovered_limit: int | None,
+    events: EventDispatcher,
+) -> None:
     try:
         produced = persist_scan_output(
             session,
@@ -117,9 +150,12 @@ def run_check(
             asset_id=asset_id,
             output=output,
             catalog=catalog,
-            discovered_limit=profile.max_discovered_assets if profile else None,
+            discovered_limit=discovered_limit,
             scanner=job.scanner,
         )
+    except AssetReassigned as exc:
+        session.rollback()
+        jobs.mark_job_skipped(session, org_id, job_id, str(exc))
     except (AssetError, ValueError, LookupError) as exc:
         session.rollback()
         _failed(session, org_id, job_id, exc)

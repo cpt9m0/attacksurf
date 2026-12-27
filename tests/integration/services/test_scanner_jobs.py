@@ -6,8 +6,9 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.orm import Session, sessionmaker
 
-from attacksurf.domain.assets import AssetType
+from attacksurf.domain.assets import AssetSource, AssetType
 from attacksurf.domain.events import DomainEvent
+from attacksurf.domain.findings import Confidence, FindingStatus, Severity, finding_fingerprint
 from attacksurf.domain.jobs import JobTask
 from attacksurf.domain.scanners import (
     AssetRef,
@@ -20,12 +21,14 @@ from attacksurf.domain.scanners import (
 from attacksurf.domain.scans import JobStatus, ScanStatus
 from attacksurf.domain.scope import HttpPermission, PublicSuffix, ScopeError, ScopePolicyError
 from attacksurf.domain.verification import VerificationMethod, VerificationStatus
-from attacksurf.infra.db.models import Job, Scan, Verification
+from attacksurf.infra.db.models import Finding, Job, Scan, Verification
 from attacksurf.infra.http import SafeHttpClient
 from attacksurf.infra.scope_guard import ScopeGuard
 from attacksurf.scanners.registry import ScannerRegistry
+from attacksurf.services import assets as assets_service
 from attacksurf.services import scans
 from attacksurf.services.ownership import DbOwnershipChecker
+from attacksurf.services.scan_diff import diff_scan
 from attacksurf.services.scanner_jobs import run_check
 from tests.dns_fakes import MutableDnsZone
 from tests.integration.factories import make_scan
@@ -259,3 +262,171 @@ def test_active_job_runs_only_when_enabled_and_verified(
         assert job.error is None
     else:
         assert expected_error in (job.error or "")
+
+
+def test_run_check_skips_job_when_asset_reassigned_without_auto_fixing(
+    db_session: Session,
+) -> None:
+    scan = make_scan(db_session, name="acme.example.com")
+    api = assets_service.record_asset(
+        db_session,
+        scan.org_id,
+        AssetType.SUBDOMAIN,
+        "api.eng.acme.example.com",
+        source=AssetSource.DISCOVERED,
+        parent_id=scan.root_asset_id,
+    )
+    now = datetime.now(UTC)
+    finding = Finding(
+        org_id=scan.org_id,
+        asset_id=api.id,
+        first_seen_scan_id=scan.id,
+        last_seen_scan_id=scan.id,
+        rule_id="dns.records.test",
+        fingerprint=finding_fingerprint(scan.org_id, api.id, "dns.records.test", ""),
+        location="",
+        title="Existing finding",
+        description="desc",
+        severity=Severity.MEDIUM,
+        confidence=Confidence.HIGH,
+        status=FindingStatus.OPEN,
+        scanner="fixture.reassign_check",
+        first_seen=now,
+        last_seen=now,
+    )
+    db_session.add(finding)
+    job = Job(
+        org_id=scan.org_id,
+        scan_id=scan.id,
+        asset_id=api.id,
+        stage="check",
+        scanner="fixture.reassign_check",
+        status=JobStatus.RUNNING,
+    )
+    db_session.add(job)
+    diff_job = Job(
+        org_id=scan.org_id,
+        scan_id=scan.id,
+        stage="diff",
+        status=JobStatus.RUNNING,
+    )
+    db_session.add(diff_job)
+    db_session.commit()
+
+    class _ReassigningScanner:
+        name = "fixture.reassign_check"
+        asset_types = frozenset({AssetType.SUBDOMAIN})
+        queue = "passive"
+        requires_verification = False
+        timeout_seconds = 5.0
+        grant = ScannerGrant(dns_lookups=1)
+
+        def run(self, ctx: ScanContext, asset: AssetRef) -> ScanOutput:
+            # Simulate a concurrent user registering eng.acme.example.com while this check ran.
+            with sessionmaker(
+                bind=db_session.connection(), join_transaction_mode="create_savepoint"
+            )() as side:
+                assets_service.add_root_domain(
+                    side, scan.org_id, "eng.acme.example.com", actor_id=None
+                )
+            return ScanOutput()
+
+    reg = ScannerRegistry()
+    reg.register(_ReassigningScanner)
+    gate = ScopeGuard(
+        dns=MutableDnsZone(),
+        http=SafeHttpClient(MutableDnsZone()),
+        ownership=DbOwnershipChecker(
+            sessionmaker(bind=db_session.connection(), join_transaction_mode="create_savepoint")
+        ),
+        classify=lambda _host: PublicSuffix.ROOT,
+    )
+
+    run_check(
+        db_session,
+        scan.org_id,
+        job.id,
+        registry=reg,
+        gate=gate,
+        events=_NoEvents(),  # type: ignore[arg-type]
+        retry_allowed=False,
+    )
+    diff_scan(db_session, scan.org_id, diff_job.id, events=_NoEvents())  # type: ignore[arg-type]
+
+    db_session.refresh(job)
+    db_session.refresh(finding)
+    assert job.status is JobStatus.SKIPPED
+    assert "more specific root domain" in (job.error or "")
+    assert finding.status is FindingStatus.OPEN
+
+
+def test_run_check_skips_job_when_subdomain_merged_into_restored_root(
+    db_session: Session,
+) -> None:
+    scan = make_scan(db_session, name="acme.example.com")
+    nested = assets_service.add_root_domain(
+        db_session, scan.org_id, "eng.acme.example.com", actor_id=None
+    )
+    assets_service.archive_root_domain(db_session, scan.org_id, nested.id, actor_id=None)
+    sub = assets_service.record_asset(
+        db_session,
+        scan.org_id,
+        AssetType.SUBDOMAIN,
+        "eng.acme.example.com",
+        source=AssetSource.DISCOVERED,
+        parent_id=scan.root_asset_id,
+    )
+    job = Job(
+        org_id=scan.org_id,
+        scan_id=scan.id,
+        asset_id=sub.id,
+        stage="check",
+        scanner="fixture.merge_check",
+        status=JobStatus.RUNNING,
+    )
+    db_session.add(job)
+    db_session.commit()
+
+    class _RestoringScanner:
+        name = "fixture.merge_check"
+        asset_types = frozenset({AssetType.SUBDOMAIN})
+        queue = "passive"
+        requires_verification = False
+        timeout_seconds = 5.0
+        grant = ScannerGrant(dns_lookups=1)
+
+        def run(self, ctx: ScanContext, asset: AssetRef) -> ScanOutput:
+            # Simulate a concurrent user restoring eng.acme.example.com while this check ran.
+            with sessionmaker(
+                bind=db_session.connection(), join_transaction_mode="create_savepoint"
+            )() as side:
+                assets_service.add_root_domain(
+                    side, scan.org_id, "eng.acme.example.com", actor_id=None
+                )
+            return ScanOutput()
+
+    reg = ScannerRegistry()
+    reg.register(_RestoringScanner)
+    gate = ScopeGuard(
+        dns=MutableDnsZone(),
+        http=SafeHttpClient(MutableDnsZone()),
+        ownership=DbOwnershipChecker(
+            sessionmaker(bind=db_session.connection(), join_transaction_mode="create_savepoint")
+        ),
+        classify=lambda _host: PublicSuffix.ROOT,
+    )
+
+    run_check(
+        db_session,
+        scan.org_id,
+        job.id,
+        registry=reg,
+        gate=gate,
+        events=_NoEvents(),  # type: ignore[arg-type]
+        retry_allowed=False,
+    )
+
+    db_session.refresh(job)
+    assert job.status is JobStatus.SKIPPED
+    assert "more specific root domain" in (job.error or "")
+    assert job.asset_id == nested.id

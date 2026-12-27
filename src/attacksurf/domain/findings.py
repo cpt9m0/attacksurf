@@ -73,6 +73,27 @@ class EvidenceKind(StrEnum):
     RAW = "raw"
 
 
+def finding_materially_changed(
+    severity: Severity,
+    confidence: Confidence,
+    digest: str | None,
+    *,
+    new_severity: Severity,
+    new_confidence: Confidence,
+    new_digest: str | None,
+) -> bool:
+    """Whether a newer observation differs from what the user suppressed (ADR 0027).
+
+    `digest=None` is a row migrated from before evidence digests existed: its baseline is
+    unknown, so the first observation only records the baseline and never reopens on its own.
+    """
+    if severity != new_severity or confidence != new_confidence:
+        return True
+    if digest is None or new_digest is None:
+        return False
+    return new_digest != digest
+
+
 def finding_fingerprint(org_id: UUID, asset_id: UUID, rule_id: str, location: str = "") -> str:
     """Identity of "this issue on this asset", the same in every scan that observes it.
 
