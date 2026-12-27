@@ -10,9 +10,9 @@ from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from sqlalchemy import case, delete, func, null, select, update
+from sqlalchemy import case, delete, func, null, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from attacksurf.domain.assets import (
     MAX_ASSET_TAGS,
@@ -33,10 +33,16 @@ from attacksurf.domain.assets import (
     strict_hostname_suffixes,
     url_hostname,
 )
-from attacksurf.domain.findings import ACTIVE_STATUSES, FindingStatus, finding_fingerprint
+from attacksurf.domain.findings import (
+    ACTIVE_STATUSES,
+    SUPPRESSED_STATUSES,
+    FindingStatus,
+    finding_fingerprint,
+    finding_materially_changed,
+)
 from attacksurf.domain.ids import uuid7
 from attacksurf.domain.scanners import ALLOWED_WEB_PORTS
-from attacksurf.domain.scans import ScanScheduleDefault
+from attacksurf.domain.scans import ScanScheduleDefault, ScanStatus
 from attacksurf.domain.scope import ScopeError, check_public_hostname
 from attacksurf.domain.verification import OwnershipState, ownership_state
 from attacksurf.infra import public_suffix
@@ -47,6 +53,7 @@ from attacksurf.infra.db.models import (
     Finding,
     FindingObservation,
     Job,
+    Scan,
     Verification,
 )
 from attacksurf.infra.db.tenancy import scoped
@@ -75,15 +82,7 @@ def add_root_domain(
     """
     name = _scannable_hostname(raw)
     now = datetime.now(UTC)
-    existing, enclosing = _lock_root_and_enclosing(session, org_id, name)
-    if existing is not None and existing.is_active and existing.source == AssetSource.USER:
-        raise DomainAlreadyAdded(f"{name} is already in your assets.")
-    sub = session.scalars(
-        scoped(Asset, org_id)
-        .where(Asset.type == AssetType.SUBDOMAIN, Asset.value == name)
-        .with_for_update(),
-        execution_options={"populate_existing": True},
-    ).one_or_none()
+    existing, enclosing, sub = _lock_for_root_add(session, org_id, name)
 
     promoted = False
     restored = existing is not None and not existing.is_active
@@ -183,14 +182,117 @@ def add_url_asset(
     return asset
 
 
+_MERGE_LOCK_ATTEMPTS = 5
+_ASSET_ORDER = {asset_type: index for index, asset_type in enumerate(AssetType)}
+
+
+def _lock_for_root_add(
+    session: Session, org_id: UUID, name: str
+) -> tuple[Asset | None, Asset | None, Asset | None]:
+    """Lock target root, enclosing roots, and matching subdomain in `Scan -> Job -> Asset` order.
+
+    When restoring an archived root with a rediscovered subdomain to merge, affected `Scan` and
+    `Job` rows are locked before any root `Asset` lock so merging never deadlocks with a check
+    finishing in `scanner_jobs.run_check` (which locks `Scan -> Job -> Asset`). If a new job
+    appears on the subdomain before we hold its `FOR UPDATE` lock, roll back and retry.
+    """
+    for _ in range(_MERGE_LOCK_ATTEMPTS):
+        locked_job_ids = _lock_merge_scans_and_jobs(session, org_id, name)
+        existing, enclosing = _lock_root_and_enclosing(session, org_id, name)
+        if existing is not None and existing.is_active and existing.source == AssetSource.USER:
+            raise DomainAlreadyAdded(f"{name} is already in your assets.")
+        sub = session.scalars(
+            scoped(Asset, org_id)
+            .where(Asset.type == AssetType.SUBDOMAIN, Asset.value == name)
+            .with_for_update(),
+            execution_options={"populate_existing": True},
+        ).one_or_none()
+        if existing is None or sub is None:
+            return existing, enclosing, sub
+        current_job_ids = set(
+            session.scalars(
+                scoped(Job, org_id).where(Job.asset_id == sub.id).with_only_columns(Job.id)
+            ).all()
+        )
+        if current_job_ids <= locked_job_ids:
+            return existing, enclosing, sub
+        session.rollback()
+    raise RuntimeError(f"Could not acquire consistent merge locks for {name}")
+
+
+def _lock_merge_scans_and_jobs(session: Session, org_id: UUID, name: str) -> frozenset[UUID]:
+    """Pre-lock scans and jobs that a restore-merge of `name` will touch, or return empty."""
+    has_non_active_root = (
+        session.scalar(
+            scoped(Asset, org_id)
+            .where(
+                Asset.type == AssetType.DOMAIN,
+                Asset.value == name,
+                ~(Asset.is_active.is_(True) & (Asset.source == AssetSource.USER)),
+            )
+            .with_only_columns(Asset.id)
+        )
+        is not None
+    )
+    if not has_non_active_root:
+        return frozenset()
+    sub_id = session.scalar(
+        scoped(Asset, org_id)
+        .where(Asset.type == AssetType.SUBDOMAIN, Asset.value == name)
+        .with_only_columns(Asset.id)
+    )
+    if sub_id is None:
+        return frozenset()
+    scan_ids = {
+        scan_id
+        for scan_id in session.scalars(
+            scoped(Job, org_id)
+            .where(Job.asset_id == sub_id, Job.scan_id.is_not(None))
+            .with_only_columns(Job.scan_id)
+        ).all()
+        if scan_id is not None
+    }
+    enclosing_ids = session.scalars(
+        scoped(Asset, org_id)
+        .where(
+            Asset.type == AssetType.DOMAIN,
+            Asset.parent_id.is_(None),
+            Asset.is_active.is_(True),
+            Asset.value.in_(strict_hostname_suffixes(name)),
+        )
+        .with_only_columns(Asset.id)
+    ).all()
+    if enclosing_ids:
+        scan_ids.update(
+            session.scalars(
+                scoped(Scan, org_id)
+                .where(
+                    Scan.root_asset_id.in_(enclosing_ids),
+                    Scan.status.in_((ScanStatus.QUEUED, ScanStatus.RUNNING)),
+                )
+                .with_only_columns(Scan.id)
+            ).all()
+        )
+    if scan_ids:
+        session.scalars(
+            scoped(Scan, org_id).where(Scan.id.in_(scan_ids)).order_by(Scan.id).with_for_update(),
+            execution_options={"populate_existing": True},
+        ).all()
+    locked_jobs = session.scalars(
+        scoped(Job, org_id).where(Job.asset_id == sub_id).order_by(Job.id).with_for_update(),
+        execution_options={"populate_existing": True},
+    ).all()
+    return frozenset(job.id for job in locked_jobs)
+
+
 def _lock_root_and_enclosing(
     session: Session, org_id: UUID, name: str
 ) -> tuple[Asset | None, Asset | None]:
     """Lock any existing root for `name` plus active enclosing roots in `Asset.id` order.
 
     Matches `archive_root_domain` and `persist_scan_output`, which lock the enclosing root
-    before touching its children; `add_root_domain` never locks `Scan` rows, so it cannot form
-    a deadlock cycle with either path (ADR 0049).
+    before touching its children; restore-merge locks affected `Scan` and `Job` rows first in
+    `Scan -> Job -> Asset` order via `_lock_for_root_add` (ADR 0049).
     """
     match_values = (name, *strict_hostname_suffixes(name))
     locked = session.scalars(
@@ -409,6 +511,18 @@ def _merge_asset_findings(session: Session, org_id: UUID, *, sub_id: UUID, targe
             dst.first_seen = src.first_seen
             dst.first_seen_scan_id = src.first_seen_scan_id
         if src.last_seen > dst.last_seen:
+            reopen_suppressed = (
+                dst.status in SUPPRESSED_STATUSES
+                and src.status in ACTIVE_STATUSES
+                and finding_materially_changed(
+                    dst.severity,
+                    dst.confidence,
+                    dst.evidence_digest,
+                    new_severity=src.severity,
+                    new_confidence=src.confidence,
+                    new_digest=src.evidence_digest,
+                )
+            )
             dst.last_seen = src.last_seen
             dst.last_seen_scan_id = src.last_seen_scan_id
             dst.severity = src.severity
@@ -423,7 +537,9 @@ def _merge_asset_findings(session: Session, org_id: UUID, *, sub_id: UUID, targe
                 dst.evidence_digest = src.evidence_digest
             if src.scanner is not None:
                 dst.scanner = src.scanner
-            if (
+            if reopen_suppressed:
+                dst.status = FindingStatus.OPEN
+            elif (
                 dst.status is FindingStatus.FIXED
                 and src.status in ACTIVE_STATUSES
                 and dst.fixed_at is not None
@@ -840,6 +956,55 @@ def _asset_upsert_stmt(values: list[dict[str, Any]]) -> Any:
             "updated_at": func.now(),
         },
     ).returning(Asset)
+
+
+def reclaim_archived_root_assets(
+    session: Session,
+    org_id: UUID,
+    assets: Sequence[tuple[AssetType, str]],
+    *,
+    target_parent_id: UUID,
+) -> None:
+    """Re-parent discovered assets under an archived root back to an active root. Doesn't commit."""
+    keys = sorted(
+        {
+            (asset_type, normalize_asset_value(asset_type, value))
+            for asset_type, value in assets
+            if asset_type in {AssetType.SUBDOMAIN, AssetType.URL}
+        },
+        key=lambda ref: (_ASSET_ORDER[ref[0]], ref[1]),
+    )
+    if not keys:
+        return
+    parent = aliased(Asset)
+    rows = session.scalars(
+        scoped(Asset, org_id)
+        .join(parent, (parent.id == Asset.parent_id) & (parent.org_id == org_id))
+        .where(
+            Asset.source == AssetSource.DISCOVERED,
+            Asset.parent_id != target_parent_id,
+            parent.is_active.is_(False),
+            tuple_(Asset.type, Asset.value).in_(keys),
+        )
+        .order_by(Asset.type, Asset.value)
+        .with_for_update(of=Asset),
+        execution_options={"populate_existing": True},
+    ).all()
+    if not rows:
+        return
+    sub_ids = [row.id for row in rows if row.type is AssetType.SUBDOMAIN]
+    for row in rows:
+        row.parent_id = target_parent_id
+    if sub_ids:
+        session.execute(
+            delete(AssetRelation).where(
+                AssetRelation.org_id == org_id,
+                AssetRelation.from_asset_id.in_(sub_ids),
+                AssetRelation.kind == RelationKind.SUBDOMAIN_OF,
+                AssetRelation.to_asset_id != target_parent_id,
+            )
+        )
+    session.flush()
 
 
 def record_relation(

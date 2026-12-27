@@ -358,3 +358,75 @@ def test_run_check_skips_job_when_asset_reassigned_without_auto_fixing(
     assert job.status is JobStatus.SKIPPED
     assert "more specific root domain" in (job.error or "")
     assert finding.status is FindingStatus.OPEN
+
+
+def test_run_check_skips_job_when_subdomain_merged_into_restored_root(
+    db_session: Session,
+) -> None:
+    scan = make_scan(db_session, name="acme.example.com")
+    nested = assets_service.add_root_domain(
+        db_session, scan.org_id, "eng.acme.example.com", actor_id=None
+    )
+    assets_service.archive_root_domain(db_session, scan.org_id, nested.id, actor_id=None)
+    sub = assets_service.record_asset(
+        db_session,
+        scan.org_id,
+        AssetType.SUBDOMAIN,
+        "eng.acme.example.com",
+        source=AssetSource.DISCOVERED,
+        parent_id=scan.root_asset_id,
+    )
+    job = Job(
+        org_id=scan.org_id,
+        scan_id=scan.id,
+        asset_id=sub.id,
+        stage="check",
+        scanner="fixture.merge_check",
+        status=JobStatus.RUNNING,
+    )
+    db_session.add(job)
+    db_session.commit()
+
+    class _RestoringScanner:
+        name = "fixture.merge_check"
+        asset_types = frozenset({AssetType.SUBDOMAIN})
+        queue = "passive"
+        requires_verification = False
+        timeout_seconds = 5.0
+        grant = ScannerGrant(dns_lookups=1)
+
+        def run(self, ctx: ScanContext, asset: AssetRef) -> ScanOutput:
+            # Simulate a concurrent user restoring eng.acme.example.com while this check ran.
+            with sessionmaker(
+                bind=db_session.connection(), join_transaction_mode="create_savepoint"
+            )() as side:
+                assets_service.add_root_domain(
+                    side, scan.org_id, "eng.acme.example.com", actor_id=None
+                )
+            return ScanOutput()
+
+    reg = ScannerRegistry()
+    reg.register(_RestoringScanner)
+    gate = ScopeGuard(
+        dns=MutableDnsZone(),
+        http=SafeHttpClient(MutableDnsZone()),
+        ownership=DbOwnershipChecker(
+            sessionmaker(bind=db_session.connection(), join_transaction_mode="create_savepoint")
+        ),
+        classify=lambda _host: PublicSuffix.ROOT,
+    )
+
+    run_check(
+        db_session,
+        scan.org_id,
+        job.id,
+        registry=reg,
+        gate=gate,
+        events=_NoEvents(),  # type: ignore[arg-type]
+        retry_allowed=False,
+    )
+
+    db_session.refresh(job)
+    assert job.status is JobStatus.SKIPPED
+    assert "more specific root domain" in (job.error or "")
+    assert job.asset_id == nested.id

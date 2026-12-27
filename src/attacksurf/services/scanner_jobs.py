@@ -108,8 +108,13 @@ def run_check(
         scoped(Job, org_id).where(Job.id == job_id).with_for_update(),
         execution_options={"populate_existing": True},
     ).one()
+    skip_reason: str | None = None
     if job.status in jobs.FINISHED or scan.status in TERMINAL:
-        jobs.mark_job_skipped(session, org_id, job_id, "Scan is no longer running.")
+        skip_reason = "Scan is no longer running."
+    elif job.asset_id != asset_id:
+        skip_reason = "Asset moved to a more specific root domain."
+    if skip_reason is not None:
+        jobs.mark_job_skipped(session, org_id, job_id, skip_reason)
         return
     _finish_check_job(
         session,

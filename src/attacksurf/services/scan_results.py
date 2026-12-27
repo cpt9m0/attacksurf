@@ -8,9 +8,9 @@ from typing import Any
 from uuid import UUID, uuid5
 
 from pydantic import JsonValue
-from sqlalchemy import case, delete, func, literal, tuple_
+from sqlalchemy import case, func, literal, tuple_
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
 from attacksurf.domain.assets import (
@@ -18,17 +18,16 @@ from attacksurf.domain.assets import (
     AssetReassigned,
     AssetSource,
     AssetType,
-    RelationKind,
     hostname_is_under,
     url_hostname,
 )
 from attacksurf.domain.events import FindingCreated, FindingReopened
 from attacksurf.domain.findings import (
     SUPPRESSED_STATUSES,
-    Confidence,
     FindingStatus,
     Severity,
     finding_fingerprint,
+    finding_materially_changed,
 )
 from attacksurf.domain.ids import uuid7
 from attacksurf.domain.rules import RULES, Rule, get_rule
@@ -43,7 +42,6 @@ from attacksurf.domain.scanners import (
 from attacksurf.domain.scans import ScanCancelled
 from attacksurf.infra.db.models import (
     Asset,
-    AssetRelation,
     Evidence,
     Finding,
     FindingObservation,
@@ -51,6 +49,7 @@ from attacksurf.infra.db.models import (
 )
 from attacksurf.infra.db.tenancy import get_scoped, scoped
 from attacksurf.services.assets import (
+    reclaim_archived_root_assets,
     record_asset,
     record_assets,
     record_relation,
@@ -115,7 +114,12 @@ def persist_scan_output(
         session, scan, root, asset, output, root_ref=root_ref, discovered_limit=discovered_limit
     )
     seen = scan.started_at or scan.created_at
-    _reclaim_archived_root_assets(session, scan, output.assets)
+    reclaim_archived_root_assets(
+        session,
+        scan.org_id,
+        [(ref.type, ref.value) for ref in output.assets],
+        target_parent_id=scan.root_asset_id,
+    )
     rows: dict[tuple[AssetType, str], Asset] = {root_ref: root}
     refs: dict[tuple[AssetType, str], UUID] = {root_ref: root.id}
     # The root exists independently of this output; `_usable` may link a subdomain's CNAME to it.
@@ -447,51 +451,6 @@ def _exclude_nested_root_assets(
     return tuple(kept)
 
 
-def _reclaim_archived_root_assets(
-    session: Session, scan: Scan, assets: tuple[AssetRef, ...]
-) -> None:
-    """Re-parent discovered assets under an archived root back to this active scan root."""
-    keys = sorted(
-        {
-            (ref.type, ref.value)
-            for ref in assets
-            if ref.type in {AssetType.SUBDOMAIN, AssetType.URL}
-        },
-        key=lambda ref: (_ASSET_ORDER[ref[0]], ref[1]),
-    )
-    if not keys:
-        return
-    parent = aliased(Asset)
-    rows = session.scalars(
-        scoped(Asset, scan.org_id)
-        .join(parent, (parent.id == Asset.parent_id) & (parent.org_id == scan.org_id))
-        .where(
-            Asset.source == AssetSource.DISCOVERED,
-            Asset.parent_id != scan.root_asset_id,
-            parent.is_active.is_(False),
-            tuple_(Asset.type, Asset.value).in_(keys),
-        )
-        .order_by(Asset.type, Asset.value)
-        .with_for_update(of=Asset),
-        execution_options={"populate_existing": True},
-    ).all()
-    if not rows:
-        return
-    sub_ids = [row.id for row in rows if row.type is AssetType.SUBDOMAIN]
-    for row in rows:
-        row.parent_id = scan.root_asset_id
-    if sub_ids:
-        session.execute(
-            delete(AssetRelation).where(
-                AssetRelation.org_id == scan.org_id,
-                AssetRelation.from_asset_id.in_(sub_ids),
-                AssetRelation.kind == RelationKind.SUBDOMAIN_OF,
-                AssetRelation.to_asset_id != scan.root_asset_id,
-            )
-        )
-    session.flush()
-
-
 def _apply_observations(
     output: ScanOutput,
     *,
@@ -767,7 +726,7 @@ def _upsert_finding(
     reopen = (
         existing is not None
         and existing.status in SUPPRESSED_STATUSES
-        and _materially_changed(
+        and finding_materially_changed(
             existing.severity,
             existing.confidence,
             existing.evidence_digest,
@@ -892,27 +851,6 @@ def _record_observation(
             ]
         )
     )
-
-
-def _materially_changed(
-    severity: Severity,
-    confidence: Confidence,
-    digest: str | None,
-    *,
-    new_severity: Severity,
-    new_confidence: Confidence,
-    new_digest: str,
-) -> bool:
-    """Whether this observation differs from what the user suppressed (ADR 0027).
-
-    `digest=None` is a row migrated from before evidence digests existed: its baseline is
-    unknown, so the first observation only records the baseline and never reopens on its own.
-    """
-    if severity != new_severity or confidence != new_confidence:
-        return True
-    if digest is None:
-        return False
-    return new_digest != digest
 
 
 def _evidence_digest(evidence: tuple[RawEvidence, ...]) -> str:

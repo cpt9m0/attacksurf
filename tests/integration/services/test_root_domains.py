@@ -2,6 +2,7 @@
 
 import threading
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 import pytest
 from sqlalchemy import Engine, delete, select, text
@@ -48,6 +49,7 @@ from attacksurf.services.assets import (
     record_relation,
 )
 from attacksurf.services.scan_results import persist_scan_output
+from attacksurf.services.scans import load_job_scan
 
 
 @pytest.fixture
@@ -513,6 +515,8 @@ def _make_finding(
     location: str = "",
     status: FindingStatus = FindingStatus.OPEN,
     severity: Severity = Severity.MEDIUM,
+    confidence: Confidence = Confidence.HIGH,
+    evidence_digest: str | None = None,
     seen_at: datetime,
     fixed_at: datetime | None = None,
 ) -> Finding:
@@ -527,7 +531,8 @@ def _make_finding(
         title=f"Title {rule_id}",
         description="desc",
         severity=severity,
-        confidence=Confidence.HIGH,
+        confidence=confidence,
+        evidence_digest=evidence_digest,
         status=status,
         first_seen=seen_at,
         last_seen=seen_at,
@@ -772,6 +777,206 @@ def test_restore_nested_root_merges_rediscovered_subdomain_and_findings(
     assert reclaimed.parent_id == restored.id
 
 
+def test_restore_nested_root_reopens_suppressed_finding_on_material_change(
+    db_session: Session, org: Org
+) -> None:
+    parent = add_root_domain(db_session, org.id, "example.com", actor_id=None)
+    nested = add_root_domain(db_session, org.id, "eng.example.com", actor_id=None)
+    scan1 = _scan(db_session, nested, ScanStatus.COMPLETED)
+    scan2 = _scan(db_session, parent, ScanStatus.COMPLETED)
+    t1 = datetime.now(UTC) - timedelta(hours=2)
+    t2 = datetime.now(UTC) - timedelta(hours=1)
+    _make_finding(
+        db_session,
+        org,
+        nested,
+        scan1,
+        rule_id="dns.records.digest",
+        status=FindingStatus.ACCEPTED_RISK,
+        severity=Severity.MEDIUM,
+        confidence=Confidence.HIGH,
+        evidence_digest="old-digest",
+        seen_at=t1,
+    )
+    _make_finding(
+        db_session,
+        org,
+        nested,
+        scan1,
+        rule_id="dns.records.severity",
+        status=FindingStatus.FALSE_POSITIVE,
+        severity=Severity.LOW,
+        confidence=Confidence.HIGH,
+        evidence_digest="same",
+        seen_at=t1,
+    )
+    _make_finding(
+        db_session,
+        org,
+        nested,
+        scan1,
+        rule_id="dns.records.confidence",
+        status=FindingStatus.ACCEPTED_RISK,
+        severity=Severity.MEDIUM,
+        confidence=Confidence.LOW,
+        evidence_digest="same",
+        seen_at=t1,
+    )
+    db_session.commit()
+    archive_root_domain(db_session, org.id, nested.id, actor_id=None)
+
+    sub = _child(db_session, org, parent, "eng.example.com")
+    _make_finding(
+        db_session,
+        org,
+        sub,
+        scan2,
+        rule_id="dns.records.digest",
+        status=FindingStatus.OPEN,
+        severity=Severity.MEDIUM,
+        confidence=Confidence.HIGH,
+        evidence_digest="new-digest",
+        seen_at=t2,
+    )
+    _make_finding(
+        db_session,
+        org,
+        sub,
+        scan2,
+        rule_id="dns.records.severity",
+        status=FindingStatus.OPEN,
+        severity=Severity.HIGH,
+        confidence=Confidence.HIGH,
+        evidence_digest="same",
+        seen_at=t2,
+    )
+    _make_finding(
+        db_session,
+        org,
+        sub,
+        scan2,
+        rule_id="dns.records.confidence",
+        status=FindingStatus.OPEN,
+        severity=Severity.MEDIUM,
+        confidence=Confidence.HIGH,
+        evidence_digest="same",
+        seen_at=t2,
+    )
+    db_session.commit()
+
+    restored = add_root_domain(db_session, org.id, "eng.example.com", actor_id=None)
+
+    by_rule = {
+        f.rule_id: f
+        for f in db_session.scalars(select(Finding).where(Finding.asset_id == restored.id)).all()
+    }
+    assert by_rule["dns.records.digest"].status is FindingStatus.OPEN
+    assert by_rule["dns.records.digest"].evidence_digest == "new-digest"
+    assert by_rule["dns.records.severity"].status is FindingStatus.OPEN
+    assert by_rule["dns.records.severity"].severity is Severity.HIGH
+    assert by_rule["dns.records.confidence"].status is FindingStatus.OPEN
+    assert by_rule["dns.records.confidence"].confidence is Confidence.HIGH
+
+
+def test_restore_nested_root_keeps_suppressed_finding_when_unchanged(
+    db_session: Session, org: Org
+) -> None:
+    parent = add_root_domain(db_session, org.id, "example.com", actor_id=None)
+    nested = add_root_domain(db_session, org.id, "eng.example.com", actor_id=None)
+    scan1 = _scan(db_session, nested, ScanStatus.COMPLETED)
+    scan2 = _scan(db_session, parent, ScanStatus.COMPLETED)
+    t1 = datetime.now(UTC) - timedelta(hours=2)
+    t2 = datetime.now(UTC) - timedelta(hours=1)
+    _make_finding(
+        db_session,
+        org,
+        nested,
+        scan1,
+        rule_id="dns.records.same",
+        status=FindingStatus.ACCEPTED_RISK,
+        severity=Severity.MEDIUM,
+        confidence=Confidence.HIGH,
+        evidence_digest="same-digest",
+        seen_at=t1,
+    )
+    _make_finding(
+        db_session,
+        org,
+        nested,
+        scan1,
+        rule_id="dns.records.nobaseline",
+        status=FindingStatus.FALSE_POSITIVE,
+        severity=Severity.MEDIUM,
+        confidence=Confidence.HIGH,
+        evidence_digest=None,
+        seen_at=t1,
+    )
+    _make_finding(
+        db_session,
+        org,
+        nested,
+        scan1,
+        rule_id="dns.records.both_suppressed",
+        status=FindingStatus.ACCEPTED_RISK,
+        severity=Severity.LOW,
+        confidence=Confidence.HIGH,
+        evidence_digest="old-digest",
+        seen_at=t1,
+    )
+    db_session.commit()
+    archive_root_domain(db_session, org.id, nested.id, actor_id=None)
+
+    sub = _child(db_session, org, parent, "eng.example.com")
+    _make_finding(
+        db_session,
+        org,
+        sub,
+        scan2,
+        rule_id="dns.records.same",
+        status=FindingStatus.OPEN,
+        severity=Severity.MEDIUM,
+        confidence=Confidence.HIGH,
+        evidence_digest="same-digest",
+        seen_at=t2,
+    )
+    _make_finding(
+        db_session,
+        org,
+        sub,
+        scan2,
+        rule_id="dns.records.nobaseline",
+        status=FindingStatus.OPEN,
+        severity=Severity.MEDIUM,
+        confidence=Confidence.HIGH,
+        evidence_digest="baseline-digest",
+        seen_at=t2,
+    )
+    _make_finding(
+        db_session,
+        org,
+        sub,
+        scan2,
+        rule_id="dns.records.both_suppressed",
+        status=FindingStatus.FALSE_POSITIVE,
+        severity=Severity.HIGH,
+        confidence=Confidence.HIGH,
+        evidence_digest="new-digest",
+        seen_at=t2,
+    )
+    db_session.commit()
+
+    restored = add_root_domain(db_session, org.id, "eng.example.com", actor_id=None)
+
+    by_rule = {
+        f.rule_id: f
+        for f in db_session.scalars(select(Finding).where(Finding.asset_id == restored.id)).all()
+    }
+    assert by_rule["dns.records.same"].status is FindingStatus.ACCEPTED_RISK
+    assert by_rule["dns.records.nobaseline"].status is FindingStatus.FALSE_POSITIVE
+    assert by_rule["dns.records.nobaseline"].evidence_digest == "baseline-digest"
+    assert by_rule["dns.records.both_suppressed"].status is FindingStatus.ACCEPTED_RISK
+
+
 def test_archiving_enclosing_root_leaves_nested_root_active(db_session: Session, org: Org) -> None:
     parent = add_root_domain(db_session, org.id, "example.com", actor_id=None)
     nested = add_root_domain(db_session, org.id, "eng.example.com", actor_id=None)
@@ -829,10 +1034,83 @@ def test_overlapping_roots_are_tenant_isolated(db_session: Session, org: Org) ->
 
 def _cleanup_race_org(db_engine: Engine, org_id: object) -> None:
     with Session(db_engine) as cleanup:
-        for model in (AuditLog, AssetRelation, Scan, Asset):
+        for model in (AuditLog, Job, AssetRelation, Scan, Asset):
             cleanup.execute(delete(model).where(model.org_id == org_id))
         cleanup.execute(delete(Org).where(Org.id == org_id))
         cleanup.commit()
+
+
+def _seed_race_merge_org(
+    db_engine: Engine,
+) -> tuple[UUID, UUID, UUID, UUID]:
+    with Session(db_engine) as setup:
+        org = Org(name="race-merge", slug="race-merge-117")
+        setup.add(org)
+        setup.flush()
+        parent = add_root_domain(setup, org.id, "race-merge.example.com", actor_id=None)
+        nested = add_root_domain(setup, org.id, "eng.race-merge.example.com", actor_id=None)
+        setup.commit()
+        archive_root_domain(setup, org.id, nested.id, actor_id=None)
+
+        sub = _child(setup, org, parent, "eng.race-merge.example.com")
+        scan = _scan(setup, parent, ScanStatus.RUNNING)
+        job = _job(setup, scan, JobStatus.RUNNING)
+        job.asset_id = sub.id
+        setup.commit()
+        return org.id, nested.id, sub.id, job.id
+
+
+def test_concurrent_restore_nested_root_and_check_finish_do_not_deadlock(
+    db_engine: Engine,
+) -> None:
+    org_id, nested_id, sub_id, job_id = _seed_race_merge_org(db_engine)
+    worker_locked = threading.Event()
+    errors: list[BaseException] = []
+
+    def finish_check() -> None:
+        with Session(db_engine) as session:
+            try:
+                _job_row, scan_row = load_job_scan(session, org_id, job_id)
+                session.scalars(
+                    select(Job).where(Job.org_id == org_id, Job.id == job_id).with_for_update(),
+                    execution_options={"populate_existing": True},
+                ).one()
+                worker_locked.set()
+                threading.Event().wait(0.15)
+                persist_scan_output(session, scan_row, sub_id, ScanOutput(), discovered_limit=100)
+                session.commit()
+            except BaseException as exc:
+                worker_locked.set()
+                errors.append(exc)
+                session.rollback()
+
+    def restore_nested() -> None:
+        with Session(db_engine) as session:
+            try:
+                assert worker_locked.wait(timeout=10)
+                add_root_domain(session, org_id, "eng.race-merge.example.com", actor_id=None)
+            except BaseException as exc:
+                errors.append(exc)
+                session.rollback()
+
+    try:
+        threads = [
+            threading.Thread(target=finish_check, daemon=True),
+            threading.Thread(target=restore_nested, daemon=True),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+            assert not thread.is_alive()
+        assert errors == [], f"deadlock or failure: {errors}"
+
+        with Session(db_engine) as check:
+            assert check.get_one(Asset, nested_id).is_active is True
+            assert check.get(Asset, sub_id) is None
+            assert check.get_one(Job, job_id).asset_id == nested_id
+    finally:
+        _cleanup_race_org(db_engine, org_id)
 
 
 def test_concurrent_add_nested_root_and_persist_do_not_deadlock(db_engine: Engine) -> None:

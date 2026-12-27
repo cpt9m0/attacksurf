@@ -2,33 +2,27 @@
 
 > Handoff for the next session. Overwritten at the end of every task; not a history log.
 
-**Updated:** 2026-12-25 · **Branch:** `117-overlapping-root-domains` · **Issue:** #117 (Handle overlapping root domains without duplicate assets)
+**Updated:** 2026-12-27 · **Branch:** `117-overlapping-root-domains` · **Issue:** #117 (Handle overlapping root domains without duplicate assets)
 
 ## Status
 
-Implemented and verified #117 on branch `117-overlapping-root-domains`; PR open for review.
+PR #273 Codex review feedback addressed, verified, and pushed on `117-overlapping-root-domains`.
 
 ## Last task
 
-- Documented most-specific active root ownership in ADR 0049 (`docs/adr/0049-overlapping-root-domains.md`),
-  `docs/architecture.md`, `DESIGN.md`, and `CHANGELOG.md`.
-- Added hostname-hierarchy helpers and `AssetReassigned` in `src/attacksurf/domain/assets.py`.
-- Updated `src/attacksurf/services/assets.py` (`add_root_domain` deadlock-free locking, in-place
-  subdomain promotion, archived-root subdomain merging, descendant adoption, and unified
-  `_covering_root_domain`).
-- Updated `src/attacksurf/services/scan_results.py`, `scanner_jobs.py`, and
-  `static_references.py` to skip active nested roots before `discovered_limit`, reclaim
-  archived-root descendants, skip reassigned check jobs without false auto-fixes, and respect
-  active unverified nested roots.
-- Added additive `enclosing_root_id`, `enclosing_root_value`, and `nested_roots` to
-  `asset_views.py` / API v1 and rendered the relationship in `assets.html`, `asset_detail.html`,
-  and `ui.add_domain` flash messages.
-- Added unit and integration tests (including Postgres concurrency test) across domain,
-  services, views, API, and UI.
+- Preserved `Scan -> Job -> Asset` lock ordering during restore-merges in `services/assets.py`
+  (`_lock_for_root_add` / `_lock_merge_scans_and_jobs`) and skipped in-flight check jobs whose
+  `job.asset_id` was rewritten by a merge in `services/scanner_jobs.py`.
+- Extracted shared `reclaim_archived_root_assets` in `services/assets.py` and called it from
+  both `services/scan_results.py` and `services/static_references.py`.
+- Extracted `finding_materially_changed` in `domain/findings.py` and reused it in
+  `_merge_asset_findings` so materially changed suppressed findings reopen on merge (ADR 0027).
+- Added unit, integration, and Postgres concurrency regression tests covering all three findings
+  and updated ADR 0049 and `CHANGELOG.md`.
 
 ## Next step
 
-Monitor CI checks on the #117 PR and merge once approved.
+Wait for CI and Codex re-review on PR #273, then merge once approved.
 
 ## Open threads
 
@@ -40,6 +34,7 @@ Monitor CI checks on the #117 PR and merge once approved.
 
 ## Notes for the next agent
 
-- On macOS, run `TMPDIR=/tmp` for `tests/unit/sandbox_proxy/test_server.py` (104-byte `AF_UNIX`
-  path limit) and `SCALE_BUDGET_SECONDS=600` (max allowed) for full-suite pytest runs and
-  `git push` (pre-push hook runs pytest).
+- On macOS, run `PATH="/opt/homebrew/opt/util-linux/bin:$PATH"` (keg-only `flock` for
+  `tests/unit/test_backup_scripts.py`), `TMPDIR=/tmp` for `tests/unit/sandbox_proxy/test_server.py`
+  (104-byte `AF_UNIX` path limit), and `SCALE_BUDGET_SECONDS=600` (max allowed) for full-suite
+  pytest runs and `git push` (pre-push hook runs pytest).

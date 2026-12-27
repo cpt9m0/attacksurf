@@ -1712,3 +1712,115 @@ def test_persist_static_references_respects_unverified_nested_root(
     assert [row.value for row in subs] == ["www.acme.example.com"]
     db_session.refresh(repo)
     assert repo.details["static_references"]["info_only"] == ["https://api.eng.acme.example.com"]
+
+
+def test_persist_static_references_reclaims_assets_from_archived_nested_root(
+    db_session: Session, catalog: dict[str, Rule]
+) -> None:
+    now = datetime.now(UTC)
+    parent = assets_service.add_root_domain(
+        db_session,
+        make_scan(db_session, name="other.example.com").org_id,
+        "acme.example.com",
+        actor_id=None,
+    )
+    db_session.add(
+        Verification(
+            org_id=parent.org_id,
+            asset_id=parent.id,
+            method=VerificationMethod.DNS_TXT,
+            token="tok",
+            status=VerificationStatus.VERIFIED,
+            verified_at=now,
+            last_checked_at=now,
+            recheck_at=now + timedelta(hours=20),
+            expires_at=now + timedelta(hours=24),
+        )
+    )
+    repo = assets_service.record_asset(
+        db_session,
+        parent.org_id,
+        AssetType.REPO,
+        "upload/app",
+        source=AssetSource.USER,
+    )
+    scan1 = Scan(
+        org_id=parent.org_id,
+        root_asset_id=repo.id,
+        profile="code_static",
+        status=ScanStatus.RUNNING,
+        triggered_by=ScanTrigger.USER,
+    )
+    db_session.add(scan1)
+    db_session.flush()
+    ref = StaticReference(host="api.eng.acme.example.com", scheme="https")
+    persist_scan_output(
+        db_session,
+        scan1,
+        repo.id,
+        ScanOutput(static_references=(ref,)),
+        catalog=catalog,
+    )
+    sub = db_session.scalars(
+        scoped(Asset, parent.org_id).where(
+            Asset.type == AssetType.SUBDOMAIN,
+            Asset.value == "api.eng.acme.example.com",
+        )
+    ).one()
+    url = db_session.scalars(
+        scoped(Asset, parent.org_id).where(
+            Asset.type == AssetType.URL,
+            Asset.value == "https://api.eng.acme.example.com/",
+        )
+    ).one()
+
+    nested = assets_service.add_root_domain(
+        db_session, parent.org_id, "eng.acme.example.com", actor_id=None
+    )
+    assets_service.record_relation(
+        db_session, parent.org_id, sub.id, nested.id, RelationKind.SUBDOMAIN_OF
+    )
+    db_session.commit()
+    assets_service.archive_root_domain(db_session, parent.org_id, nested.id, actor_id=None)
+
+    scan2 = Scan(
+        org_id=parent.org_id,
+        root_asset_id=repo.id,
+        profile="code_static",
+        status=ScanStatus.RUNNING,
+        triggered_by=ScanTrigger.USER,
+        started_at=datetime.now(UTC) + timedelta(seconds=1),
+    )
+    db_session.add(scan2)
+    db_session.flush()
+
+    persist_scan_output(
+        db_session,
+        scan2,
+        repo.id,
+        ScanOutput(static_references=(ref,)),
+        catalog=catalog,
+    )
+
+    db_session.refresh(sub)
+    db_session.refresh(url)
+    assert (sub.parent_id, sub.is_active) == (parent.id, True)
+    assert (url.parent_id, url.is_active) == (parent.id, True)
+    subdomain_of_edges = db_session.scalars(
+        select(AssetRelation).where(
+            AssetRelation.org_id == parent.org_id,
+            AssetRelation.from_asset_id == sub.id,
+            AssetRelation.kind == RelationKind.SUBDOMAIN_OF,
+        )
+    ).all()
+    assert subdomain_of_edges == []
+    ref_targets = set(
+        db_session.scalars(
+            select(AssetRelation.to_asset_id).where(
+                AssetRelation.org_id == parent.org_id,
+                AssetRelation.from_asset_id == repo.id,
+                AssetRelation.kind == RelationKind.REFERENCES,
+            )
+        ).all()
+    )
+    assert {sub.id, url.id} <= ref_targets

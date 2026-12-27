@@ -29,8 +29,8 @@ skipping alone leaves duplicate rows whenever `example.com` was added and scanne
     non-`SUBDOMAIN_OF` relations remain intact, and removing outgoing `SUBDOMAIN_OF` edges.
   - If an archived `(DOMAIN, eng.example.com)` and a rediscovered `(SUBDOMAIN, eng.example.com)`
     both exist when restoring `eng.example.com`, the subdomain is merged into the restored root
-    (tags/details, relations, findings with fingerprint recomputation and collision merging, jobs)
-    and deleted.
+    (tags/details, relations, findings with fingerprint recomputation, collision merging, and
+    reopening suppressed findings on material change per ADR 0027, plus jobs) and deleted.
   - Discovered and user-added `SUBDOMAIN` and `URL` assets whose most-specific active root is
     now the added/restored root are re-parented to it (without stealing from an even more
     specific active root such as `dev.eng.example.com`, and preserving inactive status), and
@@ -43,18 +43,23 @@ skipping alone leaves duplicate rows whenever `example.com` was added and scanne
     markers, and findings are skipped.
   - Surviving discovered `SUBDOMAIN`/`URL` refs whose existing row still points at an archived
     root are reclaimed back to the active scanning root, so archiving `eng.example.com` and
-    rescanning `example.com` hands children back cleanly.
-  - If a check job's input asset was adopted or promoted while the check ran
-    (`parent_id != scan.root_asset_id`), persistence raises `AssetReassigned` and `run_check`
-    marks the job `SKIPPED` so `diff_scan` never mistakes the skipped check for a fixed finding.
+    rescanning `example.com` hands children back cleanly. Static-reference publication applies
+    the same reclamation onto each reference's selected active enclosing domain.
+  - If a check job's input asset was adopted, promoted, or merged into a restored root while the
+    check ran (`job.asset_id != asset_id` or `parent_id != scan.root_asset_id`), `run_check` /
+    persistence skips the job cleanly (`AssetReassigned`) so `diff_scan` never mistakes the
+    skipped check for a fixed finding.
 - **Independent ownership proofs and static references.** Nested roots keep their own DNS TXT
   proofs (ADR 0014). `_covering_root_domain` and `services/static_references.py` select the
   most-specific active root first, so an active unverified nested root shadows a verified
   enclosing root instead of attaching URLs or static references to the broader tree.
 - **Lock ordering.** `add_root_domain` locks any existing root row for the target name plus
-  active enclosing `DOMAIN` roots in `Asset.id` order (`FOR UPDATE`) and never locks `Scan` rows.
-  Because `archive_root_domain` and `persist_scan_output` lock `Scan` then root before touching
-  children, concurrent adds, archives, and persists serialize without deadlock cycles.
+  active enclosing `DOMAIN` roots in `Asset.id` order (`FOR UPDATE`). When restoring an archived
+  root with a rediscovered subdomain to merge, it first locks affected `Scan` rows (`Scan.id`
+  order) and `Job` rows (`Job.id` order) before locking root `Asset` rows and the subdomain,
+  retrying if a new job appears before the subdomain lock is held. This preserves the global
+  `Scan -> Job -> Asset` lock order of `run_check` and `archive_root_domain` so concurrent
+  adds, restores, archives, and persists serialize without deadlock cycles.
 - **UI and API visibility.** `AssetRow` exposes additive `enclosing_root_id` /
   `enclosing_root_value` and `AssetDetail` exposes `nested_roots`. The asset list labels nested
   roots `Root · inside <enclosing>`, the detail page shows `Inside root` and `Nested roots`
